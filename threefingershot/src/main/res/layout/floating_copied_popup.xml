@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/copiedPopupRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:background="@drawable/bg_copied_popup"
+    android:elevation="10dp"
+    android:paddingStart="12dp"
+    android:paddingEnd="18dp"
+    android:paddingTop="9dp"
+    android:paddingBottom="9dp">
+
+    <!-- Tiny rounded preview of the copied screenshot -->
+    <ImageView
+        android:id="@+id/ivCopiedThumb"
+        android:layout_width="22dp"
+        android:layout_height="32dp"
+        android:scaleType="centerCrop"
+        android:background="@drawable/bg_copied_popup_thumb"
+        android:clipToOutline="true"
+        android:importantForAccessibility="no" />
+
+    <!-- Crisp emerald check badge -->
+    <ImageView
+        android:id="@+id/ivCopiedBadge"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:layout_marginStart="10dp"
+        android:src="@drawable/ic_copy_check_badge"
+        android:importantForAccessibility="no" />
+
+    <!-- High-contrast status text -->
+    <TextView
+        android:id="@+id/tvCopiedMessage"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:text="@string/popup_screenshot_copied"
+        android:textColor="@color/text_primary"
+        android:textSize="14sp"
+        android:fontFamily="sans-serif-medium"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+</LinearLayout>

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer dark contrast rim -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#38000000" />
+            <corners android:radius="24dp" />
+        </shape>
+    </item>
+    <!-- Frosted obsidian glass capsule dock -->
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:startColor="#F2191F2E"
+                android:centerColor="#EE111520"
+                android:endColor="#F20B0E16" />
+            <corners android:radius="23dp" />
+            <stroke
+                android:width="1.1dp"
+                android:color="#36FFFFFF" />
+        </shape>
+    </item>
+</layer-list>

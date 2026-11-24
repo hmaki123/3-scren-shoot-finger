@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Square canvas outline -->
+    <path
+        android:strokeColor="#F4F7FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M11,4H6.2C5.0,4 4,5.0 4,6.2v11.6c0,1.2 1.0,2.2 2.2,2.2h11.6c1.2,0 2.2,-1.0 2.2,-2.2V13" />
+    <!-- Violet-indigo studio stylus -->
+    <path
+        android:strokeColor="#A78BFA"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M18.4,3.4c0.8,-0.8 2.2,-0.8 3,0c0.8,0.8 0.8,2.2 0,3L12.2,15.6l-3.8,1l1,-3.8L18.4,3.4z" />
+</vector>

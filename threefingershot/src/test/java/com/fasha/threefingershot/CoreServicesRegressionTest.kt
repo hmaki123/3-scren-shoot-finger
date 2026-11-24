@@ -1,0 +1,174 @@
+package com.fasha.threefingershot
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.view.KeyEvent
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+/**
+ * Part 3 regression tests for core ThreeFingerShot services & cross-process contracts.
+ */
+class CoreServicesRegressionTest {
+
+    /**
+     * Simulates an isolated process (`:main` vs `:watchdog`) that shares the same `filesDir`
+     * on disk but maintains its own in-memory SharedPreferences cache (matching Android MODE_PRIVATE).
+     */
+    private class FakeProcessContext(
+        private val sharedFilesDir: File
+    ) : ContextWrapper(null) {
+        private val processPrefsCache = mutableMapOf<String, InMemorySharedPreferences>()
+
+        override fun getApplicationContext(): Context = this
+
+        override fun getFilesDir(): File = sharedFilesDir
+
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+            return processPrefsCache.getOrPut(name) { InMemorySharedPreferences() }
+        }
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val map = mutableMapOf<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = map.toMutableMap()
+        override fun getString(key: String?, defValue: String?): String? = map[key] as? String ?: defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            (map[key] as? Set<String>)?.toMutableSet() ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int = map[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = map[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = map[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = map[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = map.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { if (key != null) pending[key] = values }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+
+            override fun commit(): Boolean {
+                apply()
+                return true
+            }
+
+            override fun apply() {
+                if (clearAll) map.clear()
+                for ((k, v) in pending) {
+                    if (v == null) map.remove(k) else map[k] = v
+                }
+            }
+        }
+    }
+
+    @Test
+    fun isUserManuallyDisabled_ignoresStaleWatchdogSharedPreferencesAfterMainClearsMarker() {
+        val tempDir = Files.createTempDirectory("fasha_ipc_manual_test").toFile()
+        try {
+            val mainProcessCtx = FakeProcessContext(tempDir)
+            val watchdogProcessCtx = FakeProcessContext(tempDir)
+
+            // Simulate user pausing manually while watchdog process caches `true` in its own MODE_PRIVATE prefs
+            AccessibilityHelper.setUserManuallyDisabled(mainProcessCtx, true)
+            watchdogProcessCtx.getSharedPreferences("fasha_service_control", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("user_manually_disabled", true)
+                .commit()
+
+            assertTrue(AccessibilityHelper.isUserManuallyDisabled(mainProcessCtx))
+            assertTrue(AccessibilityHelper.isUserManuallyDisabled(watchdogProcessCtx))
+
+            // Now :main re-enables service (deletes disk marker + updates :main prefs only)
+            AccessibilityHelper.setUserManuallyDisabled(mainProcessCtx, false)
+
+            // :watchdog MUST see `false` from the disk marker and NEVER read its stale cached `true`!
+            assertFalse(AccessibilityHelper.isUserManuallyDisabled(mainProcessCtx))
+            assertFalse(
+                "Watchdog process must not be poisoned by stale SharedPreferences after :main clears marker",
+                AccessibilityHelper.isUserManuallyDisabled(watchdogProcessCtx)
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun isWatchdogActive_syncsAccuratelyAcrossMainAndWatchdogProcesses() {
+        val tempDir = Files.createTempDirectory("fasha_ipc_watchdog_test").toFile()
+        try {
+            val mainProcessCtx = FakeProcessContext(tempDir)
+            val watchdogProcessCtx = FakeProcessContext(tempDir)
+
+            AccessibilityHelper.setWatchdogActive(watchdogProcessCtx, true)
+            assertTrue(AccessibilityHelper.isWatchdogActive(mainProcessCtx))
+            assertTrue(AccessibilityHelper.isWatchdogActive(watchdogProcessCtx))
+
+            // MainActivity onResume clears the disk flag from :main
+            AccessibilityHelper.setWatchdogActive(mainProcessCtx, false)
+            assertFalse(AccessibilityHelper.isWatchdogActive(mainProcessCtx))
+            assertFalse(AccessibilityHelper.isWatchdogActive(watchdogProcessCtx))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun arabicStringResources_haveFullParityWithEnglishStrings() {
+        val enFile = File("src/main/res/values/strings.xml")
+        val arFile = File("src/main/res/values-ar/strings.xml")
+        assertTrue("English strings.xml should exist at ${enFile.absolutePath}", enFile.exists())
+        assertTrue("Arabic strings.xml should exist at ${arFile.absolutePath}", arFile.exists())
+
+        val keyRegex = Regex("""<string\s+name="([^"]+)"""")
+        val enKeys = keyRegex.findAll(enFile.readText()).map { it.groupValues[1] }.toSet()
+        val arKeys = keyRegex.findAll(arFile.readText()).map { it.groupValues[1] }.toSet()
+
+        val missingInArabic = enKeys - arKeys
+        assertEquals("Missing Arabic translations for keys: $missingInArabic", emptySet<String>(), missingInArabic)
+    }
+
+    @Test
+    fun proguardRules_keepSmartLensActivityAndOverlayView() {
+        val proguardFile = File("proguard-rules.pro")
+        assertTrue("proguard-rules.pro should exist", proguardFile.exists())
+        val content = proguardFile.readText()
+        assertTrue(content.contains("com.fasha.threefingershot.screenlens.SmartLensActivity"))
+        assertTrue(content.contains("com.fasha.threefingershot.screenlens.ScreenLensOverlayView"))
+    }
+
+    @Test
+    fun volumeChordDetector_resetClearsAllPendingAndConsumedStateCleanly() {
+        val scheduled = mutableListOf<Runnable>()
+        var comboCount = 0
+        val detector = VolumeChordDetector(
+            scheduleTask = { _, r -> scheduled.add(r) },
+            cancelTask = { r -> scheduled.remove(r) },
+            onComboTriggered = { comboCount++ }
+        )
+
+        assertTrue(detector.onVolumeKeyEvent(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN, 0, 100L))
+        assertTrue(detector.hasActiveOrPendingState())
+
+        // Simulating scroll capture start calling resetVolumeKeyTracking()
+        detector.reset()
+        assertFalse(detector.hasActiveOrPendingState())
+        assertTrue(scheduled.isEmpty())
+        assertEquals(0, comboCount)
+    }
+}

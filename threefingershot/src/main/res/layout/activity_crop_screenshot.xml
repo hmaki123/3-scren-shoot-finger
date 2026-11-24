@@ -1,0 +1,385 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootContainer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/obsidian_bg">
+
+    <!-- Full-Screen Zoomable & Annotatable Crop Canvas -->
+    <com.fasha.threefingershot.CropImageView
+        android:id="@+id/cropImageView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/obsidian_bg" />
+
+    <!-- Top Floating Obsidian Capsule: Undo / Redo / Reset Crop -->
+    <LinearLayout
+        android:id="@+id/layoutTopBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="16dp"
+        android:background="@drawable/bg_obsidian_pill"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="2dp"
+        android:elevation="12dp">
+
+        <ImageButton
+            android:id="@+id/btnToolUndo"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_editor_tool_btn"
+            android:src="@drawable/ic_tool_undo"
+            android:scaleType="fitCenter"
+            android:padding="10dp"
+            android:tint="@color/text_primary"
+            app:tint="@color/text_primary"
+            android:contentDescription="@string/editor_undo" />
+
+        <ImageButton
+            android:id="@+id/btnToolRedo"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_editor_tool_btn"
+            android:src="@drawable/ic_tool_redo"
+            android:scaleType="fitCenter"
+            android:padding="10dp"
+            android:tint="@color/text_primary"
+            app:tint="@color/text_primary"
+            android:contentDescription="@string/editor_redo" />
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="20dp"
+            android:layout_marginHorizontal="6dp"
+            android:background="#2EFFFFFF" />
+
+        <ImageButton
+            android:id="@+id/btnToolPan"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_editor_tool_btn"
+            android:src="@drawable/ic_tool_pan"
+            android:scaleType="fitCenter"
+            android:padding="10dp"
+            android:tint="@color/text_primary"
+            app:tint="@color/text_primary"
+            android:contentDescription="@string/editor_pan" />
+
+        <ImageButton
+            android:id="@+id/btnResetCrop"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_editor_tool_btn"
+            android:src="@drawable/ic_tool_reset"
+            android:scaleType="fitCenter"
+            android:padding="10dp"
+            android:tint="@color/text_primary"
+            app:tint="@color/text_primary"
+            android:contentDescription="@string/editor_reset" />
+
+    </LinearLayout>
+
+    <!-- 1. Default Bottom Obsidian Glass Action Capsule -->
+    <LinearLayout
+        android:id="@+id/layoutBottomBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="24dp"
+        android:background="@drawable/bg_obsidian_pill"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="4dp"
+        android:elevation="14dp">
+
+        <!-- Save Button -->
+        <ImageButton
+            android:id="@+id/btnSave"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_editor_tool_btn"
+            android:src="@drawable/ic_editor_save"
+            android:scaleType="fitCenter"
+            android:padding="11dp"
+            android:tint="#FF34D399"
+            app:tint="#FF34D399"
+            android:contentDescription="@string/editor_save" />
+
+        <Space
+            android:layout_width="10dp"
+            android:layout_height="wrap_content" />
+
+        <!-- Share Button -->
+        <ImageButton
+            android:id="@+id/btnShare"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_editor_tool_btn"
+            android:src="@drawable/ic_editor_share"
+            android:scaleType="fitCenter"
+            android:padding="11dp"
+            android:tint="#FF38BDF8"
+            app:tint="#FF38BDF8"
+            android:contentDescription="@string/editor_share" />
+
+        <Space
+            android:layout_width="10dp"
+            android:layout_height="wrap_content" />
+
+        <!-- Draw & Blur Studio Button -->
+        <ImageButton
+            android:id="@+id/btnPen"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_editor_tool_btn"
+            android:src="@drawable/ic_editor_pen"
+            android:scaleType="fitCenter"
+            android:padding="11dp"
+            android:tint="#FFA78BFA"
+            app:tint="#FFA78BFA"
+            android:contentDescription="@string/editor_edit" />
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="22dp"
+            android:layout_marginHorizontal="8dp"
+            android:background="#2EFFFFFF" />
+
+        <!-- Close Button -->
+        <ImageButton
+            android:id="@+id/btnCancel"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_editor_tool_btn"
+            android:src="@drawable/ic_close_x"
+            android:scaleType="fitCenter"
+            android:padding="12dp"
+            android:tint="#FFF43F5E"
+            app:tint="#FFF43F5E"
+            android:contentDescription="@string/editor_close" />
+
+    </LinearLayout>
+
+    <!-- 2. Compact Annotation Toolbar (Fits cleanly on 320dp+ screens with 44dp+ targets) -->
+    <LinearLayout
+        android:id="@+id/layoutEditTools"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="24dp"
+        android:background="@drawable/bg_obsidian_pill"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone"
+        android:elevation="16dp">
+
+        <!-- Row 1: Pen / Highlighter / Blur | Stroke Sizes | Done -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageButton
+                android:id="@+id/btnToolPen"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_editor_tool_btn"
+                android:src="@drawable/ic_tool_pen"
+                android:scaleType="fitCenter"
+                android:padding="9dp"
+                android:tint="@color/text_primary"
+                app:tint="@color/text_primary"
+                android:contentDescription="@string/editor_pen" />
+
+            <ImageButton
+                android:id="@+id/btnToolHighlighter"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_editor_tool_btn"
+                android:src="@drawable/ic_tool_highlighter"
+                android:scaleType="fitCenter"
+                android:padding="9dp"
+                android:tint="@color/text_secondary"
+                app:tint="@color/text_secondary"
+                android:contentDescription="@string/editor_highlighter" />
+
+            <ImageButton
+                android:id="@+id/btnToolBlur"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_editor_tool_btn"
+                android:src="@drawable/ic_tool_blur"
+                android:scaleType="fitCenter"
+                android:padding="9dp"
+                android:tint="@color/text_secondary"
+                app:tint="@color/text_secondary"
+                android:contentDescription="@string/editor_blur" />
+
+            <View
+                android:layout_width="1dp"
+                android:layout_height="20dp"
+                android:layout_marginHorizontal="6dp"
+                android:background="#2EFFFFFF" />
+
+            <ImageButton
+                android:id="@+id/btnSizeThin"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:background="@drawable/bg_editor_tool_btn"
+                android:src="@drawable/ic_stroke_thin"
+                android:scaleType="fitCenter"
+                android:padding="9dp"
+                android:tint="@color/text_primary"
+                app:tint="@color/text_primary"
+                android:contentDescription="@string/editor_size_thin" />
+
+            <ImageButton
+                android:id="@+id/btnSizeMedium"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:background="@drawable/bg_editor_tool_btn"
+                android:src="@drawable/ic_stroke_medium"
+                android:scaleType="fitCenter"
+                android:padding="9dp"
+                android:tint="@color/text_primary"
+                app:tint="@color/text_primary"
+                android:contentDescription="@string/editor_size_medium" />
+
+            <ImageButton
+                android:id="@+id/btnSizeThick"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:background="@drawable/bg_editor_tool_btn"
+                android:src="@drawable/ic_stroke_thick"
+                android:scaleType="fitCenter"
+                android:padding="9dp"
+                android:tint="@color/text_primary"
+                app:tint="@color/text_primary"
+                android:contentDescription="@string/editor_size_thick" />
+
+            <View
+                android:layout_width="1dp"
+                android:layout_height="20dp"
+                android:layout_marginHorizontal="6dp"
+                android:background="#2EFFFFFF" />
+
+            <ImageButton
+                android:id="@+id/btnToolDone"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_editor_tool_btn"
+                android:src="@drawable/ic_tool_check"
+                android:scaleType="fitCenter"
+                android:padding="9dp"
+                android:tint="#FF34D399"
+                app:tint="#FF34D399"
+                android:contentDescription="@string/editor_done" />
+
+        </LinearLayout>
+
+        <!-- Row 2: Color Palette with Accessible 44dp Touch Containers -->
+        <LinearLayout
+            android:id="@+id/layoutColors"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal"
+            android:gravity="center">
+
+            <FrameLayout
+                android:id="@+id/colorRed"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="@string/editor_color_red">
+                <View
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_color_item_red" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/colorYellow"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="@string/editor_color_yellow">
+                <View
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_color_item_yellow" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/colorWhite"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="@string/editor_color_white">
+                <View
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_color_item_white" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/colorGreen"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="@string/editor_color_green">
+                <View
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_color_item_green" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/colorBlue"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="@string/editor_color_blue">
+                <View
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_color_item_blue" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/colorBlack"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="@string/editor_color_black">
+                <View
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_color_item_black" />
+            </FrameLayout>
+
+        </LinearLayout>
+
+    </LinearLayout>
+
+</FrameLayout>

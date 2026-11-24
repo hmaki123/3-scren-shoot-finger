@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">3-Finger Shot</string>
+    <string name="app_subtitle">سكرين شوت بـ 3 أصابع، تصوير مطوّل، وتسجيل شاشة فوري</string>
+
+    <!-- Accessibility Service Metadata -->
+    <string name="accessibility_service_summary">سكرين شوت بـ 3 أصابع وتصوير مطوّل واختصارات الصوت</string>
+    <string name="accessibility_service_description">يُفعّل السكرين شوت السريع بسحب 3 أصابع، التصوير المطوّل، اختصارات تسجيل الشاشة، والإيقاف التلقائي الآمن عند فتح InstaPay.</string>
+
+    <!-- Main Screen Status & Checklist -->
+    <string name="status_active">الخدمة شغالة وجاهزة</string>
+    <string name="status_paused">الخدمة متوقفة</string>
+    <string name="btn_enable_service">تفعيل 3-Finger Shot</string>
+    <string name="btn_pause_service">إيقاف مؤقت</string>
+    <string name="btn_enabled_refresh">شغالة — اضغط للتحديث</string>
+    <string name="section_setup">الإعدادات والأذونات</string>
+    <string name="section_shortcuts">الاختصارات والأدوات</string>
+
+    <string name="setup_accessibility_title">خدمة إمكانية الوصول</string>
+    <string name="setup_accessibility_desc">أساسية لسحب الـ 3 أصابع واختصارات أزرار الصوت</string>
+    <string name="setup_usage_title">العودة التلقائية بعد InstaPay</string>
+    <string name="setup_usage_desc">توقف الخدمة مع InstaPay وترجعها تلقائياً فور إغلاقه</string>
+    <string name="setup_battery_title">استثناء البطارية</string>
+    <string name="setup_battery_desc">يمنع النظام من إغلاق الخدمة في الخلفية</string>
+    <string name="setup_autostart_title">التشغيل التلقائي</string>
+    <string name="setup_autostart_desc">يحافظ على عمل الاختصارات بعد إعادة تشغيل الموبايل</string>
+    <string name="setup_runtime_title">أذونات الكاميرا والمايك والمكالمات</string>
+    <string name="setup_runtime_desc">مطلوبة لتسجيل الشاشة والمكالمات والكاميرا</string>
+    <string name="badge_ready">مفعّل</string>
+    <string name="badge_setup">تفعيل</string>
+
+    <!-- Shortcuts Cards -->
+    <string name="shortcut_swipe_title">سحب 3 أصابع للأسفل</string>
+    <string name="shortcut_swipe_desc">اسحب بـ 3 أصابع لتحت في أي شاشة لالتقاط سكرين شوت فوراً</string>
+    <string name="shortcut_lens_title">سحب 3 أصابع للأعلى — العدسة الذكية</string>
+    <string name="shortcut_lens_desc">ترجمة النصوص الإنجليزية على الشاشة للعربية واستخراج الأرقام والروابط والأسعار</string>
+    <string name="tile_smart_lens_label">العدسة الذكية</string>
+    <string name="shortcut_volume_title">زرار تعلية + خفض الصوت</string>
+    <string name="shortcut_volume_desc">اضغطهم مع بعض للسكرين شوت، أو أثناء المكالمة لبدء التسجيل</string>
+    <string name="shortcut_tools_title">أدوات الاستوديو العائمة</string>
+    <string name="shortcut_tools_desc">مشاركة، قص، رسم، تشويش خصوصية، تصوير مطوّل وتسجيل شاشة</string>
+    <string name="tip_swipe_title">تلميح سريع</string>
+    <string name="tip_swipe_desc">اضغط على الصورة العائمة لفتحها بالكامل، أو اضغط مطوّلاً لنسخها للحافظة، أو اسحبها سحبة خفيفة في أي اتجاه لتتلاشى وتختفي فوراً.</string>
+
+    <!-- Dialogs & Toasts -->
+    <string name="dialog_usage_title">تفعيل العودة التلقائية بعد InstaPay</string>
+    <string name="dialog_usage_message">لكي تعود خدمة 3-Finger Shot تلقائياً فور إغلاق InstaPay، فعّل إذن Usage Access للتطبيق من الإعدادات.</string>
+    <string name="action_enable_now">تفعيل الآن</string>
+    <string name="action_later">لاحقاً</string>
+    <string name="toast_service_enabled">تم تفعيل 3-Finger Shot</string>
+    <string name="toast_service_paused">تم الإيقاف المؤقت (جاهز لـ InstaPay)</string>
+    <string name="toast_service_refreshed">تم تحديث الخدمة</string>
+
+    <!-- Editor & Overlays -->
+    <string name="editor_save">حفظ</string>
+    <string name="editor_share">مشاركة</string>
+    <string name="editor_edit">رسم وتشويش</string>
+    <string name="editor_close">إغلاق</string>
+    <string name="editor_pen">قلم</string>
+    <string name="editor_highlighter">تظليل</string>
+    <string name="editor_blur">تشويش الخصوصية</string>
+    <string name="editor_size_thin">خط رفيع</string>
+    <string name="editor_size_medium">خط متوسط</string>
+    <string name="editor_size_thick">خط عريض</string>
+    <string name="editor_undo">تراجع</string>
+    <string name="editor_redo">إعادة</string>
+    <string name="editor_pan">تحريك الصورة</string>
+    <string name="editor_reset">إعادة القص والتكبير</string>
+    <string name="editor_done">تم</string>
+    <string name="editor_color_red">أحمر</string>
+    <string name="editor_color_yellow">أصفر</string>
+    <string name="editor_color_green">أخضر</string>
+    <string name="editor_color_blue">أزرق</string>
+    <string name="editor_color_white">أبيض</string>
+    <string name="editor_color_black">أسود</string>
+    <string name="editor_blur_hint">مرّر إصبعك فوق أي نص أو وجه للتشويش</string>
+    <string name="editor_saved">تم الحفظ في المعرض</string>
+    <string name="editor_save_failed">تعذّر حفظ الصورة</string>
+    <string name="editor_share_failed">تعذّرت مشاركة الصورة</string>
+    <string name="editor_load_failed">تعذّر تحميل الصورة</string>
+    <string name="editor_share_chooser">مشاركة السكرين شوت</string>
+    <string name="editor_discard_title">تجاهل التعديلات؟</string>
+    <string name="editor_discard_message">لديك تعديلات غير محفوظة على الصورة. هل تريد الخروج وتجاهلها؟</string>
+    <string name="action_discard">تجاهل</string>
+    <string name="action_keep_editing">متابعة التعديل</string>
+
+    <!-- Floating Preview & Capture Bars -->
+    <string name="cd_screenshot_preview">معاينة السكرين شوت، اضغط للفتح أو اضغط مطوّلاً للنسخ أو اسحب للإخفاء</string>
+    <string name="popup_screenshot_copied">تم نسخ السكرين شوت</string>
+    <string name="popup_screenshot_copy_failed">تعذّر نسخ السكرين شوت</string>
+    <string name="cd_share">مشاركة الصورة</string>
+    <string name="cd_edit">تعديل وقص الصورة</string>
+    <string name="cd_scroll_shot">تصوير شاشة مطوّل</string>
+    <string name="cd_screen_record">تسجيل الشاشة</string>
+    <string name="record_start">ابدأ</string>
+    <string name="record_full">كامل</string>
+    <string name="record_cancel">إلغاء</string>
+    <string name="scroll_stop_save">إيقاف وحفظ</string>
+    <string name="scroll_cancel">إلغاء التصوير المطوّل</string>
+    <string name="screen_record_full">كامل</string>
+    <string name="screen_record_box">إطار</string>
+
+    <!-- Service Notifications, Choosers & Toasts -->
+    <string name="chooser_open_with">فتح بواسطة</string>
+    <string name="chooser_share_screenshot">مشاركة السكرين شوت</string>
+    <string name="toast_instapay_paused_no_usage">تم إيقاف الخدمة مع InstaPay — فعّل صلاحية Usage Access من التطبيق للعودة التلقائية</string>
+    <string name="toast_scroll_reached_end">تم الوصول لنهاية الصفحة</string>
+    <string name="toast_scroll_max_length">تم الوصول للحد الأقصى للتصوير المطوّل</string>
+    <string name="toast_scroll_cancelled">تم إلغاء التصوير المطوّل</string>
+    <string name="toast_screen_rec_saved">تم حفظ تسجيل الشاشة في المعرض</string>
+    <string name="toast_screen_rec_failed">تعذّر حفظ تسجيل الشاشة</string>
+    <string name="toast_screen_rec_low_storage">لا توجد مساحة تخزين كافية لتسجيل الشاشة</string>
+    <string name="notif_screen_rec_channel">تسجيل الشاشة</string>
+    <string name="notif_screen_rec_title">جاري تسجيل الشاشة</string>
+    <string name="notif_screen_rec_text">اضغط زري الصوت معاً أو اضغط إيقاف للحفظ</string>
+    <string name="notif_screen_rec_stop">إيقاف وحفظ</string>
+    <string name="notif_screen_rec_cancel">إلغاء</string>
+    <string name="notif_call_rec_channel">تسجيل المكالمات</string>
+    <string name="notif_call_rec_title">جاري تسجيل المكالمة</string>
+    <string name="notif_call_rec_text">تسجيل صوت المكالمة نشط</string>
+    <string name="toast_call_rec_started">بدأ تسجيل المكالمة</string>
+    <string name="toast_call_rec_saved">تم حفظ تسجيل المكالمة</string>
+    <string name="toast_call_rec_finished">انتهى تسجيل المكالمة</string>
+    <string name="toast_call_rec_mic_error">تعذّر الوصول للميكروفون</string>
+    <string name="notif_watchdog_channel">حماية الوضع البنكي</string>
+    <string name="notif_watchdog_desc">مراقب مؤقت أثناء فتح InstaPay</string>
+    <string name="notif_watchdog_active_auto">الوضع البنكي نشط — ستعود الخدمة تلقائياً فور إغلاق InstaPay</string>
+    <string name="notif_watchdog_active_manual">الوضع البنكي نشط — اضغط هنا لإعادة التفعيل بعد إغلاق InstaPay</string>
+    <string name="notif_watchdog_resume_title">تم إغلاق InstaPay — اضغط لإعادة التفعيل</string>
+    <string name="notif_watchdog_resume_text">اضغط لتشغيل 3-Finger Shot من إعدادات إمكانية الوصول</string>
+</resources>

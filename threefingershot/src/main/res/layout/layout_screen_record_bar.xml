@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/screenRecordBottomBar"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@android:color/transparent"
+    android:orientation="horizontal"
+    android:gravity="center">
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/bg_obsidian_pill"
+        android:elevation="12dp"
+        android:paddingStart="14dp"
+        android:paddingEnd="8dp"
+        android:paddingVertical="4dp">
+
+        <!-- START Button -->
+        <LinearLayout
+            android:id="@+id/btnRecordStart"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="10dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:focusable="true">
+
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:src="@drawable/ic_record_dot"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="7dp"
+                android:text="@string/record_start"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="22dp"
+            android:layout_marginHorizontal="6dp"
+            android:background="#2EFFFFFF" />
+
+        <!-- FULL / BOX REGION TOGGLE Button -->
+        <LinearLayout
+            android:id="@+id/btnRecordFull"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="10dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:focusable="true">
+
+            <ImageView
+                android:id="@+id/ivRecordFull"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:src="@drawable/ic_fullscreen"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter" />
+
+            <TextView
+                android:id="@+id/tvRecordFull"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="@string/screen_record_full"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <View
+            android:id="@+id/recordBarDivider"
+            android:layout_width="1dp"
+            android:layout_height="22dp"
+            android:layout_marginHorizontal="6dp"
+            android:background="#2EFFFFFF" />
+
+        <!-- Red X Cancel Button (48dp touch target) -->
+        <ImageButton
+            android:id="@+id/btnRecordCancel"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:src="@drawable/ic_close_x"
+            android:scaleType="fitCenter"
+            android:padding="12dp"
+            android:tint="#FFF43F5E"
+            app:tint="#FFF43F5E"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="@string/record_cancel" />
+
+    </LinearLayout>
+
+</LinearLayout>

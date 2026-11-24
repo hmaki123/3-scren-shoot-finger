@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Internal signature-level permission to protect dynamic intra-app broadcasts on API 28-32 -->
+    <permission
+        android:name="com.fasha.threefingershot.permission.INTERNAL_CONTROL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.fasha.threefingershot.permission.INTERNAL_CONTROL" />
+
+    <!-- Permissions for vibration, battery exemption, Smart Lens online/offline, and capture features -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="image/*" />
+        </intent>
+        <intent>
+            <action android:name="com.cyin.himgr.applicationmanager.view.activities.AUTO_START_ACTIVITY" />
+        </intent>
+        <package android:name="com.gallery20" />
+        <package android:name="com.google.android.apps.photos" />
+        <package android:name="com.google.android.apps.nbu.files" />
+        <package android:name="com.transsion.phonemaster" />
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+            <data android:scheme="tel" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_app_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@drawable/ic_app_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.ThreeFingerShot">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".CropScreenshotActivity"
+            android:exported="false"
+            android:theme="@style/Theme.ThreeFingerShot.CropDialog"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|keyboardHidden" />
+
+        <activity
+            android:name=".ScreenRecordPermissionActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:screenOrientation="behind"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:taskAffinity=""
+            android:excludeFromRecents="true" />
+
+        <!-- Isolated ephemeral :lens process for Smart Screen Lens (0 MB idle RAM after closing!) -->
+        <activity
+            android:name=".screenlens.SmartLensActivity"
+            android:process=":lens"
+            android:exported="false"
+            android:theme="@style/Theme.ThreeFingerShot.CropDialog"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|keyboardHidden" />
+
+        <!-- Disable auto ML Kit ContentProvider in :main so :main NEVER loads ML Kit; :lens initializes it on demand! -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- Accessibility service — runs in unified application process -->
+        <service
+            android:name=".ThreeFingerAccessibilityService"
+            android:stopWithTask="false"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:foregroundServiceType="specialUse"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Continuous 3-finger screenshot, scrolling capture, and volume-key gesture accessibility service" />
+        </service>
+
+        <!-- Background video recording service (runs in main process) -->
+        <service
+            android:name=".SecretCameraService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="camera|microphone" />
+
+        <service
+            android:name=".CallRecorderService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- Region screen recorder service with internal audio (isolated process for zero touch lag) -->
+        <service
+            android:name=".ScreenRecorderService"
+            android:process=":recorder"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- Automatic Watchdog: restores accessibility when InstaPay closes -->
+        <service
+            android:name=".InstaPayWatchdogService"
+            android:process=":watchdog"
+            android:stopWithTask="false"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Safe accessibility guardian for banking applications" />
+        </service>
+
+        <!-- Manifest-registered Watchdog Heartbeat Receiver so AlarmManager can revive :watchdog even if killed by OOM -->
+        <receiver
+            android:name=".WatchdogHeartbeatReceiver"
+            android:process=":watchdog"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.fasha.threefingershot.WATCHDOG_HEARTBEAT_TICK" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Wakeup & Boot Receiver in main process (unfreezes process before Accessibility bind) -->
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.fasha.threefingershot.ACTION_WAKE_MAIN_PROCESS" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Quick Settings Tile for 1-tap enable/disable (InstaPay Friendly) -->
+        <service
+            android:name=".ThreeFingerTileService"
+            android:icon="@drawable/ic_tile_screenshot"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Quick Settings Tile for 1-handed Smart Screen Lens (Translate & Extract) -->
+        <service
+            android:name=".screenlens.SmartLensTileService"
+            android:icon="@drawable/ic_smart_lens"
+            android:label="@string/tile_smart_lens_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+    </application>
+
+</manifest>

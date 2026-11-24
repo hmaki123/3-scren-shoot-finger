@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer soft dark contrast rim for readability over bright white apps -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#40000000" />
+            <corners android:radius="26dp" />
+        </shape>
+    </item>
+    <!-- Frosted Obsidian Glass pill body with crisp pearl-emerald rim -->
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:startColor="#F5182232"
+                android:centerColor="#F2101724"
+                android:endColor="#F50B111C" />
+            <corners android:radius="25dp" />
+            <stroke
+                android:width="1.2dp"
+                android:color="#5210B981" />
+        </shape>
+    </item>
+</layer-list>

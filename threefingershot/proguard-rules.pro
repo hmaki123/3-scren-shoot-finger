@@ -1,0 +1,36 @@
+# ProGuard / R8 keep rules for threefingershot
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+
+# Keep Android service/activity/receiver entry points
+-keep class com.fasha.threefingershot.ThreeFingerAccessibilityService { *; }
+-keep class com.fasha.threefingershot.InstaPayWatchdogService { *; }
+-keep class com.fasha.threefingershot.WatchdogHeartbeatReceiver { *; }
+-keep class com.fasha.threefingershot.BootReceiver { *; }
+-keep class com.fasha.threefingershot.ThreeFingerTileService { *; }
+-keep class com.fasha.threefingershot.screenlens.SmartLensTileService { *; }
+-keep class com.fasha.threefingershot.ScreenRecorderService { *; }
+-keep class com.fasha.threefingershot.SecretCameraService { *; }
+-keep class com.fasha.threefingershot.CallRecorderService { *; }
+-keep class com.fasha.threefingershot.MainActivity { *; }
+-keep class com.fasha.threefingershot.CropScreenshotActivity { *; }
+-keep class com.fasha.threefingershot.ScreenRecordPermissionActivity { *; }
+-keep class com.fasha.threefingershot.screenlens.SmartLensActivity { *; }
+-keep class com.fasha.threefingershot.screenlens.ScreenLensOverlayView { *; }
+
+# Keep custom views referenced in XML layouts
+-keep class com.fasha.threefingershot.CropImageView {
+    public <init>(android.content.Context);
+    public <init>(android.content.Context, android.util.AttributeSet);
+    public <init>(android.content.Context, android.util.AttributeSet, int);
+}
+-keep class com.fasha.threefingershot.ScreenRecordRegionView {
+    public <init>(android.content.Context);
+    public <init>(android.content.Context, android.util.AttributeSet);
+    public <init>(android.content.Context, android.util.AttributeSet, int);
+}
+
+# Keep Transsion/OEM optional reflection classes from being warned away
+-dontwarn android.os.ServiceManager
+-dontwarn android.hardware.input.InputManagerGlobal
+-dontwarn android.hardware.input.IInputManager
+-dontwarn android.hardware.input.IInputManager$Stub

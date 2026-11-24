@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/scrollBottomBar"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@android:color/transparent"
+    android:orientation="horizontal"
+    android:gravity="center">
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/bg_obsidian_pill"
+        android:elevation="12dp"
+        android:paddingStart="16dp"
+        android:paddingEnd="10dp"
+        android:paddingVertical="4dp">
+
+        <!-- Stop & Save Button (48dp height, clear status label) -->
+        <LinearLayout
+            android:id="@+id/btnScrollStop"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="8dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="@string/scroll_stop_save">
+
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:src="@drawable/ic_scroll_stop"
+                android:tint="#FF34D399"
+                app:tint="#FF34D399"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="@string/scroll_stop_save"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="24dp"
+            android:layout_marginHorizontal="8dp"
+            android:background="#33FFFFFF" />
+
+        <!-- Red X Cancel Button (48dp touch target) -->
+        <ImageButton
+            android:id="@+id/btnScrollCancel"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:src="@drawable/ic_close_x"
+            android:scaleType="fitCenter"
+            android:padding="12dp"
+            android:tint="#FFF43F5E"
+            app:tint="#FFF43F5E"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="@string/scroll_cancel" />
+
+    </LinearLayout>
+
+</LinearLayout>

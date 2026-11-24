@@ -1,0 +1,22 @@
+# Android / Gradle
+.gradle/
+build/
+*/build/
+local.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+
+# IntelliJ / Android Studio / VS Code
+.idea/
+.vscode/
+.kotlin/
+*.iml
+*.iws
+*.ipr
+out/
+
+# OS
+.DS_Store
+Thumbs.db

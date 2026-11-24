@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">3-Finger Shot</string>
+    <string name="app_subtitle">Instant 3-finger screenshot, long capture &amp; screen recorder</string>
+
+    <!-- Accessibility Service Metadata -->
+    <string name="accessibility_service_summary">3-finger screenshot, scrolling capture &amp; volume shortcuts</string>
+    <string name="accessibility_service_description">Enables fast 3-finger swipe screenshots, scrolling capture, screen recording shortcuts, and automatic Bank Mode pause when opening InstaPay.</string>
+
+    <!-- Main Screen Status & Checklist -->
+    <string name="status_active">Service Active &amp; Ready</string>
+    <string name="status_paused">Service Paused</string>
+    <string name="btn_enable_service">Enable 3-Finger Shot</string>
+    <string name="btn_pause_service">Pause Service</string>
+    <string name="btn_enabled_refresh">Active — Tap to Refresh</string>
+    <string name="section_setup">SETUP &amp; PERMISSIONS</string>
+    <string name="section_shortcuts">SHORTCUTS &amp; TOOLS</string>
+
+    <string name="setup_accessibility_title">Accessibility Service</string>
+    <string name="setup_accessibility_desc">Required for 3-finger swipe &amp; volume shortcuts</string>
+    <string name="setup_usage_title">InstaPay Auto-Resume (Usage Access)</string>
+    <string name="setup_usage_desc">Auto-pauses on InstaPay &amp; resumes when you exit</string>
+    <string name="setup_battery_title">Unrestricted Battery</string>
+    <string name="setup_battery_desc">Prevents system freezer from killing the service</string>
+    <string name="setup_autostart_title">Auto-Start on Boot</string>
+    <string name="setup_autostart_desc">Keeps shortcuts ready after restarting your phone</string>
+    <string name="setup_runtime_title">Camera, Mic &amp; Phone Permissions</string>
+    <string name="setup_runtime_desc">Needed for screen/call recording &amp; camera tools</string>
+    <string name="badge_ready">Ready</string>
+    <string name="badge_setup">Enable</string>
+
+    <!-- Shortcuts Cards -->
+    <string name="shortcut_swipe_title">3-Finger Swipe Down</string>
+    <string name="shortcut_swipe_desc">Swipe down with 3 fingers anywhere for an instant shot</string>
+    <string name="shortcut_lens_title">3-Finger Swipe Up — Smart Lens</string>
+    <string name="shortcut_lens_desc">Translate English on screen to Arabic &amp; extract phone numbers, WhatsApp, links &amp; EGP prices</string>
+    <string name="tile_smart_lens_label">Smart Lens</string>
+    <string name="shortcut_volume_title">Volume Up + Volume Down</string>
+    <string name="shortcut_volume_desc">Press both together for screenshot, or during a call to record</string>
+    <string name="shortcut_tools_title">Floating Studio Tools</string>
+    <string name="shortcut_tools_desc">Share, crop, draw, blur, long scroll shot &amp; region screen record</string>
+    <string name="tip_swipe_title">Quick Dismiss Tip</string>
+    <string name="tip_swipe_desc">Tap the floating preview to view full screen, press &amp; hold to copy to clipboard, or drag slightly in any direction to dissolve it away instantly.</string>
+
+    <!-- Dialogs & Toasts -->
+    <string name="dialog_usage_title">Enable InstaPay Auto-Resume</string>
+    <string name="dialog_usage_message">Grant Usage Access to 3-Finger Shot so the service automatically resumes the moment you close InstaPay.</string>
+    <string name="action_enable_now">Enable Now</string>
+    <string name="action_later">Later</string>
+    <string name="toast_service_enabled">3-Finger Shot enabled</string>
+    <string name="toast_service_paused">Paused temporarily (InstaPay ready)</string>
+    <string name="toast_service_refreshed">Service refreshed</string>
+
+    <!-- Editor & Overlays -->
+    <string name="editor_save">Save</string>
+    <string name="editor_share">Share</string>
+    <string name="editor_edit">Draw &amp; Blur</string>
+    <string name="editor_close">Close</string>
+    <string name="editor_pen">Pen</string>
+    <string name="editor_highlighter">Highlighter</string>
+    <string name="editor_blur">Privacy Blur</string>
+    <string name="editor_size_thin">Thin stroke</string>
+    <string name="editor_size_medium">Medium stroke</string>
+    <string name="editor_size_thick">Thick stroke</string>
+    <string name="editor_undo">Undo</string>
+    <string name="editor_redo">Redo</string>
+    <string name="editor_pan">Move / Pan Image</string>
+    <string name="editor_reset">Reset Crop &amp; Zoom</string>
+    <string name="editor_done">Done</string>
+    <string name="editor_color_red">Red color</string>
+    <string name="editor_color_yellow">Yellow color</string>
+    <string name="editor_color_green">Green color</string>
+    <string name="editor_color_blue">Blue color</string>
+    <string name="editor_color_white">White color</string>
+    <string name="editor_color_black">Black color</string>
+    <string name="editor_blur_hint">Swipe across sensitive text or faces to blur</string>
+    <string name="editor_saved">Saved to Gallery</string>
+    <string name="editor_save_failed">Failed to save screenshot</string>
+    <string name="editor_share_failed">Could not share screenshot</string>
+    <string name="editor_load_failed">Could not load screenshot</string>
+    <string name="editor_share_chooser">Share Screenshot</string>
+    <string name="editor_discard_title">Discard changes?</string>
+    <string name="editor_discard_message">You have unsaved edits on this screenshot. Discard them and exit?</string>
+    <string name="action_discard">Discard</string>
+    <string name="action_keep_editing">Keep Editing</string>
+
+    <!-- Floating Preview & Capture Bars -->
+    <string name="cd_screenshot_preview">Screenshot preview, tap to open, hold to copy, or drag to dismiss</string>
+    <string name="popup_screenshot_copied">Screenshot copied</string>
+    <string name="popup_screenshot_copy_failed">Could not copy screenshot</string>
+    <string name="cd_share">Share screenshot</string>
+    <string name="cd_edit">Edit and crop screenshot</string>
+    <string name="cd_scroll_shot">Long scrolling screenshot</string>
+    <string name="cd_screen_record">Screen record</string>
+    <string name="record_start">Start</string>
+    <string name="record_full">Full</string>
+    <string name="record_cancel">Cancel</string>
+    <string name="scroll_stop_save">Stop &amp; Save</string>
+    <string name="scroll_cancel">Cancel scroll capture</string>
+    <string name="screen_record_full">Full</string>
+    <string name="screen_record_box">Box</string>
+
+    <!-- Service Notifications, Choosers & Toasts -->
+    <string name="chooser_open_with">Open with</string>
+    <string name="chooser_share_screenshot">Share Screenshot</string>
+    <string name="toast_instapay_paused_no_usage">Paused for InstaPay — enable Usage Access in the app for automatic resume</string>
+    <string name="toast_scroll_reached_end">Reached end of page</string>
+    <string name="toast_scroll_max_length">Reached maximum scroll length</string>
+    <string name="toast_scroll_cancelled">Scroll capture cancelled</string>
+    <string name="toast_screen_rec_saved">Screen recording saved to Gallery</string>
+    <string name="toast_screen_rec_failed">Failed to save screen recording</string>
+    <string name="toast_screen_rec_low_storage">Not enough storage space to record screen</string>
+    <string name="notif_screen_rec_channel">Screen Recording</string>
+    <string name="notif_screen_rec_title">Screen recording active</string>
+    <string name="notif_screen_rec_text">Press Volume Up + Down or tap Stop to save</string>
+    <string name="notif_screen_rec_stop">Stop &amp; Save</string>
+    <string name="notif_screen_rec_cancel">Cancel</string>
+    <string name="notif_call_rec_channel">Call Recording</string>
+    <string name="notif_call_rec_title">Call recording active</string>
+    <string name="notif_call_rec_text">Recording call audio</string>
+    <string name="toast_call_rec_started">Call recording started</string>
+    <string name="toast_call_rec_saved">Call recording saved</string>
+    <string name="toast_call_rec_finished">Call recording finished</string>
+    <string name="toast_call_rec_mic_error">Could not access microphone for call</string>
+    <string name="notif_watchdog_channel">Bank Mode Guardian</string>
+    <string name="notif_watchdog_desc">Temporary guardian while InstaPay is open</string>
+    <string name="notif_watchdog_active_auto">Bank Mode active — will auto-resume when InstaPay closes</string>
+    <string name="notif_watchdog_active_manual">Bank Mode active — tap here to resume after closing InstaPay</string>
+    <string name="notif_watchdog_resume_title">InstaPay closed — Tap to resume</string>
+    <string name="notif_watchdog_resume_text">Tap to re-enable 3-Finger Shot in Accessibility Settings</string>
+</resources>

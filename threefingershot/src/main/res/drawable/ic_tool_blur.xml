@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Grid of blur / mosaic blocks -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3,3h5v5h-5z M10,3h5v5h-5z M17,3h4v5h-4z M3,10h5v5h-5z M10,10h5v5h-5z M17,10h4v5h-4z M3,17h5v4h-5z M10,17h5v4h-5z M17,17h4v4h-4z"/>
+</vector>
