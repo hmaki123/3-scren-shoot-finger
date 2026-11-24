@@ -1,0 +1,77 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache Android debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle :threefingershot:assembleDebug --stacktrace
+
+      - name: Prepare APK file
+        run: cp threefingershot/build/outputs/apk/debug/threefingershot-debug.apk ThreeFingerShot-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ThreeFingerShot-debug-apk
+          path: ThreeFingerShot-debug.apk
+          retention-days: 30
+
+      - name: Publish APK to Latest Release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest"
+          COMMIT_SHORT="${GITHUB_SHA::7}"
+          BUILD_TIME="$(date -u +"%Y-%m-%d %H:%M UTC")"
+          NOTES=$(cat <<EOF
+          Automatic debug APK build from commit \`${COMMIT_SHORT}\` on \`${GITHUB_REF_NAME}\`.
+          Built at: ${BUILD_TIME}
+
+          Tap **ThreeFingerShot-debug.apk** below on your Android phone to download and install.
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ThreeFingerShot-debug.apk --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" ThreeFingerShot-debug.apk \
+              --target "$GITHUB_SHA" \
+              --title "Latest APK Build" \
+              --notes "$NOTES"
+          fi
