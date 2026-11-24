@@ -14,6 +14,9 @@ object SecretVibrator {
 
     fun vibrate(context: Context, started: Boolean) {
         try {
+            ThreeFingerPreferences.ensureLoaded(context)
+            val quietMode = ThreeFingerPreferences.secretVibrationQuiet
+
             val vib: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
             } else {
@@ -27,26 +30,40 @@ object SecretVibrator {
             }
 
             val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (started) {
-                    // 1 strong distinct pulse (350ms) to confirm recording started
-                    VibrationEffect.createOneShot(350L, 255)
+                if (quietMode) {
+                    // Discreet silent desk pulse: felt clearly in hand, near-silent on hard surfaces
+                    if (started) {
+                        VibrationEffect.createOneShot(75L, 115)
+                    } else {
+                        VibrationEffect.createWaveform(
+                            longArrayOf(0, 55, 65, 55),
+                            intArrayOf(0, 115, 0, 115),
+                            -1
+                        )
+                    }
                 } else {
-                    // 2 distinct pulses to confirm recording stopped
-                    VibrationEffect.createWaveform(
-                        longArrayOf(0, 160, 100, 160),
-                        intArrayOf(0, 255, 0, 255),
-                        -1
-                    )
+                    // Pocket-ready unmistakable confirmation pulse
+                    if (started) {
+                        VibrationEffect.createOneShot(260L, 255)
+                    } else {
+                        VibrationEffect.createWaveform(
+                            longArrayOf(0, 140, 90, 140),
+                            intArrayOf(0, 255, 0, 255),
+                            -1
+                        )
+                    }
                 }
             } else null
 
+            val usageAttr = if (quietMode) AudioAttributes.USAGE_ASSISTANCE_SONIFICATION else AudioAttributes.USAGE_ALARM
             val audioAttrs = AudioAttributes.Builder()
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setUsage(usageAttr)
                 .build()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val attrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM)
+                val vibUsage = if (quietMode) VibrationAttributes.USAGE_TOUCH else VibrationAttributes.USAGE_ALARM
+                val attrs = VibrationAttributes.createForUsage(vibUsage)
                 if (effect != null) {
                     vib.vibrate(effect, attrs)
                 }
@@ -62,10 +79,10 @@ object SecretVibrator {
                 }
             } else {
                 @Suppress("DEPRECATION")
-                if (started) vib.vibrate(350L, audioAttrs)
-                else vib.vibrate(longArrayOf(0, 160, 100, 160), -1, audioAttrs)
+                if (started) vib.vibrate(if (quietMode) 75L else 260L, audioAttrs)
+                else vib.vibrate(longArrayOf(0, 140, 90, 140), -1, audioAttrs)
             }
-            Log.w(TAG, "Secret Camera vibration fired successfully (started=$started)")
+            Log.w(TAG, "Secret Camera vibration fired (started=$started, quiet=$quietMode)")
         } catch (e: Exception) {
             Log.e(TAG, "Error in SecretVibrator.vibrate", e)
         }

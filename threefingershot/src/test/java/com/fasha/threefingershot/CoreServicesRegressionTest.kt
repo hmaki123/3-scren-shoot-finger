@@ -171,4 +171,29 @@ class CoreServicesRegressionTest {
         assertTrue(scheduled.isEmpty())
         assertEquals(0, comboCount)
     }
+
+    @Test
+    fun threeFingerPreferences_persistsAndCyclesLiveSettingsCleanly() {
+        val tempDir = Files.createTempDirectory("fasha_prefs_test").toFile()
+        try {
+            val ctx = FakeProcessContext(tempDir)
+            ThreeFingerPreferences.reloadFromDisk(ctx)
+            assertTrue(ThreeFingerPreferences.smartLensSwipeUpEnabled)
+            assertTrue(ThreeFingerPreferences.volumeShortcutEnabled)
+            assertTrue(ThreeFingerPreferences.secretCameraEnabled)
+            assertFalse(ThreeFingerPreferences.secretVibrationQuiet)
+            assertEquals(4000L, ThreeFingerPreferences.previewDurationMs)
+
+            ThreeFingerPreferences.setSecretCameraEnabled(ctx, false)
+            ThreeFingerPreferences.setSecretVibrationQuiet(ctx, true)
+            assertEquals(6000L, ThreeFingerPreferences.cyclePreviewDurationMs(ctx))
+            assertEquals(2000L, ThreeFingerPreferences.cyclePreviewDurationMs(ctx))
+            assertEquals(4000L, ThreeFingerPreferences.cyclePreviewDurationMs(ctx))
+
+            assertFalse(ThreeFingerPreferences.secretCameraEnabled)
+            assertTrue(ThreeFingerPreferences.secretVibrationQuiet)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

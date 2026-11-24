@@ -10,12 +10,14 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import com.fasha.threefingershot.AccessibilityHelper
+import com.fasha.threefingershot.R
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -32,7 +34,9 @@ import java.util.concurrent.Executor
 class SmartLensController(
     private val service: AccessibilityService,
     private val captureExecutor: Executor,
-    private val onHapticPulse: () -> Unit
+    private val onHapticPulse: () -> Unit,
+    private val getLastSystemShotElapsedMs: () -> Long = { 0L },
+    private val recordSystemShotElapsedMs: (Long) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "SmartLens"
@@ -41,7 +45,7 @@ class SmartLensController(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastPillTx: Float = 0f
     private var lastPillTy: Float = 0f
-    @Volatile private var lastScreenshotRequestTimeMs: Long = 0L
+    @Volatile private var lastScreenshotRequestElapsedMs: Long = 0L
     @Volatile private var isScrollingStep: Boolean = false
     @Volatile private var isLensActivityVisible: Boolean = false
     @Volatile var isActive: Boolean = false
@@ -64,7 +68,7 @@ class SmartLensController(
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            Toast.makeText(service, "Smart Lens requires Android 11+", Toast.LENGTH_SHORT).show()
+            Toast.makeText(service, service.getString(R.string.lens_toast_android_11), Toast.LENGTH_SHORT).show()
             return
         }
         isActive = true
@@ -98,7 +102,7 @@ class SmartLensController(
             lineTo(cx, endY)
         }
 
-        // Wait briefly for SmartLensActivity to finish so the underlying app receives the scroll cleanly
+        // Snappy scroll-and-retranslate (~360ms faster while keeping underlying view completely settled!)
         mainHandler.postDelayed({
             if (!isActive) {
                 isScrollingStep = false
@@ -106,7 +110,7 @@ class SmartLensController(
             }
             val dispatched = try {
                 val gesture = GestureDescription.Builder()
-                    .addStroke(GestureDescription.StrokeDescription(dragPath, 0L, 460L))
+                    .addStroke(GestureDescription.StrokeDescription(dragPath, 0L, 330L))
                     .build()
                 service.dispatchGesture(
                     gesture,
@@ -115,14 +119,14 @@ class SmartLensController(
                             mainHandler.postDelayed({
                                 if (isActive) captureAndLaunchLensActivity(if (scrollDown) "Scroll Down" else "Scroll Up")
                                 else isScrollingStep = false
-                            }, 260L)
+                            }, 135L)
                         }
 
                         override fun onCancelled(g: GestureDescription?) {
                             mainHandler.postDelayed({
                                 if (isActive) captureAndLaunchLensActivity("Scroll Fallback")
                                 else isScrollingStep = false
-                            }, 200L)
+                            }, 120L)
                         }
                     },
                     mainHandler
@@ -134,24 +138,30 @@ class SmartLensController(
                 isScrollingStep = false
                 captureAndLaunchLensActivity("Scroll Direct")
             }
-        }, 200L)
+        }, 90L)
     }
 
     private fun captureAndLaunchLensActivity(source: String, retryCount: Int = 0) {
         Log.w(TAG, "Capturing Smart Screen Lens ($source, retry=$retryCount)")
-        // Android 11-16 enforces a ~1000ms system cooldown between AccessibilityService.takeScreenshot() calls
-        val elapsedSinceLast = System.currentTimeMillis() - lastScreenshotRequestTimeMs
-        if (elapsedSinceLast in 0..1020L) {
-            val waitRemaining = (1040L - elapsedSinceLast).coerceIn(80L, 1040L)
+        // Share exact elapsedRealtime cooldown with ThreeFingerAccessibilityService so back-to-back shots never fail!
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val lastAnyShotElapsed = maxOf(lastScreenshotRequestElapsedMs, getLastSystemShotElapsedMs())
+        val elapsedSinceLast = nowElapsed - lastAnyShotElapsed
+        if (lastAnyShotElapsed > 0L && elapsedSinceLast in 0..1015L) {
+            val waitRemaining = (1025L - elapsedSinceLast).coerceIn(45L, 1025L)
             mainHandler.postDelayed({
                 if (isActive) captureAndLaunchLensActivity(source, retryCount)
             }, waitRemaining)
             return
         }
-        lastScreenshotRequestTimeMs = System.currentTimeMillis()
-        val (hintTexts, hintRects) = collectAccessibilityTextHintsSafely()
+        lastScreenshotRequestElapsedMs = nowElapsed
+        recordSystemShotElapsedMs(nowElapsed)
+
+        val parallelHintsRef = java.util.concurrent.atomic.AtomicReference<Pair<ArrayList<String>, ArrayList<Rect>>?>(null)
+        val hintsLatch = java.util.concurrent.CountDownLatch(1)
 
         try {
+            // Fire SurfaceFlinger takeScreenshot IMMEDIATELY at t=0ms and gather Accessibility hints in parallel!
             service.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
                 captureExecutor,
@@ -180,16 +190,19 @@ class SmartLensController(
                             try { hwBuffer.close() } catch (_: Throwable) {}
                         }
 
-                        mainHandler.post {
+                        try { hintsLatch.await(45L, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Throwable) {}
+                        val (hintTexts, hintRects) = parallelHintsRef.get() ?: (ArrayList<String>() to ArrayList<Rect>())
+
+                        mainHandler.postAtFrontOfQueue {
                             isScrollingStep = false
                             if (!isActive) {
                                 framePath?.let { try { File(it).delete() } catch (_: Throwable) {} }
-                                return@post
+                                return@postAtFrontOfQueue
                             }
                             if (framePath == null || bmpW <= 0 || bmpH <= 0) {
                                 isActive = false
-                                Toast.makeText(service, "Couldn't capture screen — window may be protected", Toast.LENGTH_SHORT).show()
-                                return@post
+                                Toast.makeText(service, service.getString(R.string.lens_toast_protected), Toast.LENGTH_SHORT).show()
+                                return@postAtFrontOfQueue
                             }
                             try {
                                 val launchIntent = Intent(service, SmartLensActivity::class.java).apply {
@@ -207,7 +220,8 @@ class SmartLensController(
                                     putExtra(SmartLensActivity.EXTRA_PILL_TX, lastPillTx)
                                     putExtra(SmartLensActivity.EXTRA_PILL_TY, lastPillTy)
                                 }
-                                service.startActivity(launchIntent)
+                                val noAnim = android.app.ActivityOptions.makeCustomAnimation(service, 0, 0).toBundle()
+                                service.startActivity(launchIntent, noAnim)
                             } catch (t: Throwable) {
                                 Log.e(TAG, "Failed launching SmartLensActivity", t)
                                 try { File(framePath).delete() } catch (_: Throwable) {}
@@ -224,22 +238,29 @@ class SmartLensController(
                             ) {
                                 mainHandler.postDelayed({
                                     if (isActive) captureAndLaunchLensActivity("$source-Retry", retryCount + 1)
-                                }, 450L)
+                                }, 360L)
                                 return@post
                             }
                             isScrollingStep = false
                             isActive = false
                             val msg = if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) {
-                                "This screen is protected"
+                                service.getString(R.string.lens_toast_protected)
                             } else {
-                                "Couldn't capture screen right now"
+                                service.getString(R.string.lens_toast_capture_failed)
                             }
                             Toast.makeText(service, msg, Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
             )
+            // Collect Accessibility tree hints concurrently while SurfaceFlinger captures the GPU buffer!
+            try {
+                parallelHintsRef.set(collectAccessibilityTextHintsSafely())
+            } finally {
+                hintsLatch.countDown()
+            }
         } catch (t: Throwable) {
+            hintsLatch.countDown()
             Log.e(TAG, "takeScreenshot threw exception", t)
             isScrollingStep = false
             isActive = false

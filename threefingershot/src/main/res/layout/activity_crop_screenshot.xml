@@ -111,7 +111,24 @@
             android:contentDescription="@string/editor_save" />
 
         <Space
-            android:layout_width="10dp"
+            android:layout_width="8dp"
+            android:layout_height="wrap_content" />
+
+        <!-- Copy to Clipboard Button -->
+        <ImageButton
+            android:id="@+id/btnCopy"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_editor_tool_btn"
+            android:src="@drawable/ic_editor_copy"
+            android:scaleType="fitCenter"
+            android:padding="11dp"
+            android:tint="#FF5EEAD4"
+            app:tint="#FF5EEAD4"
+            android:contentDescription="@string/editor_copy" />
+
+        <Space
+            android:layout_width="8dp"
             android:layout_height="wrap_content" />
 
         <!-- Share Button -->

@@ -35,6 +35,8 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.fasha.threefingershot.R
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -158,28 +160,28 @@ class ScreenLensOverlayView(
                 gravity = Gravity.TOP or Gravity.START
             }
         }
-        selectionActionBar.addView(makeSelectionMenuBtn("Copy", isPrimary = true) {
+        selectionActionBar.addView(makeSelectionMenuBtn(context.getString(R.string.lens_btn_copy), isPrimary = true) {
             val txt = lensCanvas.getSelectedText(preferTranslated = showTranslated)
             if (txt.isNotEmpty()) {
-                performCopy(txt, "Copied selection")
+                performCopy(txt, context.getString(R.string.lens_copied_selection))
                 lensCanvas.clearSelection()
             }
         })
-        selectionActionBar.addView(makeSelectionMenuBtn("Original") {
+        selectionActionBar.addView(makeSelectionMenuBtn(context.getString(R.string.lens_btn_original)) {
             val txt = lensCanvas.getSelectedOriginalBlocksText()
             if (txt.isNotEmpty()) {
-                performCopy(txt, "Copied original")
+                performCopy(txt, context.getString(R.string.lens_copied_original))
                 lensCanvas.clearSelection()
             }
         })
-        selectionActionBar.addView(makeSelectionMenuBtn("All") {
+        selectionActionBar.addView(makeSelectionMenuBtn(context.getString(R.string.lens_btn_all)) {
             lensCanvas.selectAllText()
         })
-        selectionActionBar.addView(makeSelectionMenuBtn("Share") {
+        selectionActionBar.addView(makeSelectionMenuBtn(context.getString(R.string.lens_btn_share)) {
             val txt = lensCanvas.getSelectedText(preferTranslated = showTranslated)
             if (txt.isNotEmpty()) callbacks.onShareText(txt)
         })
-        selectionActionBar.addView(makeSelectionMenuBtn("Search") {
+        selectionActionBar.addView(makeSelectionMenuBtn(context.getString(R.string.lens_btn_search)) {
             val txt = lensCanvas.getSelectedText(preferTranslated = showTranslated)
             if (txt.isNotEmpty()) callbacks.onSearchWeb(txt)
         })
@@ -205,7 +207,7 @@ class ScreenLensOverlayView(
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
         entitiesPopoverHeaderTv = TextView(context).apply {
-            text = "Extracted Data"
+            text = context.getString(R.string.lens_extracted_data)
             setTextColor(colTextSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
@@ -213,7 +215,7 @@ class ScreenLensOverlayView(
         }
         entHeaderRow.addView(entitiesPopoverHeaderTv)
         entHeaderRow.addView(TextView(context).apply {
-            text = "Hide ✕"
+            text = context.getString(R.string.lens_btn_hide)
             setTextColor(colTextMuted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
@@ -281,7 +283,7 @@ class ScreenLensOverlayView(
         })
         floatingPill.addView(scrollGroup)
 
-        compareBtn = makeMiniPillButton("Original", isActive = true).apply {
+        compareBtn = makeMiniPillButton(context.getString(R.string.lens_btn_original), isActive = true).apply {
             layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
                 marginEnd = dp(5)
             }
@@ -294,7 +296,7 @@ class ScreenLensOverlayView(
         }
         floatingPill.addView(compareBtn)
 
-        floatingPill.addView(makeMiniPillButton("Copy", isActive = false).apply {
+        floatingPill.addView(makeMiniPillButton(context.getString(R.string.lens_btn_copy), isActive = false).apply {
             layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
                 marginEnd = dp(5)
             }
@@ -587,7 +589,7 @@ class ScreenLensOverlayView(
     fun showScanningState() {
         statusToastPill.removeCallbacks(hideStatusRunnable)
         statusToastPill.animate().cancel()
-        statusToastPill.text = "جاري الترجمة..."
+        statusToastPill.text = context.getString(R.string.lens_scanning)
         statusToastPill.setTextColor(colTextPrimary)
         statusToastPill.background = glassRoundedDrawable(
             colSurfaceGlass,
@@ -634,13 +636,13 @@ class ScreenLensOverlayView(
         val translatedCount = blocks.count { !it.translatedText.isNullOrBlank() }
         when {
             blocks.isEmpty() && entities.isEmpty() -> {
-                showTransientError("لا يوجد نص للترجمة")
+                showTransientError(context.getString(R.string.lens_empty_text))
             }
             blocks.isNotEmpty() && translatedCount == 0 -> {
-                showTransientError("تعذر الترجمة — تأكد من الاتصال بالإنترنت")
+                showTransientError(context.getString(R.string.lens_error_network))
             }
             mode == TranslationEngineMode.OFFLINE && translatedCount > 0 -> {
-                showStatusPill("ترجمة أوفلاين", success = true)
+                showStatusPill(context.getString(R.string.lens_offline_badge), success = true)
             }
             else -> {
                 statusToastPill.visibility = View.GONE
@@ -690,7 +692,11 @@ class ScreenLensOverlayView(
     }
 
     private fun updateCompareVisual() {
-        compareBtn.text = if (showTranslated) "Original" else "Arabic"
+        compareBtn.text = if (showTranslated) {
+            context.getString(R.string.lens_btn_original)
+        } else {
+            context.getString(R.string.lens_btn_arabic)
+        }
         compareBtn.setTextColor(Color.parseColor("#FFFFFF"))
         compareBtn.background = if (showTranslated) {
             // inactive state: same glass style as other buttons
@@ -709,11 +715,18 @@ class ScreenLensOverlayView(
             currentBlocks.joinToString("\n\n") { it.originalText }
         }
         if (text.isBlank()) {
-            performCopy("", "Nothing to copy")
+            performCopy("", context.getString(R.string.lens_copied_nothing))
         } else {
-            performCopy(text, if (showTranslated) "Copied all translated text" else "Copied original text")
+            performCopy(
+                text,
+                if (showTranslated) context.getString(R.string.lens_copied_all_translated)
+                else context.getString(R.string.lens_copied_all_original)
+            )
         }
     }
+
+    private fun isArabicLocale(): Boolean =
+        Locale.getDefault().language.startsWith("ar", ignoreCase = true)
 
     private fun rebuildEntitiesPopover() {
         entitiesItemsContainer.removeAllViews()
@@ -729,22 +742,24 @@ class ScreenLensOverlayView(
         val urls = currentEntities.filterIsInstance<SmartEntity.Url>()
         val emails = currentEntities.filterIsInstance<SmartEntity.Email>()
         val codes = currentEntities.filterIsInstance<SmartEntity.SmartCode>()
+        val egpLabel = context.getString(R.string.lens_currency_egp)
 
         entitiesToggleBtn.visibility = View.VISIBLE
         entitiesToggleBtn.text = when {
             phones.isNotEmpty() && currentEntities.size > phones.size -> "📞 ${phones.size} • +${currentEntities.size - phones.size}"
             phones.isNotEmpty() -> "📞 ${phones.size}"
-            currencies.isNotEmpty() -> currencies[0].formattedEgp.replace("ج.م", "EGP")
-            else -> "Data (${currentEntities.size})"
+            currencies.isNotEmpty() -> currencies[0].formattedEgp.replace("ج.م", egpLabel)
+            else -> context.getString(R.string.lens_data_count, currentEntities.size)
         }
 
+        val arUi = isArabicLocale()
         val summaryParts = mutableListOf<String>()
-        if (phones.isNotEmpty()) summaryParts.add("${phones.size} Phone${if (phones.size > 1) "s" else ""}")
-        if (currencies.isNotEmpty()) summaryParts.add("${currencies.size} Price${if (currencies.size > 1) "s" else ""}")
-        if (urls.isNotEmpty()) summaryParts.add("${urls.size} Link${if (urls.size > 1) "s" else ""}")
-        if (emails.isNotEmpty()) summaryParts.add("${emails.size} Email${if (emails.size > 1) "s" else ""}")
-        if (codes.isNotEmpty()) summaryParts.add("${codes.size} Code${if (codes.size > 1) "s" else ""}")
-        entitiesPopoverHeaderTv.text = "Extracted: ${summaryParts.joinToString(" • ")}"
+        if (phones.isNotEmpty()) summaryParts.add(if (arUi) "${phones.size} رقم" else "${phones.size} Phone${if (phones.size > 1) "s" else ""}")
+        if (currencies.isNotEmpty()) summaryParts.add(if (arUi) "${currencies.size} سعر" else "${currencies.size} Price${if (currencies.size > 1) "s" else ""}")
+        if (urls.isNotEmpty()) summaryParts.add(if (arUi) "${urls.size} رابط" else "${urls.size} Link${if (urls.size > 1) "s" else ""}")
+        if (emails.isNotEmpty()) summaryParts.add(if (arUi) "${emails.size} بريد" else "${emails.size} Email${if (emails.size > 1) "s" else ""}")
+        if (codes.isNotEmpty()) summaryParts.add(if (arUi) "${codes.size} كود" else "${codes.size} Code${if (codes.size > 1) "s" else ""}")
+        entitiesPopoverHeaderTv.text = context.getString(R.string.lens_extracted_prefix, summaryParts.joinToString(" • "))
 
         for (phone in phones) entitiesItemsContainer.addView(buildPhoneCard(phone))
 
@@ -760,9 +775,9 @@ class ScreenLensOverlayView(
                 gravity = Gravity.CENTER_VERTICAL
             }
             for (cur in currencies) {
-                val egpEn = cur.formattedEgp.replace("ج.م", "EGP")
+                val egpLocalized = cur.formattedEgp.replace("ج.م", egpLabel)
                 row.addView(TextView(context).apply {
-                    text = "${cur.originalText}  ≈  $egpEn"
+                    text = "${cur.originalText}  ≈  $egpLocalized"
                     setTextColor(colTextPrimary)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                     typeface = Typeface.DEFAULT_BOLD
@@ -772,7 +787,7 @@ class ScreenLensOverlayView(
                         marginEnd = dp(6)
                     }
                     setOnClickListener {
-                        performCopy("${cur.originalText} ≈ $egpEn", "Copied price")
+                        performCopy("${cur.originalText} ≈ $egpLocalized", context.getString(R.string.lens_copied_price))
                     }
                 })
             }
@@ -780,14 +795,42 @@ class ScreenLensOverlayView(
             entitiesItemsContainer.addView(hScroll)
         }
 
+        val copyLabel = context.getString(R.string.lens_btn_copy)
         for (code in codes) {
-            entitiesItemsContainer.addView(buildCompactActionRow(code.label, code.value, "Copy", { performCopy(code.value, "Copied ${code.label}") }, null, null))
+            entitiesItemsContainer.addView(
+                buildCompactActionRow(
+                    code.label,
+                    code.value,
+                    copyLabel,
+                    { performCopy(code.value, context.getString(R.string.lens_copied_item, code.label)) },
+                    null,
+                    null
+                )
+            )
         }
         for (url in urls.take(5)) {
-            entitiesItemsContainer.addView(buildCompactActionRow("Link", url.displayUrl, "Open", { callbacks.onOpenUrl(url.openUrl) }, "Copy", { performCopy(url.openUrl, "Copied link") }))
+            entitiesItemsContainer.addView(
+                buildCompactActionRow(
+                    if (arUi) "رابط" else "Link",
+                    url.displayUrl,
+                    context.getString(R.string.lens_btn_open),
+                    { callbacks.onOpenUrl(url.openUrl) },
+                    copyLabel,
+                    { performCopy(url.openUrl, context.getString(R.string.lens_copied_link)) }
+                )
+            )
         }
         for (email in emails.take(4)) {
-            entitiesItemsContainer.addView(buildCompactActionRow("Email", email.address, "Send", { callbacks.onSendEmail(email.address) }, "Copy", { performCopy(email.address, "Copied email") }))
+            entitiesItemsContainer.addView(
+                buildCompactActionRow(
+                    if (arUi) "بريد" else "Email",
+                    email.address,
+                    context.getString(R.string.lens_btn_send),
+                    { callbacks.onSendEmail(email.address) },
+                    copyLabel,
+                    { performCopy(email.address, context.getString(R.string.lens_copied_email)) }
+                )
+            )
         }
 
         val maxDockHeight = (resources.displayMetrics.heightPixels * 0.30f).toInt().coerceAtLeast(dp(160))
@@ -840,8 +883,10 @@ class ScreenLensOverlayView(
             }
         }
 
+        val arUi = isArabicLocale()
         val countryBadgeTv = TextView(context).apply {
-            text = "${SmartEntityExtractor.englishCountryBadge(activePhone)} ▾"
+            val badgeLabel = if (arUi) activePhone.countryBadge else SmartEntityExtractor.englishCountryBadge(activePhone)
+            text = "$badgeLabel ▾"
             setTextColor(if (activePhone.needsCountryPick) colEmeraldText else colTextSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.DEFAULT_BOLD
@@ -867,7 +912,7 @@ class ScreenLensOverlayView(
         for (choice in SmartEntityExtractor.QUICK_COUNTRY_CHOICES) {
             val isSelected = choice.dialCode == activePhone.countryCode
             pickerRow.addView(TextView(context).apply {
-                text = "${choice.nameEn} +${choice.dialCode}"
+                text = if (arUi) "${choice.nameAr} +${choice.dialCode}" else "${choice.nameEn} +${choice.dialCode}"
                 setTextColor(if (isSelected) colTextPrimary else colTextMuted)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.DEFAULT_BOLD
@@ -884,7 +929,8 @@ class ScreenLensOverlayView(
                 setOnClickListener {
                     activePhone = SmartEntityExtractor.applyCountryCode(activePhone, choice.dialCode)
                     numberTv.text = activePhone.displayNumber
-                    countryBadgeTv.text = "${SmartEntityExtractor.englishCountryBadge(activePhone)} ▾"
+                    val newBadge = if (arUi) activePhone.countryBadge else SmartEntityExtractor.englishCountryBadge(activePhone)
+                    countryBadgeTv.text = "$newBadge ▾"
                     countryBadgeTv.setTextColor(colTextSecondary)
                     countryBadgeTv.background = glassRoundedDrawable(Color.TRANSPARENT, colActiveBorder, dpF(999f), dpF(1f))
                     countryPickerScroll.visibility = View.GONE
@@ -909,22 +955,28 @@ class ScreenLensOverlayView(
                 topMargin = dp(8)
             }
         }
-        actionsRow.addView(makeActionChip("Copy", colSubtleBorder, Color.TRANSPARENT, colTextPrimary).apply {
+        actionsRow.addView(makeActionChip(context.getString(R.string.lens_btn_copy), colSubtleBorder, Color.TRANSPARENT, colTextPrimary).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(5) }
-            setOnClickListener { performCopy(activePhone.dialNumber, "Copied ${activePhone.displayNumber}") }
+            setOnClickListener {
+                performCopy(activePhone.dialNumber, context.getString(R.string.lens_copied_item, activePhone.displayNumber))
+            }
         })
-        actionsRow.addView(makeActionChip("Call", colActiveBorder, Color.TRANSPARENT, colTextPrimary).apply {
+        actionsRow.addView(makeActionChip(context.getString(R.string.lens_btn_call), colActiveBorder, Color.TRANSPARENT, colTextPrimary).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(5) }
             setOnClickListener { callbacks.onCallPhone(activePhone.dialNumber) }
         })
-        actionsRow.addView(makeActionChip("WhatsApp", colEmeraldBorder, colEmeraldFill, colEmeraldText).apply {
+        actionsRow.addView(makeActionChip(context.getString(R.string.lens_btn_whatsapp), colEmeraldBorder, colEmeraldFill, colEmeraldText).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(36), 1.2f).apply { marginEnd = dp(5) }
             setOnClickListener {
                 val pkgs = callbacks.availableWhatsAppPackages()
                 if (pkgs.size >= 2) {
                     waChooserRow.removeAllViews()
                     for (pkg in pkgs) {
-                        val label = if (pkg.endsWith(".w4b")) "WA Business" else "WhatsApp"
+                        val label = if (pkg.endsWith(".w4b")) {
+                            context.getString(R.string.lens_btn_wa_business)
+                        } else {
+                            context.getString(R.string.lens_btn_whatsapp)
+                        }
                         waChooserRow.addView(makeActionChip(label, colEmeraldBorder, colEmeraldFill, colEmeraldText).apply {
                             layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(5) }
                             setOnClickListener { callbacks.onOpenWhatsApp(activePhone.whatsAppDigits, pkg) }
@@ -937,7 +989,7 @@ class ScreenLensOverlayView(
                 }
             }
         })
-        actionsRow.addView(makeActionChip("Save", colSubtleBorder, Color.TRANSPARENT, colTextSecondary).apply {
+        actionsRow.addView(makeActionChip(context.getString(R.string.lens_btn_save), colSubtleBorder, Color.TRANSPARENT, colTextSecondary).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(36), 0.9f)
             setOnClickListener { callbacks.onSaveContact(activePhone.dialNumber) }
         })
@@ -1296,6 +1348,23 @@ class ScreenLensOverlayView(
             val padH = (b.avgLineHeightPx * 0.16f).toInt().coerceIn(3, 6)
             val padV = (b.avgLineHeightPx * 0.18f).toInt().coerceIn(3, 7)
 
+            // Bulk-read the probe neighborhood ONCE (eliminates hundreds of per-pixel JNI getPixel calls!)
+            val probeX0 = (b.bounds.left - padH).coerceIn(0, bw - 1)
+            val probeX1 = (b.bounds.right + padH).coerceIn(probeX0, bw - 1)
+            val probeY0 = (b.bounds.top - padV).coerceIn(0, bh - 1)
+            val probeY1 = (b.bounds.bottom + padV).coerceIn(probeY0, bh - 1)
+            val probeW = probeX1 - probeX0 + 1
+            val probeH = probeY1 - probeY0 + 1
+            if (probeW < 2 || probeH < 2 || probeW.toLong() * probeH > 3_200_000L) return
+            val probeBuf = IntArray(probeW * probeH)
+            out.getPixels(probeBuf, 0, probeW, probeX0, probeY0, probeW, probeH)
+
+            fun probePx(gx: Int, gy: Int): Int {
+                val cx = gx.coerceIn(probeX0, probeX1) - probeX0
+                val cy = gy.coerceIn(probeY0, probeY1) - probeY0
+                return probeBuf[cy * probeW + cx]
+            }
+
             fun edgeMatchesBackdrop(xStart: Int, xEnd: Int, yPos: Int): Boolean {
                 val y = yPos.coerceIn(0, bh - 1)
                 val sx = xStart.coerceIn(0, bw - 1)
@@ -1304,7 +1373,7 @@ class ScreenLensOverlayView(
                 var ok = 0; var total = 0
                 var x = sx
                 while (x <= ex) {
-                    val p = out.getPixel(x, y)
+                    val p = probePx(x, y)
                     total++
                     if (colorDistPx(p, bd) <= 38 || colorDistPx(p, inkCol) <= 65) ok++
                     x += step
@@ -1320,7 +1389,7 @@ class ScreenLensOverlayView(
                 var ok = 0; var total = 0
                 var y = sy
                 while (y <= ey) {
-                    val p = out.getPixel(x, y)
+                    val p = probePx(x, y)
                     total++
                     if (colorDistPx(p, bd) <= 38 || colorDistPx(p, inkCol) <= 65) ok++
                     y += step
@@ -1842,8 +1911,29 @@ class ScreenLensOverlayView(
                     chosenSize = (exactSize * innerW / desiredW).coerceIn(minAllowed, exactSize)
                 }
                 paint.textSize = chosenSize
-                val isNaturalRtlParagraph = b.markerBounds == null && b.leadingPrefix.isBlank() && b.lineCount >= 2 && hAlign == LensHAlign.LEFT
-                var layout = buildRtlLayout(styledText, paint, innerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
+                // Multi-line paragraphs (including multi-line bulleted items!) and headings directly above an RTL paragraph
+                // align naturally to the right in Arabic so headings & wrapped lines never ragged-hang on the left!
+                val isHeadingAboveParagraph = b.lineCount <= 1 && b.markerBounds == null && b.leadingPrefix.isBlank() &&
+                    blocks.any { other ->
+                        other.id != b.id &&
+                            other.lineCount >= 2 &&
+                            abs((other.bounds.left - b.bounds.left) * sx) < dpF(28f) &&
+                            ((other.bounds.top - b.bounds.bottom) * sy) in -dpF(4f)..dpF(42f)
+                    }
+                val isNaturalRtlParagraph = b.leadingPrefix.isBlank() && hAlign == LensHAlign.LEFT &&
+                    (b.lineCount >= 2 || isHeadingAboveParagraph)
+                if (isHeadingAboveParagraph) {
+                    // Expand heading box to match the full safe column width so flush-right Arabic aligns with body paragraph!
+                    val safeRightV = max(b.bounds.right, b.safeColumnBounds.right) * sx
+                    val pixelRightV = cleanLimitX(origRightV, false, origTopV, origBotV, b.backdropColor, width - dpF(2f))
+                    val nbRight = rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy)
+                    val colRight = max(eraseBox.right, min(min(safeRightV, pixelRightV), nbRight)).coerceAtMost(width - dpF(2f))
+                    if (colRight > eraseBox.right + dpF(8f)) {
+                        eraseBox.right = colRight
+                    }
+                }
+                val finalInnerW = (eraseBox.width() - leftPad - textInsetH).toInt().coerceAtLeast(dp(24))
+                var layout = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
 
                 val allowedTargetH = max(origH, maxExpandableH)
                 if (layout.height > allowedTargetH) {
@@ -1854,7 +1944,7 @@ class ScreenLensOverlayView(
                     for (step in 0 until 7) {
                         val mid = (lo + hi) * 0.5f
                         paint.textSize = mid
-                        val cand = buildRtlLayout(styledText, paint, innerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
+                        val cand = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
                         if (cand.height <= allowedTargetH) {
                             best = mid
                             bestLay = cand
@@ -1869,12 +1959,12 @@ class ScreenLensOverlayView(
                     } else {
                         // ALWAYS rebuild layout at minAllowed so paint.textSize and StaticLayout geometry NEVER diverge!
                         paint.textSize = minAllowed
-                        val minLay = buildRtlLayout(styledText, paint, innerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
+                        val minLay = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
                         if (minLay.height > allowedTargetH + dpF(2f) && minLay.lineCount > 1) {
                             val avgSingleLineH = (minLay.height.toFloat() / minLay.lineCount).coerceAtLeast(dpF(10f))
                             val fitLines = (allowedTargetH / avgSingleLineH).toInt().coerceAtLeast(1)
                             layout = buildRtlLayout(
-                                styledText, paint, innerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV,
+                                styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV,
                                 isNaturalRtlParagraph, maxLines = fitLines, ellipsize = TextUtils.TruncateAt.END
                             )
                         } else {

@@ -77,4 +77,13 @@ class ScreenLensAccuracyTest {
         // Short proper nouns/acronyms may legitimately stay short
         assertTrue(ScreenTranslationEngine.isValidTranslation("WhatsApp", "WhatsApp"))
     }
+
+    @Test
+    fun clearEnglishPhraseDetector_protectsEnglishInsideMixedCardsWhileRejectingArabicNoise() {
+        val engine = ScreenOcrEngine()
+        assertTrue(engine.hasMultipleClearEnglishWords("Limited Time Offer - Free Shipping"))
+        assertTrue(engine.hasMultipleClearEnglishWords("Key Responsibilities: Manage daily operations"))
+        assertFalse(engine.hasMultipleClearEnglishWords("jtsl oJl"))
+        assertFalse(engine.hasMultipleClearEnglishWords("OK"))
+    }
 }

@@ -1,6 +1,8 @@
 package com.fasha.threefingershot
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -38,6 +40,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var badgeAccessibility: TextView
     private lateinit var rowSetupUsage: View
     private lateinit var badgeUsage: TextView
+    private lateinit var rowSetupAdb: View
+    private lateinit var badgeAdb: TextView
     private lateinit var rowSetupBattery: View
     private lateinit var badgeBattery: TextView
     private lateinit var rowSetupRuntime: View
@@ -45,9 +49,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rowSetupAutoStart: View
     private lateinit var dividerAutoStart: View
 
+    private lateinit var rowCtrlLens: View
+    private lateinit var badgeCtrlLens: TextView
+    private lateinit var rowCtrlVolume: View
+    private lateinit var badgeCtrlVolume: TextView
+    private lateinit var rowCtrlSecretCam: View
+    private lateinit var badgeCtrlSecretCam: TextView
+    private lateinit var rowCtrlSecretVib: View
+    private lateinit var badgeCtrlSecretVib: TextView
+    private lateinit var rowCtrlShutterSound: View
+    private lateinit var badgeCtrlShutterSound: TextView
+    private lateinit var rowCtrlPreviewTime: View
+    private lateinit var badgeCtrlPreviewTime: TextView
+
     private val uiHandler = Handler(Looper.getMainLooper())
     private var promptedUsageThisSession = false
     private var usageDialog: AlertDialog? = null
+    private var adbDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,6 +101,8 @@ class MainActivity : AppCompatActivity() {
         badgeAccessibility = findViewById(R.id.badgeAccessibility)
         rowSetupUsage = findViewById(R.id.rowSetupUsage)
         badgeUsage = findViewById(R.id.badgeUsage)
+        rowSetupAdb = findViewById(R.id.rowSetupAdb)
+        badgeAdb = findViewById(R.id.badgeAdb)
         rowSetupBattery = findViewById(R.id.rowSetupBattery)
         badgeBattery = findViewById(R.id.badgeBattery)
         rowSetupRuntime = findViewById(R.id.rowSetupRuntime)
@@ -90,12 +110,54 @@ class MainActivity : AppCompatActivity() {
         rowSetupAutoStart = findViewById(R.id.rowSetupAutoStart)
         dividerAutoStart = findViewById(R.id.dividerAutoStart)
 
+        rowCtrlLens = findViewById(R.id.rowCtrlLens)
+        badgeCtrlLens = findViewById(R.id.badgeCtrlLens)
+        rowCtrlVolume = findViewById(R.id.rowCtrlVolume)
+        badgeCtrlVolume = findViewById(R.id.badgeCtrlVolume)
+        rowCtrlSecretCam = findViewById(R.id.rowCtrlSecretCam)
+        badgeCtrlSecretCam = findViewById(R.id.badgeCtrlSecretCam)
+        rowCtrlSecretVib = findViewById(R.id.rowCtrlSecretVib)
+        badgeCtrlSecretVib = findViewById(R.id.badgeCtrlSecretVib)
+        rowCtrlShutterSound = findViewById(R.id.rowCtrlShutterSound)
+        badgeCtrlShutterSound = findViewById(R.id.badgeCtrlShutterSound)
+        rowCtrlPreviewTime = findViewById(R.id.rowCtrlPreviewTime)
+        badgeCtrlPreviewTime = findViewById(R.id.badgeCtrlPreviewTime)
+
+        ThreeFingerPreferences.reloadFromDisk(this)
+
         btnPrimaryAction.setOnClickListener { handlePrimaryActionClick() }
         rowSetupAccessibility.setOnClickListener { enableAccessibilityService() }
         rowSetupUsage.setOnClickListener { openUsageAccessSettings() }
+        rowSetupAdb.setOnClickListener { showAdbSecureGuideDialog() }
         rowSetupBattery.setOnClickListener { requestBatteryExemption() }
         rowSetupRuntime.setOnClickListener { requestRuntimePermissions() }
         rowSetupAutoStart.setOnClickListener { openAutoStartSettings() }
+
+        rowCtrlLens.setOnClickListener {
+            ThreeFingerPreferences.setSmartLensSwipeUpEnabled(this, !ThreeFingerPreferences.smartLensSwipeUpEnabled)
+            updateControlsUi()
+        }
+        rowCtrlVolume.setOnClickListener {
+            ThreeFingerPreferences.setVolumeShortcutEnabled(this, !ThreeFingerPreferences.volumeShortcutEnabled)
+            updateControlsUi()
+        }
+        rowCtrlSecretCam.setOnClickListener {
+            ThreeFingerPreferences.setSecretCameraEnabled(this, !ThreeFingerPreferences.secretCameraEnabled)
+            updateControlsUi()
+        }
+        rowCtrlSecretVib.setOnClickListener {
+            ThreeFingerPreferences.setSecretVibrationQuiet(this, !ThreeFingerPreferences.secretVibrationQuiet)
+            SecretVibrator.vibrate(this, started = true)
+            updateControlsUi()
+        }
+        rowCtrlShutterSound.setOnClickListener {
+            ThreeFingerPreferences.setShutterSoundEnabled(this, !ThreeFingerPreferences.shutterSoundEnabled)
+            updateControlsUi()
+        }
+        rowCtrlPreviewTime.setOnClickListener {
+            ThreeFingerPreferences.cyclePreviewDurationMs(this)
+            updateControlsUi()
+        }
 
         updateStatus()
     }
@@ -109,6 +171,8 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         usageDialog?.dismiss()
         usageDialog = null
+        adbDialog?.dismiss()
+        adbDialog = null
         uiHandler.removeCallbacksAndMessages(null)
     }
 
@@ -300,13 +364,73 @@ class MainActivity : AppCompatActivity() {
 
         applyBadgeState(badgeAccessibility, active)
         applyBadgeState(badgeUsage, AccessibilityHelper.hasUsageStatsPermission(this))
+        val hasAdbSecure = AccessibilityHelper.hasSecureSettingsPermission(this)
+        if (hasAdbSecure) {
+            applyBadgeState(badgeAdb, true)
+        } else {
+            badgeAdb.setText(R.string.badge_optional)
+            badgeAdb.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+            badgeAdb.setBackgroundResource(R.drawable.bg_badge_setup)
+        }
         applyBadgeState(badgeBattery, isBatteryUnrestricted())
         applyBadgeState(badgeRuntime, hasAllRuntimePermissions())
+        updateControlsUi()
 
         val autoStartIntent = Intent("com.cyin.himgr.applicationmanager.view.activities.AUTO_START_ACTIVITY")
         val hasAutoStartScreen = packageManager.resolveActivity(autoStartIntent, 0) != null
         rowSetupAutoStart.visibility = if (hasAutoStartScreen) View.VISIBLE else View.GONE
         dividerAutoStart.visibility = if (hasAutoStartScreen) View.VISIBLE else View.GONE
+    }
+
+    private fun applyToggleChipState(badge: TextView, enabled: Boolean) {
+        if (enabled) {
+            badge.setText(R.string.badge_ready)
+            badge.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+            badge.setBackgroundResource(R.drawable.bg_badge_ready)
+        } else {
+            badge.setText(R.string.status_paused)
+            badge.setTextColor(ContextCompat.getColor(this, R.color.text_muted))
+            badge.setBackgroundResource(R.drawable.bg_secondary_button)
+        }
+    }
+
+    private fun updateControlsUi() {
+        ThreeFingerPreferences.ensureLoaded(this)
+        applyToggleChipState(badgeCtrlLens, ThreeFingerPreferences.smartLensSwipeUpEnabled)
+        applyToggleChipState(badgeCtrlVolume, ThreeFingerPreferences.volumeShortcutEnabled)
+        applyToggleChipState(badgeCtrlSecretCam, ThreeFingerPreferences.secretCameraEnabled)
+        applyToggleChipState(badgeCtrlShutterSound, ThreeFingerPreferences.shutterSoundEnabled)
+
+        val quietVib = ThreeFingerPreferences.secretVibrationQuiet
+        badgeCtrlSecretVib.setText(if (quietVib) R.string.badge_vib_quiet else R.string.badge_vib_strong)
+        badgeCtrlSecretVib.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+        badgeCtrlSecretVib.setBackgroundResource(R.drawable.bg_badge_setup)
+
+        val durRes = when (ThreeFingerPreferences.previewDurationMs) {
+            2000L -> R.string.badge_seconds_2
+            6000L -> R.string.badge_seconds_6
+            else -> R.string.badge_seconds_4
+        }
+        badgeCtrlPreviewTime.setText(durRes)
+        badgeCtrlPreviewTime.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+        badgeCtrlPreviewTime.setBackgroundResource(R.drawable.bg_badge_setup)
+    }
+
+    private fun showAdbSecureGuideDialog() {
+        val adbCmd = "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
+        adbDialog?.dismiss()
+        adbDialog = AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_adb_title)
+            .setMessage(R.string.dialog_adb_message)
+            .setPositiveButton(R.string.action_copy_cmd) { _, _ ->
+                try {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("ADB Command", adbCmd))
+                    Toast.makeText(this, getString(R.string.toast_adb_copied), Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {}
+            }
+            .setNegativeButton(R.string.editor_done, null)
+            .show()
     }
 
     private fun openAutoStartSettings() {

@@ -186,11 +186,11 @@ class ScreenOcrEngine {
                 // Skip top status-bar area (clock, signal, battery)
                 if (globalBox.bottom < (fullH * 0.042f).toInt()) continue
 
-                // Skip blocks that are ALREADY Arabic according to the Accessibility tree (prevents Latin OCR from
-                // mangling Arabic chat names/messages into gibberish like "jtsl" and overwriting real Arabic!)
-                if (isAlreadyArabicInAccessibilityHints(globalBox, accessibilityHints)) continue
-
+                // Skip blocks that are ALREADY Arabic according to a tight local Accessibility node (prevents Latin OCR from
+                // mangling Arabic chat names/messages into gibberish like "jtsl" without suppressing English inside mixed cards!)
                 val mergedOcr = mergeBlockLines(group.map { it.text.trim() }.filter { it.isNotEmpty() })
+                if (isAlreadyArabicInAccessibilityHints(globalBox, accessibilityHints, mergedOcr)) continue
+
                 val hintRepaired = repairOcrTextWithAccessibilityHints(mergedOcr, globalBox, accessibilityHints)
                 val repairedText = repairStylizedFontOcrGlyphs(hintRepaired)
                 if (!isTranslatableText(repairedText)) continue
@@ -1058,27 +1058,34 @@ class ScreenOcrEngine {
     }
 
     /**
-     * Checks if an overlapping Accessibility node at `blockBounds` is ALREADY predominantly Arabic script.
-     * Prevents Latin ML Kit OCR from misreading Arabic chat names/messages as gibberish ("jtsl") and overwriting them!
+     * Checks if a TIGHT overlapping Accessibility node at `blockBounds` is ALREADY predominantly Arabic script.
+     * Prevents Latin ML Kit OCR from misreading Arabic chat names/messages as gibberish ("jtsl") while NEVER
+     * letting a large mixed Arabic+English parent card suppress genuine multi-word English paragraphs inside it!
      */
-    private fun isAlreadyArabicInAccessibilityHints(
+    internal fun isAlreadyArabicInAccessibilityHints(
         blockBounds: Rect,
-        hints: List<AccessibilityTextHint>
+        hints: List<AccessibilityTextHint>,
+        ocrText: String = ""
     ): Boolean {
         if (hints.isEmpty()) return false
         val blockArea = blockBounds.width().toLong() * blockBounds.height().toLong()
         if (blockArea <= 0L) return false
+
+        // If OCR clearly read >= 2 multi-letter vowel-bearing English words (e.g. "Limited Time Offer"),
+        // never let a larger mixed Arabic+English container node suppress translating this English block!
+        val hasClearEnglishPhrase = hasMultipleClearEnglishWords(ocrText)
+
         for (hint in hints) {
-            // Only match tight/local UI nodes (avoid matching a huge full-screen container node!)
             val hintArea = hint.bounds.width().toLong() * hint.bounds.height().toLong()
-            if (hintArea <= 0L || hintArea > blockArea * 18L) continue
+            val maxAreaFactor = if (hasClearEnglishPhrase) 1.75 else 3.20
+            if (hintArea <= 0L || hintArea > (blockArea * maxAreaFactor).toLong()) continue
             val interLeft = max(blockBounds.left, hint.bounds.left)
             val interTop = max(blockBounds.top, hint.bounds.top)
             val interRight = min(blockBounds.right, hint.bounds.right)
             val interBottom = min(blockBounds.bottom, hint.bounds.bottom)
             if (interRight <= interLeft || interBottom <= interTop) continue
             val interArea = (interRight - interLeft).toLong() * (interBottom - interTop).toLong()
-            if (interArea * 100L < blockArea * 60L) continue
+            if (interArea * 100L < blockArea * 62L) continue
 
             var arabic = 0
             var latin = 0
@@ -1088,7 +1095,23 @@ class ScreenOcrEngine {
                     ch in 'A'..'Z' || ch in 'a'..'z' -> latin++
                 }
             }
-            if (arabic >= 2 && arabic >= latin) return true
+            if (arabic >= 2 && arabic > latin * 2 && (!hasClearEnglishPhrase || latin < 4)) return true
+        }
+        return false
+    }
+
+    internal fun hasMultipleClearEnglishWords(text: String): Boolean {
+        if (text.length < 7) return false
+        var validWords = 0
+        for (rawToken in text.split(' ', '\n', '\t', '-', '/', ':')) {
+            val letters = rawToken.filter { it in 'A'..'Z' || it in 'a'..'z' }
+            if (letters.length >= 3 && letters.any { it.lowercaseChar() in LATIN_VOWELS }) {
+                val hasErraticCaps = letters[0].isLowerCase() && letters.drop(1).any { it.isUpperCase() }
+                if (!hasErraticCaps) {
+                    validWords++
+                    if (validWords >= 2) return true
+                }
+            }
         }
         return false
     }
