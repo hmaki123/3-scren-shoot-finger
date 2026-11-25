@@ -240,4 +240,57 @@ class CoreServicesRegressionTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun uiPalette_containsZeroPurpleOrBlueChromeAcrossDayNightAndSmartLens() {
+        val filesToCheck = listOf(
+            File("src/main/res/values/colors.xml"),
+            File("src/main/res/values-night/colors.xml"),
+            File("src/main/java/com/fasha/threefingershot/screenlens/ScreenLensOverlayView.kt")
+        ) + File("src/main/res/drawable").listFiles { _, name -> name.startsWith("ic_") && name.endsWith(".xml") }
+            .orEmpty().toList()
+
+        val hexRegex = Regex("""#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})\b""")
+        val violations = mutableListOf<String>()
+        for (file in filesToCheck) {
+            assertTrue("Expected palette file ${file.path} to exist", file.exists())
+            val text = file.readText()
+            for (match in hexRegex.findAll(text)) {
+                val hex = match.groupValues[1]
+                val rgb = hex.takeLast(6)
+                val r = rgb.substring(0, 2).toInt(16) / 255f
+                val g = rgb.substring(2, 4).toInt(16) / 255f
+                val b = rgb.substring(4, 6).toInt(16) / 255f
+                val maxC = maxOf(r, g, b)
+                val minC = minOf(r, g, b)
+                val delta = maxC - minC
+                val sat = if (maxC == 0f) 0f else delta / maxC
+                val hue = when {
+                    delta == 0f -> 0f
+                    maxC == r -> 60f * (((g - b) / delta) % 6f)
+                    maxC == g -> 60f * (((b - r) / delta) + 2f)
+                    else -> 60f * (((r - g) / delta) + 4f)
+                }.let { if (it < 0f) it + 360f else it }
+                if (hue in 190f..315f && sat > 0.12f && maxC > 0.08f) {
+                    violations.add("${file.name}: #$hex (H=${hue.toInt()}°, S=${"%.2f".format(sat)})")
+                }
+            }
+        }
+        assertEquals("UI palette must contain zero purple/indigo/blue chrome", emptyList<String>(), violations)
+    }
+
+    @Test
+    fun screenshotCopyPaths_useFastJpegAndSharedLightHapticAndInstantScrollFinish() {
+        val serviceSource = File("src/main/java/com/fasha/threefingershot/ThreeFingerAccessibilityService.kt").readText()
+        val editorSource = File("src/main/java/com/fasha/threefingershot/CropScreenshotActivity.kt").readText()
+
+        assertFalse("Service clipboard copy must not use slow PNG encoding", serviceSource.contains("Bitmap.CompressFormat.PNG"))
+        assertFalse("Editor clipboard copy must not use slow PNG encoding", editorSource.contains("Bitmap.CompressFormat.PNG"))
+        assertTrue("Service must play light copy haptic", serviceSource.contains("HapticFeedbackHelper.playLightCopyHaptic"))
+        assertTrue("Editor must play light copy haptic on btnCopy", editorSource.contains("HapticFeedbackHelper.playLightCopyHaptic"))
+        assertFalse(
+            "Scroll finish must open editor instantly without 1.4s captureCleanFinalScrollFrame delay",
+            serviceSource.contains("captureCleanFinalScrollFrame")
+        )
+    }
 }

@@ -74,36 +74,39 @@ class ScreenLensOverlayView(
         fun onDismiss()
     }
 
-    // Unified DayNight Indigo & Slate Palette matching MainActivity Light & Dark Modes
+    // Unified DayNight Carbon/Alabaster, Emerald Jade & Warm Champagne Gold Palette (Zero Purple, Zero Blue)
     private val isNightMode =
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
-    private val colSurfaceTop = Color.parseColor(if (isNightMode) "#F50D1322" else "#FAFFFFFF")
-    private val colSurfaceBot = Color.parseColor(if (isNightMode) "#F5141C30" else "#FAF4F7FC")
-    private val colCardInner = Color.parseColor(if (isNightMode) "#E8161E31" else "#F5F8FAFC")
-    private val colRim = Color.parseColor(if (isNightMode) "#596366F1" else "#524F46E5")
-    private val colActiveBorder = Color.parseColor(if (isNightMode) "#818CF8" else "#4F46E5")
-    private val colSubtleBorder = Color.parseColor(if (isNightMode) "#2E3B56" else "#D4DCEB")
-    private val colTrackFill = Color.parseColor(if (isNightMode) "#1CFFFFFF" else "#120F172A")
-    private val colTintFill = Color.parseColor(if (isNightMode) "#224F46E5" else "#144F46E5")
-    private val colAccentStart = Color.parseColor("#4F46E5")
-    private val colAccentEnd = Color.parseColor("#2563EB")
-    private val colAccentStroke = Color.parseColor(if (isNightMode) "#88A5B4FC" else "#664F46E5")
-    private val colAccentDot = Color.parseColor(if (isNightMode) "#818CF8" else "#4F46E5")
-    private val colHairline = Color.parseColor(if (isNightMode) "#33818CF8" else "#3364748B")
-    private val colGripTint = Color.parseColor(if (isNightMode) "#94A3B8" else "#64748B")
-    private val colSelectedChipFill = Color.parseColor(if (isNightMode) "#2E4F46E5" else "#1F4F46E5")
-    private val colTextPrimary = Color.parseColor(if (isNightMode) "#F8FAFC" else "#0F172A")
-    private val colTextSecondary = Color.parseColor(if (isNightMode) "#CBD5E1" else "#475569")
-    private val colTextMuted = Color.parseColor(if (isNightMode) "#94A3B8" else "#64748B")
+    private val colSurfaceTop = Color.parseColor(if (isNightMode) "#F5121514" else "#FAFFFFFF")
+    private val colSurfaceBot = Color.parseColor(if (isNightMode) "#F5171C1A" else "#FAF6F7F5")
+    private val colCardInner = Color.parseColor(if (isNightMode) "#E8191E1C" else "#F5F6F7F5")
+    private val colRim = Color.parseColor(if (isNightMode) "#4D10B981" else "#3D059669")
+    private val colActiveBorder = Color.parseColor(if (isNightMode) "#34D399" else "#059669")
+    private val colSubtleBorder = Color.parseColor(if (isNightMode) "#2D3532" else "#D5DBD7")
+    private val colTrackFill = Color.parseColor(if (isNightMode) "#1CFFFFFF" else "#1018181B")
+    private val colTintFill = Color.parseColor(if (isNightMode) "#1E10B981" else "#F2F4F2")
+    private val colAccentStart = Color.parseColor(if (isNightMode) "#10B981" else "#059669")
+    private val colAccentEnd = Color.parseColor(if (isNightMode) "#059669" else "#047857")
+    private val colAccentStroke = Color.parseColor(if (isNightMode) "#806EE7B7" else "#66047857")
+    private val colAccentDot = Color.parseColor(if (isNightMode) "#34D399" else "#059669")
+    private val colHairline = Color.parseColor(if (isNightMode) "#2EFFFFFF" else "#2418181B")
+    private val colGripTint = Color.parseColor(if (isNightMode) "#A1A1AA" else "#71717A")
+    private val colSelectedChipFill = Color.parseColor(if (isNightMode) "#2B10B981" else "#1C059669")
+    private val colTextPrimary = Color.parseColor(if (isNightMode) "#FAFAFA" else "#18181B")
+    private val colTextSecondary = Color.parseColor(if (isNightMode) "#D4D4D8" else "#52525B")
+    private val colTextMuted = Color.parseColor(if (isNightMode) "#A1A1AA" else "#71717A")
     private val colEmeraldBorder = Color.parseColor(if (isNightMode) "#7710B981" else "#80059669")
     private val colEmeraldFill = Color.parseColor(if (isNightMode) "#2410B981" else "#18059669")
     private val colEmeraldText = Color.parseColor(if (isNightMode) "#6EE7B7" else "#047857")
+    private val colEntitiesBorder = Color.parseColor(if (isNightMode) "#77F59E0B" else "#80D97706")
+    private val colEntitiesFill = Color.parseColor(if (isNightMode) "#24F59E0B" else "#18F59E0B")
+    private val colEntitiesText = Color.parseColor(if (isNightMode) "#FCD34D" else "#B45309")
     private val colDangerFill = Color.parseColor(if (isNightMode) "#28F43F5E" else "#18E11D48")
     private val colDangerBorder = Color.parseColor(if (isNightMode) "#77F43F5E" else "#80E11D48")
     private val colDangerText = Color.parseColor(if (isNightMode) "#FDA4AF" else "#BE123C")
-    private val colSelectHighlight = Color.parseColor(if (isNightMode) "#486366F1" else "#384F46E5")
-    private val colSelectHandle = Color.parseColor("#FF4F46E5")
+    private val colSelectHighlight = Color.parseColor(if (isNightMode) "#4410B981" else "#36059669")
+    private val colSelectHandle = Color.parseColor(if (isNightMode) "#FF10B981" else "#FF059669")
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
@@ -148,7 +151,7 @@ class ScreenLensOverlayView(
         isFocusable = true
         isFocusableInTouchMode = true
         layoutDirection = LAYOUT_DIRECTION_LTR
-        setBackgroundColor(Color.parseColor(if (isNightMode) "#FF07090F" else "#FFF6F8FC"))
+        setBackgroundColor(Color.parseColor(if (isNightMode) "#FF090A0A" else "#FFF6F7F5"))
 
         // 1. Full-screen seamless native translated canvas with word/paragraph selection
         lensCanvas = LensCanvasView(context).apply {
@@ -409,14 +412,14 @@ class ScreenLensOverlayView(
         copyPill.addView(copyLabelTv)
         pillContentRow.addView(copyPill)
 
-        // Glowing Emerald Smart Entities Pill (auto-shown when phones / EGP prices / links exist)
+        // Warm Champagne Gold Smart Entities Pill (auto-shown when phones / EGP prices / links exist)
         entitiesToggleBtn = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             visibility = View.GONE
             contentDescription = context.getString(R.string.lens_cd_entities)
             setPadding(dp(9), 0, dp(10), 0)
-            background = glassRoundedDrawable(colEmeraldFill, colEmeraldBorder, dpF(999f), dpF(1.1f))
+            background = glassRoundedDrawable(colEntitiesFill, colEntitiesBorder, dpF(999f), dpF(1.1f))
             layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
                 marginStart = dp(5)
             }
@@ -427,14 +430,14 @@ class ScreenLensOverlayView(
                 updateEntitiesPopoverVisibility()
             }
         }
-        entitiesToggleBtn.addView(LensVectorIconView(context, LensIconKind.LAYERS, colEmeraldText).apply {
+        entitiesToggleBtn.addView(LensVectorIconView(context, LensIconKind.LAYERS, colEntitiesText).apply {
             layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply {
                 marginEnd = dp(4)
             }
         })
         entitiesToggleLabel = TextView(context).apply {
             text = ""
-            setTextColor(colEmeraldText)
+            setTextColor(colEntitiesText)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
@@ -822,19 +825,9 @@ class ScreenLensOverlayView(
         } catch (_: Throwable) {}
     }
 
-    /** Slightly firmer double tick — confirms a copy action. */
+    /** Crisp, lightweight haptic tick — confirms every copy action consistently across the app. */
     private fun confirmHaptic() {
-        try {
-            val v = vibratorService ?: return
-            if (!v.hasVibrator()) return
-            val timings = longArrayOf(0L, 16L, 50L, 24L)
-            val effect = if (v.hasAmplitudeControl()) {
-                VibrationEffect.createWaveform(timings, intArrayOf(0, 110, 0, 190), -1)
-            } else {
-                VibrationEffect.createWaveform(timings, -1)
-            }
-            v.vibrate(effect)
-        } catch (_: Throwable) {}
+        com.fasha.threefingershot.HapticFeedbackHelper.playLightCopyHaptic(context)
     }
 
     /** Single entry point for EVERY copy button in the Smart Lens: haptic + visible ✓ + clipboard. */

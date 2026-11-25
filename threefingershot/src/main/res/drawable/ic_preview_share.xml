@@ -5,14 +5,14 @@
     android:viewportHeight="24">
     <!-- Open glass tray -->
     <path
-        android:strokeColor="#F4F7FF"
+        android:strokeColor="#FAFAFA"
         android:strokeWidth="1.9"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:pathData="M5,13.5v4.5c0,1.2 1.0,2.2 2.2,2.2h9.6c1.2,0 2.2,-1.0 2.2,-2.2v-4.5" />
-    <!-- Luminous sky-cyan upward share arrow -->
+    <!-- Crisp emerald upward share arrow -->
     <path
-        android:strokeColor="#5EEAD4"
+        android:strokeColor="#34D399"
         android:strokeWidth="2.1"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"

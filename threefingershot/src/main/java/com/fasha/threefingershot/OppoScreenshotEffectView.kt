@@ -471,7 +471,7 @@ internal class OppoScreenshotEffectView(
     }
     private val edgeFlashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.parseColor("#080A0F")
+        color = Color.parseColor("#090B0A")
     }
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -497,10 +497,10 @@ internal class OppoScreenshotEffectView(
     private val innerClipPath = Path()
     private val frameState = OppoScreenshotAnimationMath.MutableOppoEffectFrameState()
 
-    // Exact match to bg_screenshot_frame (#F80B0E16) for zero-seam handoff
+    // Exact match to bg_screenshot_frame (#FF0B0D0C) for zero-seam handoff
     private val obsidianFrameR = 0x0B
-    private val obsidianFrameG = 0x0E
-    private val obsidianFrameB = 0x16
+    private val obsidianFrameG = 0x0D
+    private val obsidianFrameB = 0x0C
 
     fun setProgress(p: Float) {
         progress = p.coerceIn(0f, 1f)
@@ -607,11 +607,11 @@ internal class OppoScreenshotEffectView(
             )
         }
 
-        // 4. Sleek Jet-Black Frame throughout flight, smoothly matching bg_screenshot_frame (#FF0B0E16) on landing
+        // 4. Sleek Jet-Black Frame throughout flight, smoothly matching bg_screenshot_frame (#FF0B0D0C) on landing
         val blackFlightMix = state.frameWhiteMix.coerceIn(0f, 1f)
-        val frameR = OppoScreenshotAnimationMath.lerp(obsidianFrameR.toFloat(), 6f, blackFlightMix).roundToInt()
-        val frameG = OppoScreenshotAnimationMath.lerp(obsidianFrameG.toFloat(), 8f, blackFlightMix).roundToInt()
-        val frameB = OppoScreenshotAnimationMath.lerp(obsidianFrameB.toFloat(), 13f, blackFlightMix).roundToInt()
+        val frameR = OppoScreenshotAnimationMath.lerp(obsidianFrameR.toFloat(), 8f, blackFlightMix).roundToInt()
+        val frameG = OppoScreenshotAnimationMath.lerp(obsidianFrameG.toFloat(), 9f, blackFlightMix).roundToInt()
+        val frameB = OppoScreenshotAnimationMath.lerp(obsidianFrameB.toFloat(), 9f, blackFlightMix).roundToInt()
         frameFillPaint.color = Color.argb(255, frameR, frameG, frameB)
         canvas.drawRoundRect(cardRect, state.outerRadiusPx, state.outerRadiusPx, frameFillPaint)
 

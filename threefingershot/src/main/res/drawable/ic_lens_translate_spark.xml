@@ -19,6 +19,6 @@
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
     <path
-        android:fillColor="@color/accent_blue"
+        android:fillColor="@color/accent_amber"
         android:pathData="M18.5,3.2L19.2,5L21,5.7L19.2,6.4L18.5,8.2L17.8,6.4L16,5.7L17.8,5Z" />
 </vector>

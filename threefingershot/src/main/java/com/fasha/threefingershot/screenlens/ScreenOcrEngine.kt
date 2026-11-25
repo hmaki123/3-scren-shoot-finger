@@ -1180,7 +1180,7 @@ class ScreenOcrEngine {
     private fun sampleInkColor(bmp: Bitmap, box: Rect, backdrop: Int, isDarkBackdrop: Boolean): Int {
         val w = bmp.width
         val h = bmp.height
-        val fallback = if (isDarkBackdrop) Color.parseColor("#F1F5F9") else Color.parseColor("#111827")
+        val fallback = if (isDarkBackdrop) Color.parseColor("#FAFAFA") else Color.parseColor("#18181B")
         if (box.width() < 6 || box.height() < 6) return fallback
 
         val x0 = box.left.coerceIn(0, w - 1)
@@ -2023,7 +2023,7 @@ class ScreenOcrEngine {
     private fun samplePureBackdropColor(bmp: Bitmap, box: Rect): Int {
         val w = bmp.width
         val h = bmp.height
-        if (w <= 4 || h <= 4) return Color.parseColor("#111622")
+        if (w <= 4 || h <= 4) return Color.parseColor("#131514")
 
         val maxPad = 7
         val regL = (box.left - maxPad).coerceIn(0, w - 1)
@@ -2076,7 +2076,7 @@ class ScreenOcrEngine {
         }
 
         fun dominantCluster(samples: IntArray, count: Int): Pair<Int, Float> {
-            if (count <= 0) return Color.parseColor("#111622") to 0f
+            if (count <= 0) return Color.parseColor("#131514") to 0f
             val bucketCounts = HashMap<Int, Int>(count)
             var bestBucket = 0
             var bestBucketCount = 0

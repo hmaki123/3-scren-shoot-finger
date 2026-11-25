@@ -46,7 +46,12 @@ class CropScreenshotActivity : AppCompatActivity() {
         private val exportExecutor = java.util.concurrent.ThreadPoolExecutor(
             1, 1, 10L, java.util.concurrent.TimeUnit.SECONDS,
             java.util.concurrent.LinkedBlockingQueue(),
-            { r -> Thread(r, "FashaCropExport").apply { isDaemon = true } }
+            { r ->
+                Thread(r, "FashaCropExport").apply {
+                    isDaemon = true
+                    priority = Thread.NORM_PRIORITY + 2
+                }
+            }
         ).apply { allowCoreThreadTimeOut(true) }
         private var clearPendingRunnable: Runnable? = null
 
@@ -75,6 +80,13 @@ class CropScreenshotActivity : AppCompatActivity() {
         private var activeInstance: WeakReference<CropScreenshotActivity>? = null
         private val supersededTokens = linkedSetOf<Long>()
         private val completedBackgroundUris = linkedMapOf<Long, Uri>()
+
+        fun isTokenSuperseded(token: Long): Boolean {
+            if (token <= 0L) return false
+            synchronized(supersededTokens) {
+                return supersededTokens.contains(token)
+            }
+        }
 
         fun markTokenSuperseded(token: Long) {
             if (token <= 0L) return
@@ -433,33 +445,22 @@ class CropScreenshotActivity : AppCompatActivity() {
             btnShare.alpha = if (busy) 0.45f else 1f
         }
 
-        // Copy: render cropped/blurred bitmap off-thread into lossless PNG Clipboard URI without cluttering Gallery!
+        // Copy: instant SIMD JPEG clipboard write + light haptic + deferred cache/MediaStore cleanup
         btnCopy.setOnClickListener {
             if (isExportInProgress) return@setOnClickListener
             val snapshot = cropImageView.createExportSnapshot() ?: return@setOnClickListener
             val hadEdits = cropImageView.hasUnsavedChanges()
-            setExportBusy(true)
+            isExportInProgress = true
             val uriToDelete = replaceUriOnSave
             val tokenToSupersede = saveToken
             val appContext = applicationContext
             exportExecutor.execute {
                 var cropped: Bitmap? = null
-                var clipUri: Uri? = null
+                var clipResult: Pair<Uri, String>? = null
                 try {
                     cropped = cropImageView.renderExportSnapshot(snapshot)
                     if (cropped != null) {
-                        clipUri = writeClipboardCachePng(appContext, cropped)
-                        if (clipUri != null && hadEdits) {
-                            // If user blurred/cropped an auto-saved scroll shot, delete any completed or in-flight unblurred original from Gallery
-                            val bgUri = if (tokenToSupersede > 0L) supersedeOrTakeBackgroundUri(tokenToSupersede) else null
-                            val resolvedDeleteUri = uriToDelete ?: bgUri
-                            if (resolvedDeleteUri != null) {
-                                try { appContext.contentResolver.delete(resolvedDeleteUri, null, null) } catch (_: Exception) {}
-                            }
-                            if (bgUri != null && bgUri != resolvedDeleteUri) {
-                                try { appContext.contentResolver.delete(bgUri, null, null) } catch (_: Exception) {}
-                            }
-                        }
+                        clipResult = writeClipboardCacheJpeg(appContext, cropped)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error copying edited screenshot to clipboard", e)
@@ -468,8 +469,9 @@ class CropScreenshotActivity : AppCompatActivity() {
                         try { cropped.recycle() } catch (_: Exception) {}
                     }
                 }
-                val finalUri = clipUri
-                mainHandler.post {
+                val finalUri = clipResult?.first
+                val writtenFileName = clipResult?.second
+                mainHandler.postAtFrontOfQueue {
                     var copiedOk = false
                     if (finalUri != null) {
                         try {
@@ -480,6 +482,25 @@ class CropScreenshotActivity : AppCompatActivity() {
                             }
                         } catch (e: Exception) {
                             Log.e(TAG, "ClipboardManager.setPrimaryClip failed in editor", e)
+                        }
+                    }
+                    if (copiedOk) {
+                        exportExecutor.execute {
+                            HapticFeedbackHelper.playLightCopyHaptic(appContext)
+                            if (writtenFileName != null) {
+                                pruneOldClipboardEditFiles(appContext, writtenFileName)
+                            }
+                            if (hadEdits) {
+                                // If user blurred/cropped an auto-saved scroll shot, delete any completed or in-flight unblurred original from Gallery
+                                val bgUri = if (tokenToSupersede > 0L) supersedeOrTakeBackgroundUri(tokenToSupersede) else null
+                                val resolvedDeleteUri = uriToDelete ?: bgUri
+                                if (resolvedDeleteUri != null) {
+                                    try { appContext.contentResolver.delete(resolvedDeleteUri, null, null) } catch (_: Exception) {}
+                                }
+                                if (bgUri != null && bgUri != resolvedDeleteUri) {
+                                    try { appContext.contentResolver.delete(bgUri, null, null) } catch (_: Exception) {}
+                                }
+                            }
                         }
                     }
                     if (!copiedOk || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -638,25 +659,33 @@ class CropScreenshotActivity : AppCompatActivity() {
         }
     }
 
-    private fun writeClipboardCachePng(context: Context, bitmap: Bitmap): Uri? {
+    private fun writeClipboardCacheJpeg(context: Context, bitmap: Bitmap): Pair<Uri, String>? {
         return try {
             val shareDir = File(context.cacheDir, "shared").apply { mkdirs() }
-            val file = File(shareDir, "clip_edit_${System.currentTimeMillis()}.png")
-            shareDir.listFiles { _, name -> name.startsWith("clip_edit_") && name != file.name }
-                ?.sortedByDescending { it.lastModified() }
-                ?.drop(1)
-                ?.forEach { try { it.delete() } catch (_: Exception) {} }
+            val file = File(shareDir, "clip_edit_${System.currentTimeMillis()}.jpg")
             val ok = FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
             }
             if (!ok) {
                 try { file.delete() } catch (_: Exception) {}
                 return null
             }
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            uri to file.name
         } catch (e: Exception) {
-            Log.e(TAG, "Failed writing clipboard PNG file", e)
+            Log.e(TAG, "Failed writing clipboard JPEG file", e)
             null
+        }
+    }
+
+    private fun pruneOldClipboardEditFiles(context: Context, keepFileName: String) {
+        try {
+            val shareDir = File(context.cacheDir, "shared")
+            shareDir.listFiles { _, name -> name.startsWith("clip_edit_") && name != keepFileName }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(1)
+                ?.forEach { try { it.delete() } catch (_: Exception) {} }
+        } catch (_: Exception) {
         }
     }
 

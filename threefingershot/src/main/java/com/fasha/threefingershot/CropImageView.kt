@@ -156,7 +156,7 @@ class CropImageView @JvmOverloads constructor(
     }
 
     private val bgPaint = Paint().apply {
-        color = Color.parseColor("#0A0D14")
+        color = Color.parseColor("#0A0B0B")
         style = Paint.Style.FILL
     }
 
@@ -166,7 +166,7 @@ class CropImageView @JvmOverloads constructor(
     }
 
     private val borderTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#B010141C")
+        color = Color.parseColor("#B0121413")
         style = Paint.Style.STROKE
         strokeWidth = 2.6f * density
     }
@@ -179,7 +179,7 @@ class CropImageView @JvmOverloads constructor(
     }
 
     private val handleOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#CC0A0D14")
+        color = Color.parseColor("#CC0A0B0B")
         style = Paint.Style.STROKE
         strokeWidth = 5.4f * density
         strokeCap = Paint.Cap.ROUND
@@ -1314,6 +1314,9 @@ class CropImageView @JvmOverloads constructor(
 
         if (snapshot.annotations.isEmpty()) {
             try { snapshot.mosaicCopy?.recycle() } catch (_: Exception) {}
+            if (x == 0 && y == 0 && w == bmp.width && h == bmp.height) {
+                return bmp
+            }
             return try {
                 Bitmap.createBitmap(bmp, x, y, w, h)
             } catch (t: Throwable) {

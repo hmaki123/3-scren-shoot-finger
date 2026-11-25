@@ -3,8 +3,17 @@
     <style name="Theme.ThreeFingerShot" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/accent_indigo</item>
         <item name="colorOnPrimary">@color/text_on_accent</item>
+        <item name="colorPrimaryContainer">@color/lens_card_end</item>
+        <item name="colorOnPrimaryContainer">@color/lens_chip_text</item>
+        <item name="colorSecondary">@color/accent_blue</item>
+        <item name="colorOnSecondary">@color/text_on_accent</item>
+        <item name="colorSecondaryContainer">@color/obsidian_icon_box</item>
+        <item name="colorControlActivated">@color/accent_indigo</item>
         <item name="colorSurface">@color/obsidian_surface</item>
         <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorSurfaceVariant">@color/secondary_btn_bg</item>
+        <item name="colorSurfaceContainerHighest">@color/secondary_btn_bg</item>
+        <item name="colorOutline">@color/secondary_btn_stroke</item>
         <item name="android:windowBackground">@color/obsidian_bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
@@ -18,12 +27,14 @@
         <item name="colorSurface">@color/obsidian_surface</item>
         <item name="colorOnSurface">@color/text_primary</item>
         <item name="colorPrimary">@color/accent_indigo</item>
+        <item name="colorSecondary">@color/accent_blue</item>
         <item name="android:background">@color/obsidian_surface</item>
     </style>
 
     <style name="Theme.ThreeFingerShot.CropDialog" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/accent_indigo</item>
         <item name="colorOnPrimary">@color/text_on_accent</item>
+        <item name="colorSecondary">@color/accent_blue</item>
         <item name="colorSurface">@color/obsidian_surface</item>
         <item name="colorOnSurface">@color/text_primary</item>
         <item name="android:windowBackground">@android:color/transparent</item>

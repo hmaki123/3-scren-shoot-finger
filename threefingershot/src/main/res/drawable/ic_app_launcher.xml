@@ -5,7 +5,7 @@
     android:height="48dp"
     android:viewportWidth="48"
     android:viewportHeight="48">
-    <!-- Obsidian Indigo squircle backdrop -->
+    <!-- Obsidian Carbon & Emerald Jade squircle backdrop -->
     <path android:pathData="M14,2 L34,2 C40.6,2 46,7.4 46,14 L46,34 C46,40.6 40.6,46 34,46 L14,46 C7.4,46 2,40.6 2,34 L2,14 C2,7.4 7.4,2 14,2 Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -14,22 +14,22 @@
                 android:endX="44"
                 android:endY="44"
                 android:type="linear">
-                <item android:color="#FF4F46E5" android:offset="0.0" />
-                <item android:color="#FF1E1B4B" android:offset="0.55" />
-                <item android:color="#FF0B0E17" android:offset="1.0" />
+                <item android:color="#FF059669" android:offset="0.0" />
+                <item android:color="#FF064E3B" android:offset="0.52" />
+                <item android:color="#FF0B0E0D" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
     <!-- Crisp inner crop viewfinder brackets -->
     <path
-        android:strokeColor="#F8FAFC"
+        android:strokeColor="#FAFAFA"
         android:strokeWidth="2.8"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:pathData="M13,19 V14 C13,13.4 13.4,13 14,13 H19 M29,13 H34 C34.6,13 35,13.4 35,14 V19 M35,29 V34 C35,34.6 34.6,35 34,35 H29 M19,35 H14 C13.4,35 13,34.6 13,34 V29" />
-    <!-- 3-finger downward streak accent -->
+    <!-- 3-finger downward streak warm gold accent -->
     <path
-        android:strokeColor="#5EEAD4"
+        android:strokeColor="#FBBF24"
         android:strokeWidth="2.5"
         android:strokeLineCap="round"
         android:pathData="M19,20 V28 M24,18 V30 M29,20 V28" />
