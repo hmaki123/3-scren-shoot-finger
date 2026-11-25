@@ -176,6 +176,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     @Volatile private var cachedVibrator: Vibrator? = null
     @Volatile private var lastShotTime = 0L
     @Volatile private var lastTakeScreenshotElapsedMs = 0L
+    @Volatile private var lastTakeScreenshotCompletedElapsedMs = 0L
 
     private fun executeSaveTask(task: () -> Unit): Boolean {
         return try {
@@ -202,6 +203,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private var previewLongPressCopyRunnable: Runnable? = null
     private var copiedPopupView: View? = null
     private var dismissCopiedPopupRunnable: Runnable? = null
+    private var activeWarmupCleanup: Runnable? = null
+    private val pendingRemovingOverlays = mutableSetOf<View>()
     private var activePreviewVelocityTracker: android.view.VelocityTracker? = null
     private var currentSavedUri: Uri? = null
     private var isPendingOpenWith = false
@@ -212,6 +215,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     // ── Long / Scroll Screenshot State ──
     @Volatile private var isScrollCapturing = false
+    @Volatile private var isConveyorGestureInFlight = false
+    @Volatile private var finishingScrollSessionToken = -1L
+    @Volatile private var hasCleanFinalScrollFrame = false
+    @Volatile private var scrollBarSafeTopY = Int.MAX_VALUE
+    @Volatile private var pendingScrollFinishToastResId = 0
     private var leftTouchBlockerView: View? = null
     private var rightTouchBlockerView: View? = null
     private var topTouchBlockerView: View? = null
@@ -259,7 +267,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         com.fasha.threefingershot.screenlens.SmartLensActivity.EXTRA_LENS_ACTIVE,
                         false
                     )
-                    smartLensController?.onLensActivityStateChanged(active)
+                    val sessionId = intent.getLongExtra(
+                        com.fasha.threefingershot.screenlens.SmartLensActivity.EXTRA_LENS_SESSION_ID,
+                        0L
+                    )
+                    smartLensController?.onLensActivityStateChanged(active, sessionId)
                 }
             }
         }
@@ -1118,6 +1130,19 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         repositionScreenRecordBarOnOrientationChange()
+        if (isScrollCapturing && isScrollActive) {
+            // Orientation changed mid-scroll -> finish cleanly before swapped frame dimensions mismatch
+            val session = scrollSessionToken
+            isScrollActive = false
+            isScrollCapturing = false
+            finishScrollCapture(session)
+        }
+        if (activeCaptureEffectView != null) {
+            dismissActiveCaptureEffect()
+        }
+        if (floatingPreviewView != null) {
+            dismissFloatingPreview(animated = false, saveIfPending = true)
+        }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -1135,6 +1160,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         dismissScreenRecordOverlay(stopService = isScreenRecordActive, saveRecording = false)
         resetVolumeKeyTracking()
         cleanupAllOverlays()
+        pendingPreviewShot = null
+        pendingSaveCallbacks.clear()
         try { smartLensController?.destroy() } catch (_: Exception) {}
         smartLensController = null
         releasePrewarmGraphicsResources()
@@ -1228,12 +1255,44 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {}
     }
 
+    /**
+     * Serializes bitmap recycling onto the single-threaded [screenshotExecutor] so an in-flight
+     * `findScrollAmount()` / `getPixels()` call NEVER hits a recycled native Skia bitmap.
+     */
+    private fun recycleScrollBitmapsSafely(bitmapsToRecycle: List<Bitmap>) {
+        if (bitmapsToRecycle.isEmpty()) return
+        val recycleAction = Runnable {
+            for (bmp in bitmapsToRecycle) {
+                if (!bmp.isRecycled) {
+                    try { bmp.recycle() } catch (_: Exception) {}
+                }
+            }
+        }
+        try {
+            if (!screenshotExecutor.isShutdown) {
+                screenshotExecutor.execute(recycleAction)
+                return
+            }
+        } catch (_: Exception) {}
+        recycleAction.run()
+    }
+
     private fun cleanupAllOverlays() {
         scrollSessionToken++
+        try { activeWarmupCleanup?.run() } catch (_: Exception) {}
+        activeWarmupCleanup = null
         try { smartLensController?.dismiss() } catch (_: Exception) {}
         try { dismissActiveCaptureEffect() } catch (_: Exception) {}
         try { dismissFloatingPreview(animated = false, saveIfPending = false) } catch (_: Exception) {}
         try { dismissCopiedPopup(animated = false) } catch (_: Exception) {}
+        if (pendingRemovingOverlays.isNotEmpty()) {
+            val staleViews = ArrayList(pendingRemovingOverlays)
+            pendingRemovingOverlays.clear()
+            for (v in staleViews) {
+                try { v.animate().cancel() } catch (_: Exception) {}
+                try { windowManager?.removeViewImmediate(v) } catch (_: Exception) {}
+            }
+        }
         removeScrollTouchBlockers()
         captureBottomBarView?.let { v ->
             try { windowManager?.removeViewImmediate(v) } catch (_: Exception) {}
@@ -1241,15 +1300,17 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         }
         isScrollCapturing = false
         isScrollActive = false
+        isConveyorGestureInFlight = false
         isFrameCaptureInFlight = false
+        finishingScrollSessionToken = -1L
+        hasCleanFinalScrollFrame = false
+        pendingScrollFinishToastResId = 0
+        val toRecycle: List<Bitmap>
         synchronized(scrollBitmapLock) {
-            for (bmp in scrollBitmaps) {
-                if (!bmp.isRecycled) {
-                    try { bmp.recycle() } catch (_: Exception) {}
-                }
-            }
+            toRecycle = ArrayList(scrollBitmaps)
             scrollBitmaps.clear()
         }
+        recycleScrollBitmapsSafely(toRecycle)
     }
     // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
     // KEY EVENTS: Volume Down 3x (zero volume change) & Combos & Continuous Hold
@@ -1420,7 +1481,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
         val passThroughForAlarm = isInteractive && isAlarmClockPackage(currentTopPackage) &&
             !isScreenRecordActive && !isCallRecordingActive
-        if (!volumeChordDetector.hasActiveOrPendingState() &&
+        val nowKeyMs = SystemClock.uptimeMillis()
+        if (!volumeChordDetector.hasActiveOrPendingState(nowKeyMs) &&
             (!isInteractive || am?.mode == AudioManager.MODE_RINGTONE || passThroughForCamera || passThroughForAlarm)
         ) {
             return false
@@ -1430,7 +1492,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             keyCode = keyCode,
             action = action,
             repeatCount = event.repeatCount,
-            nowMs = SystemClock.uptimeMillis()
+            nowMs = nowKeyMs
         )
     }
 
@@ -2187,6 +2249,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             cleanupWarmup = Runnable {
                 if (cleanedUp) return@Runnable
                 cleanedUp = true
+                if (activeWarmupCleanup === cleanupWarmup) activeWarmupCleanup = null
                 handler.removeCallbacks(cleanupWarmup)
                 try { wm.removeViewImmediate(warmContainer) } catch (_: Throwable) {}
                 warmEffect.release()
@@ -2201,6 +2264,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 }
                 try { tinyHw?.recycle() } catch (_: Throwable) {}
             }
+            activeWarmupCleanup = cleanupWarmup
             // Wait until GPU actually draws frame 1 + 2 VSync frames (40ms) before removing, with 650ms hard cap
             warmEffect.onFirstDraw = {
                 handler.postDelayed(cleanupWarmup, 40L)
@@ -2381,6 +2445,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             }
         }
 
+        fun peekReadySoftwareBitmap(): Bitmap? = softwareBitmap
+
         fun awaitSoftwareBitmap(timeoutMs: Long = 1500L): Bitmap? {
             softwareBitmap?.let { return it }
             if (!conversionDone) {
@@ -2417,7 +2483,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 screenshotExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshotResult: ScreenshotResult) {
-                        val cbElapsedMs = SystemClock.elapsedRealtime() - captureStartMs
+                        val completedNow = SystemClock.elapsedRealtime()
+                        lastTakeScreenshotCompletedElapsedMs = completedNow
+                        val cbElapsedMs = completedNow - captureStartMs
                         // Play shutter sound off Main Thread immediately so cold AudioFlinger NEVER stalls Shot #1!
                         playShutterSoundAsync()
                         val hwBuffer = screenshotResult.hardwareBuffer
@@ -2478,6 +2546,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     }
 
                     override fun onFailure(errorCode: Int) {
+                        lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
                         Log.e(TAG, "takeScreenshot FAILED ($errorCode), falling back to global action")
                         handler.post {
                             performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
@@ -2539,8 +2608,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     val isCurrent = (token == currentScreenshotToken)
                     var finalUri = saved
                     if (isCurrent && discardPendingScreenshotSave && finalUri != null) {
-                        try { contentResolver.delete(finalUri, null, null) } catch (_: Exception) {}
+                        val staleUri = finalUri
                         finalUri = null
+                        executeSaveTask {
+                            try { contentResolver.delete(staleUri, null, null) } catch (_: Exception) {}
+                        }
                     }
                     if (isCurrent && finalUri != null) {
                         currentSavedUri = finalUri
@@ -2826,14 +2898,22 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             // Display GPU-resident hardware bitmap directly — zero scaling, zero upload!
             ivThumbnail.setImageBitmap(shotBitmaps.displayBitmap)
 
-            // Click on Edit icon button - instant launch with zero delay
+            // Click on Edit icon button - instant launch with zero Main-Thread blocking
             btnEditCrop.setOnClickListener {
                 discardPendingScreenshotSave = true
                 pendingPreviewShot = null
                 isPendingOpenWith = false
                 dismissFloatingPreview(animated = false, saveIfPending = false)
-                shotBitmaps.awaitSoftwareBitmap(1200L)?.let { sw ->
-                    openCropEditor(sw)
+                val ready = shotBitmaps.peekReadySoftwareBitmap()
+                if (ready != null) {
+                    openCropEditor(ready)
+                } else {
+                    executeSaveTask {
+                        val sw = shotBitmaps.awaitSoftwareBitmap(1500L)
+                        if (sw != null) {
+                            handler.post { if (!isInstaPayPaused) openCropEditor(sw) }
+                        }
+                    }
                 }
             }
 
@@ -2846,10 +2926,23 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 pendingPreviewShot = null
                 isPendingOpenWith = false
                 dismissFloatingPreview(animated = false, saveIfPending = false)
-                currentSavedUri?.let { uri -> try { contentResolver.delete(uri, null, null) } catch (_: Exception) {} }
+                val uriToDelete = currentSavedUri
                 currentSavedUri = null
-                shotBitmaps.awaitSoftwareBitmap(1200L)?.let { sw ->
-                    startScrollCapture(sw)
+                if (uriToDelete != null) {
+                    executeSaveTask {
+                        try { contentResolver.delete(uriToDelete, null, null) } catch (_: Exception) {}
+                    }
+                }
+                val ready = shotBitmaps.peekReadySoftwareBitmap()
+                if (ready != null) {
+                    startScrollCapture(ready)
+                } else {
+                    executeSaveTask {
+                        val sw = shotBitmaps.awaitSoftwareBitmap(1500L)
+                        if (sw != null) {
+                            handler.post { if (!isInstaPayPaused) startScrollCapture(sw) }
+                        }
+                    }
                 }
             }
 
@@ -2862,8 +2955,13 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 pendingPreviewShot = null
                 isPendingOpenWith = false
                 dismissFloatingPreview(animated = false, saveIfPending = false)
-                currentSavedUri?.let { uri -> try { contentResolver.delete(uri, null, null) } catch (_: Exception) {} }
+                val uriToDelete = currentSavedUri
                 currentSavedUri = null
+                if (uriToDelete != null) {
+                    executeSaveTask {
+                        try { contentResolver.delete(uriToDelete, null, null) } catch (_: Exception) {}
+                    }
+                }
                 startScreenRecordRegionSelect()
             }
 
@@ -3116,7 +3214,6 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                 previewLongPressCopyRunnable = null
                                 if (floatingPreviewView !== view || dismissedThisTouch || isDragging) return@Runnable
                                 longPressTriggered = true
-                                vibrateCopyConfirmAsync()
 
                                 // Satisfying confirmation pop on the thumbnail
                                 thumbnailFrame?.let { tf ->
@@ -3333,7 +3430,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     windowManager?.updateViewLayout(view, lp)
                 }
             } catch (_: Exception) {}
+            pendingRemovingOverlays.add(view)
             val forceRemove = Runnable {
+                pendingRemovingOverlays.remove(view)
                 try { windowManager?.removeViewImmediate(view) } catch (_: Exception) {}
                 cleanPreviewViewReferences(view)
             }
@@ -3356,6 +3455,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 }
                 .start()
         } else {
+            pendingRemovingOverlays.remove(view)
             try {
                 windowManager?.removeViewImmediate(view)
             } catch (_: Exception) {}
@@ -3411,27 +3511,29 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val submitted = executeSaveTask {
             var copiedUri: Uri? = null
             try {
-                val swBitmap = shotBitmaps.awaitSoftwareBitmap(1500L) ?: return@executeSaveTask
-                val shareDir = File(cacheDir, "shared").apply { mkdirs() }
-                val clipFile = File(shareDir, "clip_shot_${System.currentTimeMillis()}.png")
+                val swBitmap = shotBitmaps.awaitSoftwareBitmap(1500L)
+                if (swBitmap != null) {
+                    val shareDir = File(cacheDir, "shared").apply { mkdirs() }
+                    val clipFile = File(shareDir, "clip_shot_${System.currentTimeMillis()}.png")
 
-                val ok = FileOutputStream(clipFile).use { out ->
-                    swBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                }
-                if (!ok) {
-                    try { clipFile.delete() } catch (_: Exception) {}
-                } else {
-                    // Keep the newest 2 clipboard screenshots so active pastes never break while cache stays lean
-                    shareDir.listFiles { _, name -> name.startsWith("clip_shot_") && name != clipFile.name }
-                        ?.sortedByDescending { it.lastModified() }
-                        ?.drop(1)
-                        ?.forEach { old -> try { old.delete() } catch (_: Exception) {} }
+                    val ok = FileOutputStream(clipFile).use { out ->
+                        swBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    if (!ok) {
+                        try { clipFile.delete() } catch (_: Exception) {}
+                    } else {
+                        // Keep the newest 2 clipboard screenshots so active pastes never break while cache stays lean
+                        shareDir.listFiles { _, name -> name.startsWith("clip_shot_") && name != clipFile.name }
+                            ?.sortedByDescending { it.lastModified() }
+                            ?.drop(1)
+                            ?.forEach { old -> try { old.delete() } catch (_: Exception) {} }
 
-                    copiedUri = FileProvider.getUriForFile(
-                        this@ThreeFingerAccessibilityService,
-                        "${packageName}.fileprovider",
-                        clipFile
-                    )
+                        copiedUri = FileProvider.getUriForFile(
+                            this@ThreeFingerAccessibilityService,
+                            "${packageName}.fileprovider",
+                            clipFile
+                        )
+                    }
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed preparing screenshot for clipboard", t)
@@ -3457,6 +3559,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     cm.setPrimaryClip(clip)
                     val mime = if (clip.description.mimeTypeCount > 0) clip.description.getMimeType(0) else "unknown"
                     Log.w(TAG, "📋 Screenshot copied to clipboard: uri=$uri mime=$mime")
+                    vibrateCopyConfirmAsync()
                     showCopiedScreenshotPopup(
                         previewBitmap = shotBitmaps.displayBitmap,
                         messageResId = R.string.popup_screenshot_copied,
@@ -3553,7 +3656,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         }
         if (animated && view.isAttachedToWindow) {
             val density = resources.displayMetrics.density
+            pendingRemovingOverlays.add(view)
             val forceRemove = Runnable {
+                pendingRemovingOverlays.remove(view)
                 try { windowManager?.removeViewImmediate(view) } catch (_: Exception) {}
                 cleanupView(view)
             }
@@ -3572,6 +3677,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 }
                 .start()
         } else {
+            pendingRemovingOverlays.remove(view)
             try { windowManager?.removeViewImmediate(view) } catch (_: Exception) {}
             cleanupView(view)
         }
@@ -3791,6 +3897,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val session = ++scrollSessionToken
         isScrollCapturing = true
         isScrollActive = true
+        isConveyorGestureInFlight = false
+        finishingScrollSessionToken = -1L
+        hasCleanFinalScrollFrame = false
+        pendingScrollFinishToastResId = 0
         consecutiveIdenticalFrames = 0
         scrollRateLimitRetries = 0
         estimatedScrollHeight = initialBitmap.height
@@ -3798,10 +3908,13 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         conveyorSegmentIndex = 0
         activeConveyorStroke = null
         isFrameCaptureInFlight = false
+        val previousToRecycle: List<Bitmap>
         synchronized(scrollBitmapLock) {
+            previousToRecycle = ArrayList(scrollBitmaps)
             scrollBitmaps.clear()
             scrollBitmaps.add(initialBitmap)
         }
+        recycleScrollBitmapsSafely(previousToRecycle)
 
         val density = resources.displayMetrics.density
         val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as? WindowManager) ?: run {
@@ -3809,6 +3922,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             return
         }
         try {
+            val (_, screenH) = currentScreenSize(wm)
+            val bottomOffsetPx = getBottomNavBarInsetPx(wm) + (18 * density).toInt()
+            // Conservative upper bound of the Stop pill + 12dp elevation shadow (56dp pill + 22dp shadow/margin)
+            scrollBarSafeTopY = (screenH - bottomOffsetPx - (78 * density).toInt())
+                .coerceIn((screenH * 0.42f).toInt(), screenH)
+
             // Floating action bar positioned at bottom center above nav bar (ZERO full-screen touch-blocker windows!)
             val themedContext = ContextThemeWrapper(this, R.style.Theme_ThreeFingerShot)
             val inflater = LayoutInflater.from(themedContext)
@@ -3846,12 +3965,23 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                y = getBottomNavBarInsetPx(wm) + (18 * density).toInt()
+                y = bottomOffsetPx
                 windowAnimations = 0
             }
 
             wm.addView(bottomBar, barParams)
             captureBottomBarView = bottomBar
+            bottomBar.post {
+                if (scrollSessionToken == session && bottomBar.isAttachedToWindow) {
+                    val loc = IntArray(2)
+                    bottomBar.getLocationOnScreen(loc)
+                    if (loc[1] > 0) {
+                        val measuredSafeTop = (loc[1] - (18 * density).toInt())
+                            .coerceIn((screenH * 0.40f).toInt(), screenH)
+                        scrollBarSafeTopY = minOf(scrollBarSafeTopY, measuredSafeTop)
+                    }
+                }
+            }
 
             // Start the continuous conveyor scroll loop after 120ms
             handler.postDelayed({
@@ -3878,7 +4008,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             isScrollCapturing = false
             isScrollActive = false
             handler.post {
-                if (scrollSessionToken != session) return@post
+                if (scrollSessionToken != session || finishingScrollSessionToken == session) return@post
                 val count = synchronized(scrollBitmapLock) { scrollBitmaps.size }
                 if (count > 1) {
                     finishScrollCapture(session)
@@ -3919,8 +4049,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs, false)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
+        isConveyorGestureInFlight = true
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
+                isConveyorGestureInFlight = false
                 if (scrollSessionToken != session || !isScrollCapturing || !isScrollActive) return
 
                 // Wait 90ms for scroll inertia to settle cleanly before capturing frame
@@ -3932,6 +4064,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
+                isConveyorGestureInFlight = false
+                if (scrollSessionToken != session && !isScrollCapturing) return
                 if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
                     handleConveyorTransientFailure("gesture_cancelled", session)
                 }
@@ -3939,6 +4073,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         }, null)
 
         if (!dispatched) {
+            isConveyorGestureInFlight = false
             if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
                 handleConveyorTransientFailure("gesture_not_dispatched", session)
             }
@@ -3951,9 +4086,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         }
         if (isFrameCaptureInFlight) return
 
-        // Respect Android 11-16's 1000ms takeScreenshot() interval WITHOUT issuing extra blind scrolls!
-        val elapsedSinceLastShot = SystemClock.elapsedRealtime() - lastTakeScreenshotElapsedMs
-        val minIntervalMs = 1050L
+        // Respect Android 11-16's 1000ms server-side takeScreenshot() interval WITHOUT issuing extra blind scrolls!
+        val lastShotRefMs = maxOf(lastTakeScreenshotElapsedMs, lastTakeScreenshotCompletedElapsedMs)
+        val elapsedSinceLastShot = SystemClock.elapsedRealtime() - lastShotRefMs
+        val minIntervalMs = 1080L
         if (elapsedSinceLastShot in 0 until minIntervalMs) {
             val waitMs = (minIntervalMs - elapsedSinceLastShot).coerceAtLeast(35L)
             handler.postDelayed({ captureConveyorFrame(session) }, waitMs)
@@ -3968,6 +4104,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             screenshotExecutor,
             object : TakeScreenshotCallback {
                 override fun onSuccess(screenshotResult: ScreenshotResult) {
+                    lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
                     try {
                         conveyorFailureCount = 0
                         scrollRateLimitRetries = 0
@@ -3993,13 +4130,13 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         }
 
                         if (copy != null) {
-                            // Snapshot lastBmp & run heavy pixel diff OUTSIDE scrollBitmapLock so Stop/Cancel never stalls Main Thread!
+                            // Safe to read lastBmp outside scrollBitmapLock because all bitmap recycling is serialized on screenshotExecutor!
                             val lastBmp = synchronized(scrollBitmapLock) {
                                 scrollBitmaps.lastOrNull()?.takeIf { !it.isRecycled }
                             }
                             val (scrollDelta, nearlyIdentical) = try {
                                 if (lastBmp != null && !lastBmp.isRecycled) {
-                                    val delta = findScrollAmount(lastBmp, copy)
+                                    val delta = findScrollAmount(lastBmp, copy, scrollBarSafeTopY)
                                     val same = delta <= 15 || isFrameNearlyIdentical(lastBmp, copy)
                                     delta to same
                                 } else {
@@ -4027,7 +4164,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                     consecutiveIdenticalFrames = 0
                                     scrollBitmaps.add(copy)
                                     estimatedScrollHeight += scrollDelta.coerceAtLeast(0)
-                                    if (scrollBitmaps.size >= 24 || estimatedScrollHeight >= 14_200) {
+                                    // Stop below stitchBitmaps' 14,000px cap so the clean final footer is never clipped!
+                                    if (scrollBitmaps.size >= 22 || estimatedScrollHeight >= 12_600) {
                                         reachedMaxPages = true
                                     }
                                 }
@@ -4040,19 +4178,20 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                 Log.w(TAG, "Captured 2 consecutive static frames (scrollDelta=$scrollDelta) -> Reached bottom of page!")
                                 isScrollActive = false
                                 isScrollCapturing = false
+                                pendingScrollFinishToastResId = R.string.toast_scroll_reached_end
                                 handler.post {
-                                    if (scrollSessionToken != session) return@post
-                                    Toast.makeText(this@ThreeFingerAccessibilityService, getString(R.string.toast_scroll_reached_end), Toast.LENGTH_SHORT).show()
+                                    if (scrollSessionToken != session || finishingScrollSessionToken == session) return@post
                                     finishScrollCapture(session)
                                 }
                                 return
                             }
                             if (reachedMaxPages) {
+                                isScrollActive = false
+                                isScrollCapturing = false
+                                pendingScrollFinishToastResId = R.string.toast_scroll_max_length
                                 handler.post {
-                                    if (scrollSessionToken == session && isScrollCapturing) {
-                                        Toast.makeText(this@ThreeFingerAccessibilityService, getString(R.string.toast_scroll_max_length), Toast.LENGTH_SHORT).show()
-                                        finishScrollCapture(session)
-                                    }
+                                    if (scrollSessionToken != session || finishingScrollSessionToken == session) return@post
+                                    finishScrollCapture(session)
                                 }
                                 return
                             }
@@ -4070,6 +4209,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 }
 
                 override fun onFailure(errorCode: Int) {
+                    lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
                     isFrameCaptureInFlight = false
                     Log.d(TAG, "captureConveyorFrame transient skip (errorCode=$errorCode)")
                     if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
@@ -4077,7 +4217,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                             if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && scrollRateLimitRetries < 4) {
                                 scrollRateLimitRetries++
                                 // Rate-limited: retry capture ONLY without scrolling again so frame overlap stays intact!
-                                handler.postDelayed({ captureConveyorFrame(session) }, 500L)
+                                handler.postDelayed({ captureConveyorFrame(session) }, 550L)
                             } else {
                                 handleConveyorTransientFailure("takeScreenshot_error_$errorCode", session)
                             }
@@ -4127,9 +4267,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     private fun isSameScrollPosition(b1: Bitmap, b2: Bitmap): Boolean {
-        val s = findScrollAmount(b1, b2)
+        val s = findScrollAmount(b1, b2, scrollBarSafeTopY)
         return s <= 15 || isFrameNearlyIdentical(b1, b2)
     }
+
     private fun hideAndRemoveScrollBottomBar() {
         val bar = captureBottomBarView ?: return
         captureBottomBarView = null
@@ -4158,12 +4299,16 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             processAndStitchFrames(session)
             return
         }
+        // Double-check Stop bar is completely gone before capturing clean final frame
+        hideAndRemoveScrollBottomBar()
+
         lastTakeScreenshotElapsedMs = SystemClock.elapsedRealtime()
         takeScreenshot(
             Display.DEFAULT_DISPLAY,
             screenshotExecutor,
             object : TakeScreenshotCallback {
                 override fun onSuccess(screenshotResult: ScreenshotResult) {
+                    lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
                     val hwBuffer = screenshotResult.hardwareBuffer
                     val cleanCopy = try {
                         val colorSpace = screenshotResult.colorSpace
@@ -4185,11 +4330,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     }
 
                     if (cleanCopy != null) {
+                        hasCleanFinalScrollFrame = true
                         synchronized(scrollBitmapLock) {
-                            while (scrollBitmaps.isNotEmpty()) {
+                            while (scrollBitmaps.size > 1) {
                                 val last = scrollBitmaps.last()
-                                if (isSameScrollPosition(last, cleanCopy)) {
-                                    Log.w(TAG, "Pruning trailing bottom frame from scrollBitmaps before final stitch")
+                                if (isFrameNearlyIdentical(last, cleanCopy)) {
+                                    Log.w(TAG, "Replacing trailing dirty bottom frame with clean final frame")
                                     val old = scrollBitmaps.removeAt(scrollBitmaps.size - 1)
                                     try { old.recycle() } catch (_: Exception) {}
                                 } else {
@@ -4201,17 +4347,18 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         Log.w(TAG, "Clean final frame added - total frames to stitch: ${scrollBitmaps.size}")
                         processAndStitchFrames(session)
                     } else if (retriesLeft > 0) {
-                        handler.postDelayed({ captureCleanFinalScrollFrame(retriesLeft - 1, session) }, 220L)
+                        handler.postDelayed({ captureCleanFinalScrollFrame(retriesLeft - 1, session) }, 260L)
                     } else {
                         processAndStitchFrames(session)
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
+                    lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
                     if (scrollSessionToken != session) return
                     Log.e(TAG, "Clean final frame capture failed ($errorCode), retriesLeft=$retriesLeft")
                     if (retriesLeft > 0) {
-                        val retryDelay = if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) 550L else 220L
+                        val retryDelay = if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) 650L else 260L
                         handler.postDelayed({ captureCleanFinalScrollFrame(retriesLeft - 1, session) }, retryDelay)
                     } else {
                         processAndStitchFrames(session)
@@ -4223,6 +4370,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     private fun finishScrollCapture(session: Long = scrollSessionToken) {
         if (scrollSessionToken != session) return
+        // Idempotent per-session guard so Stop button + reachedBottom/maxPages NEVER double-finish!
+        if (finishingScrollSessionToken == session) return
         val frameCount = synchronized(scrollBitmapLock) { scrollBitmaps.size }
         if (!isScrollCapturing && frameCount == 0 &&
             leftTouchBlockerView == null && rightTouchBlockerView == null &&
@@ -4230,6 +4379,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         ) {
             return
         }
+        finishingScrollSessionToken = session
         isScrollCapturing = false
         isScrollActive = false
         conveyorFailureCount = 0
@@ -4248,6 +4398,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         // If only initial frame exists, it was captured BEFORE the bar was added.
         // It is already 100% clean, process directly!
         if (frameCount <= 1) {
+            hasCleanFinalScrollFrame = true
             vibrateShutter()
             processAndStitchFrames(session)
             return
@@ -4255,11 +4406,13 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
         vibrateShutter()
 
-        // Wait for BOTH SurfaceFlinger bar flush (>=210ms) AND Android 11-16's 1000ms screenshot cooldown
+        // Wait for BOTH SurfaceFlinger bar removal flush (+ mid-gesture settle if active) AND Android 11-16's 1000ms cooldown
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val elapsedSinceLastShot = SystemClock.elapsedRealtime() - lastTakeScreenshotElapsedMs
-            val cleanDelayMs = maxOf(210L, 1080L - elapsedSinceLastShot).coerceAtMost(1150L)
-            handler.postDelayed({ captureCleanFinalScrollFrame(retriesLeft = 2, session = session) }, cleanDelayMs)
+            val minFlushMs = if (isConveyorGestureInFlight) 440L else 260L
+            val lastShotRefMs = maxOf(lastTakeScreenshotElapsedMs, lastTakeScreenshotCompletedElapsedMs)
+            val elapsedSinceLastShot = SystemClock.elapsedRealtime() - lastShotRefMs
+            val cleanDelayMs = maxOf(minFlushMs, 1140L - elapsedSinceLastShot).coerceAtMost(1400L)
+            handler.postDelayed({ captureCleanFinalScrollFrame(retriesLeft = 5, session = session) }, cleanDelayMs)
         } else {
             processAndStitchFrames(session)
         }
@@ -4267,6 +4420,13 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     private fun processAndStitchFrames(session: Long) {
         if (scrollSessionToken != session) return
+        val toastRes = pendingScrollFinishToastResId
+        pendingScrollFinishToastResId = 0
+        if (toastRes != 0) {
+            handler.post {
+                try { Toast.makeText(this@ThreeFingerAccessibilityService, getString(toastRes), Toast.LENGTH_SHORT).show() } catch (_: Exception) {}
+            }
+        }
         val safetyWatchdog = Runnable {
             Log.w(TAG, "Safety watchdog: Releasing scroll touch blockers")
             removeScrollTouchBlockers()
@@ -4283,12 +4443,14 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             removeScrollTouchBlockers()
             return
         }
+        val cleanLastFrame = hasCleanFinalScrollFrame
+        val safeBarTop = scrollBarSafeTopY
 
         screenshotExecutor.execute {
             var stitched: Bitmap? = null
             try {
                 if (scrollSessionToken != session) return@execute
-                stitched = stitchBitmaps(frames)
+                stitched = stitchBitmaps(frames, cleanLastFrame, safeBarTop)
                 val finalBmp = stitched
                 handler.postAtFrontOfQueue {
                     handler.removeCallbacks(safetyWatchdog)
@@ -4357,6 +4519,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         scrollSessionToken++
         isScrollCapturing = false
         isScrollActive = false
+        isConveyorGestureInFlight = false
+        finishingScrollSessionToken = -1L
+        hasCleanFinalScrollFrame = false
+        pendingScrollFinishToastResId = 0
         conveyorFailureCount = 0
         isFrameCaptureInFlight = false
         activeConveyorStroke = null
@@ -4366,14 +4532,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             try { windowManager?.removeViewImmediate(v) } catch (_: Exception) {}
             captureBottomBarView = null
         }
+        val toRecycle: List<Bitmap>
         synchronized(scrollBitmapLock) {
-            for (bmp in scrollBitmaps) {
-                if (!bmp.isRecycled) {
-                    try { bmp.recycle() } catch (_: Exception) {}
-                }
-            }
+            toRecycle = ArrayList(scrollBitmaps)
             scrollBitmaps.clear()
         }
+        recycleScrollBitmapsSafely(toRecycle)
         Toast.makeText(this, getString(R.string.toast_scroll_cancelled), Toast.LENGTH_SHORT).show()
     }
 
@@ -4381,20 +4545,23 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
      * Universal Scroll Detection that works in WhatsApp, Gallery, Chrome, Settings, etc.
      * Bulk-reads pixel strips in 2 JNI calls total (instead of ~9,900 per-row JNI calls).
      */
-    private fun findScrollAmount(topBmp: Bitmap, bottomBmp: Bitmap): Int {
+    private fun findScrollAmount(topBmp: Bitmap, bottomBmp: Bitmap, maxSafeBottomY: Int = Int.MAX_VALUE): Int {
         if (topBmp.width != bottomBmp.width || topBmp.height != bottomBmp.height) return 0
         val width = topBmp.width
         val height = topBmp.height
         if (width < 20 || height < 200) return 0
 
+        val effectiveBottomLimit = minOf(height, maxSafeBottomY).coerceAtLeast((height * 0.45f).toInt())
         val sampleL = (width * 0.15f).toInt()
         val sampleW = (width * 0.70f).toInt().coerceAtMost(width - sampleL).coerceAtLeast(8)
         val checkTop = (height * 0.28f).toInt()
-        val checkBottom = (height * 0.52f).toInt()
+        val checkBottom = minOf((height * 0.52f).toInt(), (effectiveBottomLimit - 14).coerceAtLeast(checkTop + 16))
 
         val maxS = (height * 0.45f).toInt()
-        val blockH = (height * 0.08f).toInt().coerceIn(60, 140).coerceAtMost(height - 1)
-        val refY = ((height * 0.18f).toInt() + maxS).coerceAtMost((height * 0.65f).toInt()).coerceAtMost(height - blockH)
+        val blockH = (height * 0.08f).toInt().coerceIn(60, 140).coerceAtMost((effectiveBottomLimit - 1).coerceAtLeast(1))
+        val refY = ((height * 0.18f).toInt() + maxS)
+            .coerceAtMost((height * 0.65f).toInt())
+            .coerceAtMost((effectiveBottomLimit - blockH).coerceAtLeast(0))
 
         val minY = minOf((checkTop - 12).coerceAtLeast(0), (refY - maxS).coerceAtLeast(0))
         val maxY = maxOf((checkBottom + 12).coerceAtMost(height), (refY + blockH).coerceAtMost(height))
@@ -4534,62 +4701,75 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Stitches captured frames into ONE continuous seamless long screenshot (computing deltas in a single pass).
+     * Stitches captured frames into ONE continuous seamless long screenshot (computing deltas in a single pass),
+     * guaranteeing the floating Stop pill can NEVER leak into intermediate slices or the bottom footer.
      */
-    private fun stitchBitmaps(rawFrames: List<Bitmap>): Bitmap {
+    private fun stitchBitmaps(
+        rawFrames: List<Bitmap>,
+        hasCleanLastFrame: Boolean = true,
+        safeBarTopY: Int = Int.MAX_VALUE
+    ): Bitmap {
         if (rawFrames.size <= 1) return rawFrames[0].copy(Bitmap.Config.ARGB_8888, true)
 
         val width = rawFrames[0].width
         val height = rawFrames[0].height
         val density = resources.displayMetrics.density
-        val targetCutY = (height * 0.65f).toInt()
+        // Clamp cutY strictly above the Stop bar (even in landscape!) so no intermediate slice ever touches it
+        val clampedBarTopY = safeBarTopY.coerceIn((height * 0.40f).toInt(), height)
+        val maxSafeCutY = (clampedBarTopY - (8 * density).toInt()).coerceIn((height * 0.38f).toInt(), height)
+        val targetCutY = minOf((height * 0.65f).toInt(), maxSafeCutY)
         val maxStep = (targetCutY - 50).coerceAtLeast(50)
 
-        // Single-pass deduplication + scroll amount computation (avoids redundant O(N^2) scans)
+        // Single-pass NON-DESTRUCTIVE deduplication + scroll delta computation
+        // (an unmatched glitch/ad frame is skipped cleanly instead of wiping prior valid frames!)
         val frames = mutableListOf<Bitmap>()
         val scrollAmounts = mutableListOf<Int>()
         frames.add(rawFrames[0])
 
         for (i in 1 until rawFrames.size) {
             val candidate = rawFrames[i]
-            val s = findScrollAmount(frames.last(), candidate)
-            if (s <= 18) {
-                Log.w(TAG, "Deduplicating frame $i: scroll amount $s px <= 18px")
-                while (frames.size > 1 && findScrollAmount(frames.last(), candidate) <= 18) {
-                    val removed = frames.removeAt(frames.size - 1)
-                    if (scrollAmounts.isNotEmpty()) scrollAmounts.removeAt(scrollAmounts.size - 1)
-                    if (removed !== rawFrames[0]) {
-                        try { removed.recycle() } catch (_: Exception) {}
-                    }
-                }
-                val finalS = findScrollAmount(frames.last(), candidate)
-                if (finalS > 18 || candidate === rawFrames.last()) {
-                    frames.add(candidate)
-                    scrollAmounts.add(finalS.coerceIn(0, maxStep))
-                }
-            } else {
+            val isCleanFinal = (i == rawFrames.lastIndex && hasCleanLastFrame)
+            val s = findScrollAmount(frames.last(), candidate, clampedBarTopY)
+            if (s > 18) {
                 frames.add(candidate)
                 scrollAmounts.add(s.coerceIn(0, maxStep))
+            } else if (isCleanFinal) {
+                // Clean final frame at same scroll position: swap out the trailing dirty conveyor frame!
+                if (frames.size > 1 && isFrameNearlyIdentical(frames.last(), candidate)) {
+                    frames[frames.lastIndex] = candidate
+                } else {
+                    frames.add(candidate)
+                    scrollAmounts.add(0)
+                }
+            } else {
+                Log.w(TAG, "Skipping duplicate/unmatched intermediate frame $i (scroll=$s px)")
             }
         }
 
         if (frames.size <= 1) return frames[0].copy(Bitmap.Config.ARGB_8888, true)
 
-        Log.w(TAG, "Scroll amounts (single pass): $scrollAmounts")
+        Log.w(TAG, "Scroll amounts (single pass): $scrollAmounts, hasCleanLastFrame=$hasCleanLastFrame")
 
-        val cutY = findCleanCutRow(frames[0], targetCutY, (density * 35).toInt())
+        val cutY = findCleanCutRow(frames[0], targetCutY, (density * 28).toInt()).coerceAtMost(maxSafeCutY)
 
-        val remainderH = (height - cutY).coerceAtLeast(0)
+        val fullRemainderH = (height - cutY).coerceAtLeast(0)
+        val safeDirtyRemainderH = (clampedBarTopY - cutY).coerceAtLeast(0)
 
         // Total canvas height (capped at 14,000px while reserving room for the clean bottom footer)
         val maxStitchedHeight = 14000
-        val maxMiddleBottom = (maxStitchedHeight - remainderH).coerceAtLeast(cutY)
+        val maxMiddleBottom = (maxStitchedHeight - fullRemainderH).coerceAtLeast(cutY)
         var totalHeight = cutY
+        var willHitCap = false
         for (s in scrollAmounts) {
-            if (totalHeight + s > maxMiddleBottom) break
+            if (s <= 0) continue
+            if (totalHeight + s > maxMiddleBottom) {
+                willHitCap = true
+                break
+            }
             totalHeight += s
         }
-        totalHeight = (totalHeight + remainderH).coerceAtMost(maxStitchedHeight)
+        val expectedFooterH = if (!willHitCap && hasCleanLastFrame) fullRemainderH else safeDirtyRemainderH
+        totalHeight = (totalHeight + expectedFooterH).coerceAtMost(maxStitchedHeight)
 
         val stitched = try {
             Bitmap.createBitmap(width, totalHeight, Bitmap.Config.ARGB_8888)
@@ -4641,19 +4821,22 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             lastUsedFrameIndex = i
         }
 
-        // cleanBottom preserves the bottom footer cleanly within the capped canvas height
-        if (remainderH > 0 && curY + remainderH <= totalHeight) {
-            val lastFrame = if (!hitHeightCap) frames.last() else frames[lastUsedFrameIndex]
+        // ── 3. Bottom Footer: Full clean footer when we have a clean final frame, otherwise crop strictly above Stop bar! ──
+        val useFullCleanFooter = !hitHeightCap && hasCleanLastFrame
+        val lastFrame = if (!hitHeightCap) frames.last() else frames[lastUsedFrameIndex]
+        val footerSrcBottom = if (useFullCleanFooter) height else clampedBarTopY.coerceIn(cutY, height)
+        val footerH = (footerSrcBottom - cutY).coerceAtLeast(0)
+        if (footerH > 0 && curY + footerH <= totalHeight) {
             canvas.drawBitmap(
                 lastFrame,
-                Rect(0, cutY, width, height),
-                Rect(0, curY, width, curY + remainderH),
+                Rect(0, cutY, width, footerSrcBottom),
+                Rect(0, curY, width, curY + footerH),
                 null
             )
-            curY += remainderH
+            curY += footerH
         }
 
-        Log.w(TAG, "Stitched complete: totalHeight=$totalHeight finalCurY=$curY")
+        Log.w(TAG, "Stitched complete: totalHeight=$totalHeight finalCurY=$curY useFullCleanFooter=$useFullCleanFooter")
 
         return if (curY in 1 until totalHeight) {
             try {
@@ -5033,11 +5216,16 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                             if (event != null) {
                                 try {
                                     if (event.pointerCount == 3) {
-                                        handlePassiveMotionEvent(event)
-                                    } else if (motionPointerCount != 0) {
-                                        resetThreeFingerGestureState(
-                                            preserveFallback = (event.actionMasked == MotionEvent.ACTION_CANCEL)
-                                        )
+                                        if (!isScrollCapturing) {
+                                            handlePassiveMotionEvent(event)
+                                        }
+                                    } else {
+                                        val hadPointers = synchronized(gestureStateLock) { motionPointerCount != 0 }
+                                        if (hadPointers) {
+                                            resetThreeFingerGestureState(
+                                                preserveFallback = (event.actionMasked == MotionEvent.ACTION_CANCEL)
+                                            )
+                                        }
                                     }
                                 } finally {
                                     event.recycle()
@@ -5056,10 +5244,17 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                             val gestureType = data.readInt()
                             event?.recycle()
                             // 67108867 (0x04000003) = TranGestureEventDispatcher.TRIPLE_TYPE_SLIDE_BOTTOM
-                            if (gestureType == 67108867 && !isInstaPayPaused) {
-                                val now = SystemClock.uptimeMillis()
-                                if (now - lastShotTime > COOLDOWN_MS) {
-                                    lastShotTime = now
+                            if (gestureType == 67108867 && !isInstaPayPaused && !isScrollCapturing) {
+                                val shouldTrigger = synchronized(gestureStateLock) {
+                                    val now = SystemClock.uptimeMillis()
+                                    if (now - lastShotTime > COOLDOWN_MS) {
+                                        lastShotTime = now
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                if (shouldTrigger) {
                                     handler.postAtFrontOfQueue { doScreenshot("3-Finger Native Slide") }
                                 }
                             }
@@ -5401,6 +5596,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val gestureId = gestureEvent.gestureId
             Log.w(TAG, "Multi-finger gesture detected: $gestureId")
+            if (isScrollCapturing) return false
             if (gestureId == GESTURE_3_FINGER_SWIPE_UP) {
                 val now = SystemClock.uptimeMillis()
                 if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
@@ -5414,7 +5610,6 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 val now = SystemClock.uptimeMillis()
                 if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
                     lastShotTime = now
-                    vibrate()
                     doScreenshot("3-Finger Gesture ($gestureId)")
                     return true
                 }
@@ -5427,6 +5622,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     @Deprecated("Deprecated in Java", ReplaceWith("onGesture(gestureEvent)"))
     override fun onGesture(gestureId: Int): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (isScrollCapturing) return false
             if (gestureId == GESTURE_3_FINGER_SWIPE_UP) {
                 val now = SystemClock.uptimeMillis()
                 if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
@@ -5439,7 +5635,6 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 val now = SystemClock.uptimeMillis()
                 if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
                     lastShotTime = now
-                    vibrate()
                     doScreenshot("3-Finger Gesture ($gestureId)")
                     return true
                 }

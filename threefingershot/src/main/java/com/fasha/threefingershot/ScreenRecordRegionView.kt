@@ -15,6 +15,7 @@ import android.view.MotionEvent
 import android.view.RoundedCorner
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import kotlin.math.abs
 
 /**
@@ -38,7 +39,10 @@ class ScreenRecordRegionView @JvmOverloads constructor(
         private set
 
     private val savedCropRect = RectF()
+    private val doubleTapSlop = ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat()
     private var lastDownTime = 0L
+    private var lastDownX = 0f
+    private var lastDownY = 0f
     private var isDragStateNotified = false
 
     var onRegionChanged: ((RectF) -> Unit)? = null
@@ -233,6 +237,7 @@ class ScreenRecordRegionView @JvmOverloads constructor(
                 clampCropRectToBounds()
             }
             updateGestureExclusion(w, h)
+            onRegionChanged?.invoke(cropRect)
         }
     }
 
@@ -247,10 +252,8 @@ class ScreenRecordRegionView @JvmOverloads constructor(
                 override fun onDisplayRemoved(displayId: Int) {}
                 override fun onDisplayChanged(displayId: Int) {
                     if (displayId != android.view.Display.DEFAULT_DISPLAY) return
-                    val d = dm.getDisplay(displayId)
-                    if (d?.state != null && d.state != android.view.Display.STATE_ON) {
-                        visibility = View.GONE
-                    }
+                    // Redraw so onDraw skips while display is OFF and reappears immediately when STATE_ON resumes
+                    invalidate()
                 }
             }
             displayListener = listener
@@ -316,7 +319,6 @@ class ScreenRecordRegionView @JvmOverloads constructor(
         if (cropRect.isEmpty) return
         val dState = display?.state
         if (dState != null && dState != android.view.Display.STATE_ON) {
-            visibility = View.GONE
             return
         }
 
@@ -372,7 +374,10 @@ class ScreenRecordRegionView @JvmOverloads constructor(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val now = android.os.SystemClock.uptimeMillis()
-                if (now - lastDownTime < 320L && cropRect.contains(x, y)) {
+                val dxTap = x - lastDownX
+                val dyTap = y - lastDownY
+                val withinDoubleTapSlop = (dxTap * dxTap + dyTap * dyTap) <= (doubleTapSlop * doubleTapSlop)
+                if (now - lastDownTime < 320L && withinDoubleTapSlop && cropRect.contains(x, y)) {
                     parent?.requestDisallowInterceptTouchEvent(true)
                     toggleFullScreen()
                     updateGestureExclusion(width, height)
@@ -380,6 +385,8 @@ class ScreenRecordRegionView @JvmOverloads constructor(
                     return true
                 }
                 lastDownTime = now
+                lastDownX = x
+                lastDownY = y
 
                 activeHandle = detectHandle(x, y)
                 lastTouchX = x

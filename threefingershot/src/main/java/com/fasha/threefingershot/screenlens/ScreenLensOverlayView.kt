@@ -516,6 +516,24 @@ class ScreenLensOverlayView(
         return super.dispatchKeyEvent(event)
     }
 
+    data class CleanXLimits(
+        val leftX: Int,
+        val leftHitObstacle: Boolean,
+        val rightX: Int,
+        val rightHitObstacle: Boolean
+    )
+
+    data class PreparedLensRenderData(
+        val cleanedBitmap: Bitmap?,
+        val cleanXLimitsByBlockId: Map<Int, CleanXLimits>
+    )
+
+    fun prepareRenderDataOffThread(blocks: List<OcrTextBlock>): PreparedLensRenderData {
+        val cleaned = lensCanvas.createCleanedBitmap(blocks)
+        val limits = lensCanvas.precomputeCleanXLimits(blocks)
+        return PreparedLensRenderData(cleaned, limits)
+    }
+
     fun buildCleanedBitmapOffThread(blocks: List<OcrTextBlock>): Bitmap? {
         return lensCanvas.createCleanedBitmap(blocks)
     }
@@ -623,13 +641,14 @@ class ScreenLensOverlayView(
         blocks: List<OcrTextBlock>,
         entities: List<SmartEntity>,
         mode: TranslationEngineMode?,
-        prebuiltCleanedBitmap: Bitmap? = null
+        prebuiltCleanedBitmap: Bitmap? = null,
+        prebuiltCleanXLimits: Map<Int, CleanXLimits>? = null
     ) {
         statusToastPill.removeCallbacks(hideStatusRunnable)
         statusToastPill.animate().cancel()
         currentBlocks = blocks
         currentEntities = entities
-        lensCanvas.setBlocks(blocks, prebuiltCleanedBitmap)
+        lensCanvas.setBlocks(blocks, prebuiltCleanedBitmap, prebuiltCleanXLimits)
 
         val translatedCount = blocks.count { !it.translatedText.isNullOrBlank() }
         when {
@@ -650,15 +669,16 @@ class ScreenLensOverlayView(
     }
 
     private fun updateSelectionBarPosition(selectionBounds: RectF?) {
-        if (selectionBounds == null || selectionBounds.isEmpty) {
+        if (selectionBounds == null || selectionBounds.isEmpty || width <= 0 || height <= 0) {
             selectionActionBar.visibility = View.GONE
             return
         }
         isEntitiesPopoverOpen = false
         updateEntitiesPopoverVisibility()
         selectionActionBar.visibility = View.VISIBLE
+        val maxBarW = (width - dp(20)).coerceAtLeast(0)
         selectionActionBar.measure(
-            MeasureSpec.makeMeasureSpec(width - dp(20), MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(maxBarW, MeasureSpec.AT_MOST),
             MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         )
         val barW = selectionActionBar.measuredWidth
@@ -792,7 +812,7 @@ class ScreenLensOverlayView(
 
         val maxDockHeight = (resources.displayMetrics.heightPixels * 0.30f).toInt().coerceAtLeast(dp(160))
         entitiesItemsContainer.measure(
-            MeasureSpec.makeMeasureSpec(resources.displayMetrics.widthPixels - dp(48), MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec((resources.displayMetrics.widthPixels - dp(48)).coerceAtLeast(0), MeasureSpec.AT_MOST),
             MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         )
         val measuredH = entitiesItemsContainer.measuredHeight
@@ -864,32 +884,42 @@ class ScreenLensOverlayView(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        val countryChips = ArrayList<Pair<String, TextView>>(SmartEntityExtractor.QUICK_COUNTRY_CHOICES.size)
+        fun styleCountryChip(tv: TextView, selected: Boolean) {
+            tv.setTextColor(if (selected) colTextPrimary else colTextMuted)
+            tv.background = glassRoundedDrawable(
+                if (selected) Color.parseColor("#26FFFFFF") else Color.TRANSPARENT,
+                if (selected) colActiveBorder else colSubtleBorder,
+                dpF(999f),
+                dpF(1f)
+            )
+        }
         for (choice in SmartEntityExtractor.QUICK_COUNTRY_CHOICES) {
             val isSelected = choice.dialCode == activePhone.countryCode
-            pickerRow.addView(TextView(context).apply {
+            val chipTv = TextView(context).apply {
                 text = "${choice.nameEn} +${choice.dialCode}"
-                setTextColor(if (isSelected) colTextPrimary else colTextMuted)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding(dp(10), dp(5), dp(10), dp(5))
-                background = glassRoundedDrawable(
-                    Color.TRANSPARENT,
-                    if (isSelected) colActiveBorder else colSubtleBorder,
-                    dpF(999f),
-                    dpF(1f)
-                )
+                styleCountryChip(this, isSelected)
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = dp(5)
                 }
                 setOnClickListener {
+                    lightTick()
                     activePhone = SmartEntityExtractor.applyCountryCode(activePhone, choice.dialCode)
                     numberTv.text = activePhone.displayNumber
                     countryBadgeTv.text = "${SmartEntityExtractor.englishCountryBadge(activePhone)} ▾"
                     countryBadgeTv.setTextColor(colTextSecondary)
                     countryBadgeTv.background = glassRoundedDrawable(Color.TRANSPARENT, colActiveBorder, dpF(999f), dpF(1f))
+                    for ((code, tv) in countryChips) {
+                        styleCountryChip(tv, code == activePhone.countryCode)
+                    }
                     countryPickerScroll.visibility = View.GONE
                 }
-            })
+            }
+            countryChips.add(choice.dialCode to chipTv)
+            pickerRow.addView(chipTv)
         }
         countryPickerScroll.addView(pickerRow)
         card.addView(countryPickerScroll)
@@ -1003,19 +1033,28 @@ class ScreenLensOverlayView(
     private fun makeMiniPillButton(label: String, isActive: Boolean): TextView {
         return TextView(context).apply {
             text = label
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(if (isActive) Color.parseColor("#FFFFFF") else colTextPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             maxLines = 1
             setPadding(dp(13), 0, dp(13), 0)
-            // Glassmorphism: frosted glass look — white semi-transparent fill + visible white border
-            background = glassRoundedDrawable(
-                fill   = Color.parseColor("#30FFFFFF"),   // 19% white fill
-                stroke = Color.parseColor("#80FFFFFF"),   // 50% white border — clearly visible
-                radius = dpF(11f),
-                strokeW = dpF(1.2f)
-            )
+            // Glassmorphism: active state uses brighter frosted glass + stronger border; inactive uses subtle glass
+            background = if (isActive) {
+                glassRoundedDrawable(
+                    fill   = Color.parseColor("#30FFFFFF"),   // 19% white fill
+                    stroke = Color.parseColor("#80FFFFFF"),   // 50% white border — clearly visible
+                    radius = dpF(11f),
+                    strokeW = dpF(1.2f)
+                )
+            } else {
+                glassRoundedDrawable(
+                    fill   = Color.parseColor("#1BFFFFFF"),   // subtle glass fill
+                    stroke = Color.parseColor("#38FFFFFF"),   // softer border
+                    radius = dpF(11f),
+                    strokeW = dpF(1.0f)
+                )
+            }
         }
     }
 
@@ -1098,6 +1137,7 @@ class ScreenLensOverlayView(
 
         private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private var cleanedBitmap: Bitmap? = null
+        private var precomputedCleanXLimits: Map<Int, CleanXLimits> = emptyMap()
 
         private inner class RenderedBlock(
             val source: OcrTextBlock,
@@ -1125,8 +1165,13 @@ class ScreenLensOverlayView(
             invalidate()
         }
 
-        fun setBlocks(newBlocks: List<OcrTextBlock>, prebuiltCleanedBitmap: Bitmap? = null) {
+        fun setBlocks(
+            newBlocks: List<OcrTextBlock>,
+            prebuiltCleanedBitmap: Bitmap? = null,
+            prebuiltCleanXLimits: Map<Int, CleanXLimits>? = null
+        ) {
             clearSelection()
+            precomputedCleanXLimits = prebuiltCleanXLimits ?: emptyMap()
             if (prebuiltCleanedBitmap != null) {
                 cleanedBitmap?.let { if (it !== prebuiltCleanedBitmap && !it.isRecycled) try { it.recycle() } catch (_: Throwable) {} }
                 cleanedBitmap = prebuiltCleanedBitmap
@@ -1547,50 +1592,82 @@ class ScreenLensOverlayView(
             abs(Color.red(a) - Color.red(b)) + abs(Color.green(a) - Color.green(b)) + abs(Color.blue(a) - Color.blue(b))
 
         /**
-         * Walks left/right from [startV] (view coords) through UNIFORM backdrop pixels only, so a translated line may
-         * grow into empty page space but never over an avatar, icon, image or card edge.
+         * Precomputes left/right uniform-backdrop horizontal limits for all translated blocks OFF the Main Thread
+         * so layout on the UI thread never calls capturedBitmap.getPixels() (zero UI jank!).
          */
-        private fun cleanLimitX(startV: Float, toLeft: Boolean, topV: Float, bottomV: Float, backdrop: Int, boundV: Float): Float {
-            if (capturedBitmap.isRecycled) return startV
+        fun precomputeCleanXLimits(blocks: List<OcrTextBlock>): Map<Int, CleanXLimits> {
+            if (capturedBitmap.isRecycled) return emptyMap()
             val bw = capturedBitmap.width
             val bh = capturedBitmap.height
-            if (bw <= 8 || bh <= 8) return startV
-            val sxL = scaleXToView()
-            val syL = scaleYToView()
-            val y0 = ((topV / syL).toInt() - 2).coerceIn(0, bh - 1)
-            val y1 = ((bottomV / syL).toInt() + 2).coerceIn(y0, bh - 1)
-            val yStep = max(2, (y1 - y0) / 14)
-            var x = (startV / sxL).toInt().coerceIn(0, bw - 1)
-            val bound = (boundV / sxL).toInt().coerceIn(0, bw - 1)
-            val minX = min(x, bound).coerceIn(0, bw - 1)
-            val maxX = max(x, bound).coerceIn(minX, bw - 1)
-            val stripW = maxX - minX + 1
-            val stripH = y1 - y0 + 1
-            if (stripW <= 2 || stripH <= 0) return startV
-            val strip = IntArray(stripW * stripH)
-            capturedBitmap.getPixels(strip, 0, stripW, minX, y0, stripW, stripH)
-            val step = if (toLeft) -2 else 2
-            while (true) {
-                val nx = x + step
-                if (nx < minX || nx > maxX) break
-                val colIdx = nx - minX
-                var clean = true
-                var r = 0
-                while (r < stripH) {
-                    if (colorDistPx(strip[r * stripW + colIdx], backdrop) > 24) {
-                        clean = false
-                        break
+            if (bw <= 8 || bh <= 8) return emptyMap()
+            val out = HashMap<Int, CleanXLimits>(blocks.size)
+            val edgeMarginPx = (dpF(2f)).toInt().coerceIn(1, bw / 4)
+            val leftBound = edgeMarginPx.coerceIn(0, bw - 1)
+            val rightBound = (bw - 1 - edgeMarginPx).coerceIn(leftBound, bw - 1)
+
+            fun scanDirection(startBmpX: Int, boundBmpX: Int, toLeft: Boolean, y0: Int, y1: Int, backdrop: Int): Pair<Int, Boolean> {
+                var x = startBmpX.coerceIn(0, bw - 1)
+                val bound = boundBmpX.coerceIn(0, bw - 1)
+                val minX = min(x, bound).coerceIn(0, bw - 1)
+                val maxX = max(x, bound).coerceIn(minX, bw - 1)
+                val stripW = maxX - minX + 1
+                val stripH = y1 - y0 + 1
+                if (stripW <= 2 || stripH <= 0) return x to false
+                val yStep = max(2, (y1 - y0) / 14)
+                val strip = IntArray(stripW * stripH)
+                capturedBitmap.getPixels(strip, 0, stripW, minX, y0, stripW, stripH)
+                val step = if (toLeft) -2 else 2
+                while (true) {
+                    val nx = x + step
+                    if (nx < minX || nx > maxX) break
+                    val colIdx = nx - minX
+                    var clean = true
+                    var r = 0
+                    while (r < stripH) {
+                        if (colorDistPx(strip[r * stripW + colIdx], backdrop) > 24) {
+                            clean = false
+                            break
+                        }
+                        r += yStep
                     }
-                    r += yStep
+                    if (clean && colorDistPx(strip[(stripH - 1) * stripW + colIdx], backdrop) > 24) clean = false
+                    if (!clean) break
+                    x = nx
                 }
-                if (clean && colorDistPx(strip[(stripH - 1) * stripW + colIdx], backdrop) > 24) clean = false
-                if (!clean) break
-                x = nx
+                val hitObstacle = if (toLeft) x > bound + 2 else x < bound - 2
+                return x to hitObstacle
             }
-            val outV = x * sxL
-            val hitObstacle = if (toLeft) x > bound + 2 else x < bound - 2
-            val buffer = if (hitObstacle) dpF(6f) else dpF(2f)
-            return if (toLeft) min(startV, outV + buffer) else max(startV, outV - buffer)
+
+            for (b in blocks) {
+                if (b.translatedText.isNullOrBlank()) continue
+                if (capturedBitmap.isRecycled) break
+                try {
+                    val safeLeftBmp = if (b.markerBounds != null) {
+                        max(b.bounds.left, b.markerBounds.right + 4)
+                    } else {
+                        b.bounds.left
+                    }
+                    val y0 = (b.bounds.top - 2).coerceIn(0, bh - 1)
+                    val y1 = (b.bounds.bottom + 2).coerceIn(y0, bh - 1)
+                    val (lx, lHit) = scanDirection(safeLeftBmp, leftBound, true, y0, y1, b.backdropColor)
+                    val (rx, rHit) = scanDirection(b.bounds.right, rightBound, false, y0, y1, b.backdropColor)
+                    out[b.id] = CleanXLimits(lx, lHit, rx, rHit)
+                } catch (_: Throwable) {}
+            }
+            return out
+        }
+
+        /** O(1) Main-Thread lookup converting precomputed off-thread bitmap clean X limits into view coordinates. */
+        private fun resolvedCleanLimitX(block: OcrTextBlock, startV: Float, toLeft: Boolean, sx: Float): Float {
+            val limits = precomputedCleanXLimits[block.id]
+            if (limits != null) {
+                val outV = (if (toLeft) limits.leftX else limits.rightX) * sx
+                val hitObstacle = if (toLeft) limits.leftHitObstacle else limits.rightHitObstacle
+                val buffer = if (hitObstacle) dpF(6f) else dpF(2f)
+                return if (toLeft) min(startV, outV + buffer) else max(startV, outV - buffer)
+            }
+            val fallbackV = (if (toLeft) block.safeColumnBounds.left else block.safeColumnBounds.right) * sx
+            return if (toLeft) min(startV, fallbackV) else max(startV, fallbackV)
         }
 
         /** Nearest neighbouring text block on the SAME visual row, splitting shared gaps 50/50 + honoring already-placed blocks. */
@@ -1766,11 +1843,11 @@ class ScreenLensOverlayView(
                     LensHAlign.CENTER -> {
                         val cx = (origLeftV + origRightV) / 2f
                         val leftLim = max(
-                            cleanLimitX(origLeftV, true, origTopV, origBotV, b.backdropColor, dpF(2f)),
+                            resolvedCleanLimitX(b, origLeftV, true, sx),
                             rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origLeftV, true, sx, sy)
                         )
                         val rightLim = min(
-                            cleanLimitX(origRightV, false, origTopV, origBotV, b.backdropColor, width - dpF(2f)),
+                            resolvedCleanLimitX(b, origRightV, false, sx),
                             rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy)
                         )
                         val maxHalf = max(origW / 2f, min(cx - leftLim, rightLim - cx))
@@ -1781,7 +1858,7 @@ class ScreenLensOverlayView(
                     }
                     LensHAlign.RIGHT -> {
                         val leftLim = max(
-                            cleanLimitX(origLeftV, true, origTopV, origBotV, b.backdropColor, dpF(2f)),
+                            resolvedCleanLimitX(b, origLeftV, true, sx),
                             rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origLeftV, true, sx, sy)
                         )
                         val wantW = max(origW, desiredW + textInsetH * 2f + dpF(4f))
@@ -1790,7 +1867,7 @@ class ScreenLensOverlayView(
                     }
                     LensHAlign.LEFT -> {
                         val safeRightV = max(b.bounds.right, b.safeColumnBounds.right) * sx
-                        val pixelRightV = cleanLimitX(origRightV, false, origTopV, origBotV, b.backdropColor, width - dpF(2f))
+                        val pixelRightV = resolvedCleanLimitX(b, origRightV, false, sx)
                         val nbRight = rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy)
                         val availRight = max(origRightV, min(min(safeRightV, pixelRightV), nbRight))
                         val minAfterMarkerV = b.markerBounds?.let { (it.right * sx) + dpF(4f) } ?: dpF(2f)

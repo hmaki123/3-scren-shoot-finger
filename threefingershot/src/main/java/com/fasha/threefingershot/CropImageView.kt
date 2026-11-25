@@ -458,6 +458,7 @@ class CropImageView @JvmOverloads constructor(
                 try { bmp.recycle() } catch (_: Exception) {}
             }
         }
+        sourceBitmap = null
     }
 
     override fun computeScroll() {
@@ -666,31 +667,35 @@ class CropImageView @JvmOverloads constructor(
         canvas.clipRect(viewImageBounds)
         canvas.drawBitmap(bmp, bmpToViewMatrix, bitmapPaint)
 
-        val currentMosaic = getOrCreateMosaicBitmap(bmp)
-        val shader = mosaicShader
-        if (shader != null && currentMosaic != null && !currentMosaic.isRecycled &&
-            currentMosaic.width > 0 && currentMosaic.height > 0
-        ) {
-            shaderMatrix.reset()
-            shaderMatrix.setScale(
-                bmp.width.toFloat() / currentMosaic.width.toFloat(),
-                bmp.height.toFloat() / currentMosaic.height.toFloat()
-            )
-            shader.setLocalMatrix(shaderMatrix)
+        val hasBlur = (currentMode == EditMode.BLUR && activeBitmapPath != null) ||
+            annotations.any { it.mode == EditMode.BLUR }
+        val shader = if (hasBlur) {
+            val currentMosaic = getOrCreateMosaicBitmap(bmp)
+            val s = mosaicShader
+            if (s != null && currentMosaic != null && !currentMosaic.isRecycled &&
+                currentMosaic.width > 0 && currentMosaic.height > 0
+            ) {
+                shaderMatrix.reset()
+                shaderMatrix.setScale(
+                    bmp.width.toFloat() / currentMosaic.width.toFloat(),
+                    bmp.height.toFloat() / currentMosaic.height.toFloat()
+                )
+                s.setLocalMatrix(shaderMatrix)
+            }
+            s
+        } else {
+            null
         }
 
         // Render all annotations directly in bitmap space via bmpToViewMatrix!
         canvas.concat(bmpToViewMatrix)
-        for (item in annotations) {
-            drawBitmapSpaceAnnotation(canvas, item, shader)
+        for (i in 0 until annotations.size) {
+            val item = annotations[i]
+            drawBitmapSpaceAnnotation(canvas, item.bitmapPath, item.mode, item.color, item.strokeWidthBmpPx, shader)
         }
         activeBitmapPath?.let { p ->
             val strokeBmpPx = currentStrokeWidthInBitmapPx()
-            drawBitmapSpaceAnnotation(
-                canvas,
-                AnnotationPath(p, currentMode, currentColor, strokeBmpPx),
-                shader
-            )
+            drawBitmapSpaceAnnotation(canvas, p, currentMode, currentColor, strokeBmpPx, shader)
         }
         canvas.restore()
 
@@ -775,29 +780,48 @@ class CropImageView @JvmOverloads constructor(
             EditMode.HIGHLIGHTER -> currentStrokeSize.highlighterWidthDp
             else -> currentStrokeSize.penWidthDp
         }
+        val bmp = sourceBitmap
         val viewScale = currentViewScale().coerceAtLeast(0.05f)
-        return (dp * density) / viewScale
+        // On ultra-tall scrolling screenshots (e.g. 1080x14000 at 1x zoom), floor effective scale
+        // relative to image width so brush widths stay proportional instead of exceeding image width.
+        val widthFitScale = if (bmp != null && bmp.width > 0 && width > 0) {
+            width.toFloat() / bmp.width.toFloat()
+        } else {
+            viewScale
+        }
+        val effectiveScale = maxOf(viewScale, widthFitScale * 0.45f).coerceAtLeast(0.05f)
+        return (dp * density) / effectiveScale
     }
 
     private fun drawBitmapSpaceAnnotation(canvas: Canvas, item: AnnotationPath, blurShader: Shader?) {
-        when (item.mode) {
+        drawBitmapSpaceAnnotation(canvas, item.bitmapPath, item.mode, item.color, item.strokeWidthBmpPx, blurShader)
+    }
+
+    private fun drawBitmapSpaceAnnotation(
+        canvas: Canvas,
+        bitmapPath: Path,
+        mode: EditMode,
+        color: Int,
+        strokeWidthBmpPx: Float,
+        blurShader: Shader?
+    ) {
+        when (mode) {
             EditMode.BLUR -> {
                 if (blurShader == null) return
                 blurPaint.shader = blurShader
                 blurPaint.isFilterBitmap = false
-                blurPaint.strokeWidth = item.strokeWidthBmpPx
-                canvas.drawPath(item.bitmapPath, blurPaint)
+                blurPaint.strokeWidth = strokeWidthBmpPx
+                canvas.drawPath(bitmapPath, blurPaint)
             }
             EditMode.HIGHLIGHTER -> {
-                val c = item.color
-                highlighterPaint.color = Color.argb(128, Color.red(c), Color.green(c), Color.blue(c))
-                highlighterPaint.strokeWidth = item.strokeWidthBmpPx
-                canvas.drawPath(item.bitmapPath, highlighterPaint)
+                highlighterPaint.color = Color.argb(128, Color.red(color), Color.green(color), Color.blue(color))
+                highlighterPaint.strokeWidth = strokeWidthBmpPx
+                canvas.drawPath(bitmapPath, highlighterPaint)
             }
             EditMode.PEN -> {
-                penPaint.color = item.color
-                penPaint.strokeWidth = item.strokeWidthBmpPx
-                canvas.drawPath(item.bitmapPath, penPaint)
+                penPaint.color = color
+                penPaint.strokeWidth = strokeWidthBmpPx
+                canvas.drawPath(bitmapPath, penPaint)
             }
             EditMode.CROP, EditMode.PAN -> Unit
         }
@@ -1184,7 +1208,9 @@ class CropImageView @JvmOverloads constructor(
         val dy = dyView / scale
         val bmpW = bmp.width.toFloat()
         val bmpH = bmp.height.toFloat()
-        val minBmpSize = (minCropViewPx / scale).coerceIn(16f, min(bmpW, bmpH))
+        val rawMin = minCropViewPx / scale
+        val minBmpSizeX = rawMin.coerceIn(16f, (bmpW * 0.30f).coerceAtLeast(16f)).coerceAtMost(bmpW)
+        val minBmpSizeY = rawMin.coerceIn(16f, (bmpH * 0.30f).coerceAtLeast(16f)).coerceAtMost(bmpH)
 
         when (activeHandle) {
             Handle.CENTER -> {
@@ -1195,32 +1221,32 @@ class CropImageView @JvmOverloads constructor(
                 cropRectBmp.set(newLeft, newTop, newLeft + w, newTop + h)
             }
             Handle.TOP_LEFT -> {
-                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSize).coerceAtLeast(0f))
-                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSize).coerceAtLeast(0f))
+                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSizeX).coerceAtLeast(0f))
+                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSizeY).coerceAtLeast(0f))
             }
             Handle.TOP_RIGHT -> {
-                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSize).coerceAtMost(bmpW), bmpW)
-                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSize).coerceAtLeast(0f))
+                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSizeX).coerceAtMost(bmpW), bmpW)
+                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSizeY).coerceAtLeast(0f))
             }
             Handle.BOTTOM_LEFT -> {
-                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSize).coerceAtLeast(0f))
-                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSize).coerceAtMost(bmpH), bmpH)
+                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSizeX).coerceAtLeast(0f))
+                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSizeY).coerceAtMost(bmpH), bmpH)
             }
             Handle.BOTTOM_RIGHT -> {
-                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSize).coerceAtMost(bmpW), bmpW)
-                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSize).coerceAtMost(bmpH), bmpH)
+                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSizeX).coerceAtMost(bmpW), bmpW)
+                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSizeY).coerceAtMost(bmpH), bmpH)
             }
             Handle.EDGE_LEFT -> {
-                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSize).coerceAtLeast(0f))
+                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSizeX).coerceAtLeast(0f))
             }
             Handle.EDGE_RIGHT -> {
-                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSize).coerceAtMost(bmpW), bmpW)
+                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSizeX).coerceAtMost(bmpW), bmpW)
             }
             Handle.EDGE_TOP -> {
-                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSize).coerceAtLeast(0f))
+                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSizeY).coerceAtLeast(0f))
             }
             Handle.EDGE_BOTTOM -> {
-                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSize).coerceAtMost(bmpH), bmpH)
+                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSizeY).coerceAtMost(bmpH), bmpH)
             }
             Handle.NONE -> Unit
         }

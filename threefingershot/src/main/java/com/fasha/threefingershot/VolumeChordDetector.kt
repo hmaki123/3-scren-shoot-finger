@@ -26,6 +26,7 @@ internal class VolumeChordDetector(
     private var holdRepeatCount = 0
     private var consumedDownForVolUp = false
     private var consumedDownForVolDown = false
+    private var lastConsumedEventMs = 0L
 
     private val holdPromoteRunnable = Runnable {
         val key = pendingKey
@@ -55,7 +56,17 @@ internal class VolumeChordDetector(
         }
     }
 
-    fun hasActiveOrPendingState(): Boolean {
+    fun hasActiveOrPendingState(nowMs: Long = -1L, staleTimeoutMs: Long = 4_000L): Boolean {
+        if (pendingKey == 0 && activeHoldKey == 0 &&
+            (consumedDownForVolUp || consumedDownForVolDown) &&
+            nowMs > 0L && lastConsumedEventMs > 0L &&
+            (nowMs - lastConsumedEventMs) > staleTimeoutMs
+        ) {
+            consumedDownForVolUp = false
+            consumedDownForVolDown = false
+            lastConsumedEventMs = 0L
+            return false
+        }
         return pendingKey != 0 ||
             activeHoldKey != 0 ||
             consumedDownForVolUp ||
@@ -76,6 +87,7 @@ internal class VolumeChordDetector(
         cancelPendingWithoutClearingConsumed()
         consumedDownForVolUp = false
         consumedDownForVolDown = false
+        lastConsumedEventMs = 0L
     }
 
     fun onVolumeKeyEvent(keyCode: Int, action: Int, repeatCount: Int, nowMs: Long): Boolean {
@@ -85,6 +97,7 @@ internal class VolumeChordDetector(
         val isUp = keyCode == KeyEvent.KEYCODE_VOLUME_UP
 
         if (action == KeyEvent.ACTION_DOWN) {
+            lastConsumedEventMs = nowMs
             if (isUp) {
                 consumedDownForVolUp = true
             } else {

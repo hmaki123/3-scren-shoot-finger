@@ -76,7 +76,7 @@ class ThreeFingerTileService : TileService() {
             AccessibilityHelper.hasSecureSettingsPermission(this) &&
             AccessibilityHelper.isServiceInSecureSettings(this)
         ) {
-            AccessibilityHelper.forceResetAndEnable(this)
+            AccessibilityHelper.forceResetAndEnable(this, ignoreInstaPayCheck = true)
             Toast.makeText(this, getString(R.string.toast_service_enabled), Toast.LENGTH_SHORT).show()
         } else {
             val handled = AccessibilityHelper.setServiceEnabled(this, targetActive, openSettingsFallback = false)

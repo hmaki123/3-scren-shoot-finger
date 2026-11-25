@@ -206,4 +206,23 @@ class VolumeChordDetectorTest {
         assertTrue(singleSteps.isEmpty())
         assertTrue(scheduler.queue.isEmpty())
     }
+
+    @Test
+    fun `stale consumedDown without ACTION_UP auto-clears after timeout`() {
+        val scheduler = FakeScheduler()
+        val detector = VolumeChordDetector(
+            comboWaitMs = 170L,
+            holdRepeatIntervalMs = 85L,
+            scheduleTask = scheduler.schedule,
+            cancelTask = scheduler.cancel,
+            onSingleVolumeStep = { },
+            onComboTriggered = { }
+        )
+
+        assertTrue(detector.onVolumeKeyEvent(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN, 0, scheduler.nowMs))
+        detector.cancelPendingWithoutClearingConsumed()
+        assertTrue(detector.hasActiveOrPendingState(scheduler.nowMs + 1_000L))
+        // After >4s without ACTION_UP, stale consumed state auto-recovers
+        assertFalse(detector.hasActiveOrPendingState(scheduler.nowMs + 4_500L))
+    }
 }

@@ -20,7 +20,20 @@ import com.fasha.threefingershot.ThreeFingerAccessibilityService
 @RequiresApi(Build.VERSION_CODES.N)
 class SmartLensTileService : TileService() {
 
-    private val handler = Handler(Looper.getMainLooper())
+    companion object {
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private var pendingTriggerRunnable: Runnable? = null
+
+        private fun scheduleLensTrigger() {
+            pendingTriggerRunnable?.let { mainHandler.removeCallbacks(it) }
+            val runnable = Runnable {
+                pendingTriggerRunnable = null
+                ThreeFingerAccessibilityService.instance?.triggerSmartScreenLens("Quick Tile")
+            }
+            pendingTriggerRunnable = runnable
+            mainHandler.postDelayed(runnable, 360L)
+        }
+    }
 
     override fun onStartListening() {
         super.onStartListening()
@@ -35,6 +48,14 @@ class SmartLensTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (isLocked) {
+            unlockAndRun { handleTileClick() }
+        } else {
+            handleTileClick()
+        }
+    }
+
+    private fun handleTileClick() {
         val svc = ThreeFingerAccessibilityService.instance
         if (svc == null || !AccessibilityHelper.isServiceBound(this)) {
             Toast.makeText(this, "فعّل خدمة 3-Finger Shot أولاً", Toast.LENGTH_SHORT).show()
@@ -57,13 +78,12 @@ class SmartLensTileService : TileService() {
             }
         } catch (_: Throwable) {}
 
-        handler.postDelayed({
-            ThreeFingerAccessibilityService.instance?.triggerSmartScreenLens("Quick Tile")
-        }, 360L)
+        scheduleLensTrigger()
     }
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
+        // Do NOT cancel companion pendingTriggerRunnable here — Android unbinds/destroys TileService
+        // immediately after the notification shade collapses, before the 360ms trigger delay fires.
         super.onDestroy()
     }
 

@@ -67,14 +67,21 @@ class CallRecorderService : Service() {
                 if (!startForegroundCompat()) {
                     Log.e(TAG, "Unable to enter microphone foreground state; aborting call capture")
                     CallRecorderManager.onMicrophoneForegroundServiceFailed(applicationContext)
-                    stopSelf()
+                    stopForegroundCompat()
+                    stopSelf(startId)
                     return START_NOT_STICKY
                 }
                 CallRecorderManager.onMicrophoneForegroundServiceReady(applicationContext)
             }
             ACTION_STOP, null -> {
+                startForegroundCompat()
                 stopForegroundCompat()
-                stopSelf()
+                stopSelf(startId)
+            }
+            else -> {
+                startForegroundCompat()
+                stopForegroundCompat()
+                stopSelf(startId)
             }
         }
         return START_NOT_STICKY
@@ -107,18 +114,18 @@ class CallRecorderService : Service() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return false
         }
-        ensureChannel()
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.notif_call_rec_title))
-            .setContentText(getString(R.string.notif_call_rec_text))
-            .setSmallIcon(R.drawable.ic_tile_screenshot)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setOngoing(true)
-            .setSilent(true)
-            .setShowWhen(false)
-            .build()
-
         return try {
+            ensureChannel()
+            val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle(getString(R.string.notif_call_rec_title))
+                .setContentText(getString(R.string.notif_call_rec_text))
+                .setSmallIcon(R.drawable.ic_tile_screenshot)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setOngoing(true)
+                .setSilent(true)
+                .setShowWhen(false)
+                .build()
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 startForeground(
                     NOTIFICATION_ID,

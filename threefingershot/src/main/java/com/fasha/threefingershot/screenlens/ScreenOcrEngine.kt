@@ -717,11 +717,16 @@ class ScreenOcrEngine {
             "$keyWord ${m.groupValues[2]}"
         }
 
-        // 3. Capitalized English words starting with "ll" + vowel (llonitor -> Monitor, llanage -> Manage, llust -> Must)
+        // 3. Capitalized English words starting with "ll" + vowel (llonitor -> Monitor, llanage -> Manage, llust -> Must).
+        // Restricted to known stylized-font M->ll dictionary words so valid Spanish/foreign words (lluvia, llegar, llamar) are never corrupted!
         s = LL_INIT_VOWEL_REGEX.replace(s) { m ->
-            val rest = m.groupValues[1]
-            val lowerWord = "ll${rest.lowercase(Locale.ROOT)}"
-            if (lowerWord == "llama" || lowerWord == "llamas" || lowerWord == "lloyd") m.value else "M$rest"
+            val lowerWord = m.value.lowercase(Locale.ROOT)
+            val mapped = STYLIZED_FONT_EXACT_WORD_MAP[lowerWord]
+            if (mapped != null && mapped.startsWith("m")) {
+                mapped[0].uppercaseChar() + mapped.substring(1)
+            } else {
+                m.value
+            }
         }
 
         // 4. Token-level dictionary + morphological y->g suffix repair (-lg -> -ly, -itg -> -ity, -arg -> -ary, etc.)
@@ -900,17 +905,10 @@ class ScreenOcrEngine {
         val excludedLeftMarker: Rect? = null
     )
 
-    private fun isStandaloneBulletElement(token: String, nextToken: String?): Boolean {
+    internal fun isStandaloneBulletElement(token: String, nextToken: String?): Boolean {
         val t = token.trim()
         if (t.isEmpty()) return false
-        if (t in setOf("•", "●", "▪", "▫", "◦", "·", "-", "–", "—", "*", "▸", "►", "➤", "→", "⇒")) {
-            return true
-        }
-        // ML Kit often misreads a round bullet dot as a standalone "o" or "O" before a capitalized word
-        if ((t == "o" || t == "O" || t == "0") && !nextToken.isNullOrBlank() && nextToken.trim().firstOrNull()?.isLetter() == true) {
-            return true
-        }
-        return false
+        return t in STANDALONE_BULLET_SYMBOLS
     }
 
     private fun isUrlOrContinuationSegment(text: String): Boolean {
@@ -1260,6 +1258,10 @@ class ScreenOcrEngine {
     }
 
     companion object {
+        private val STANDALONE_BULLET_SYMBOLS = setOf(
+            "•", "·", "▪", "▫", "◦", "●", "○", "■", "□", "▸", "▹", "►", "➤", "❖", "◆", "◇",
+            "✓", "✔", "→", "⇒", "-", "–", "—", "*"
+        )
         private val LIST_ITEM_START_REGEX = Regex("""^(?:\d{1,2}[.):\-]\s*|\d{1,2}\s+[A-Z]|[•●▪▫◦▸►➤✓✔*]\s?|[-–—]\s)""")
         private const val SENTENCE_END_CHARS = ".!?:;…؟→)"
         private val SKIP_SHORT_TOKENS = setOf(

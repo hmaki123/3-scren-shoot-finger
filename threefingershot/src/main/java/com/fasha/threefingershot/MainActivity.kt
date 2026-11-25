@@ -179,7 +179,7 @@ class MainActivity : AppCompatActivity() {
             AccessibilityHelper.isServiceInSecureSettings(this) &&
             !AccessibilityHelper.isServiceBound(this)
         ) {
-            AccessibilityHelper.forceResetAndEnable(this) {
+            AccessibilityHelper.forceResetAndEnable(this, ignoreInstaPayCheck = true) {
                 uiHandler.post { if (!isFinishing && !isDestroyed) updateStatus() }
             }
             Toast.makeText(this, getString(R.string.toast_service_refreshed), Toast.LENGTH_SHORT).show()
