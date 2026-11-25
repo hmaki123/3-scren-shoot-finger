@@ -2293,7 +2293,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             captureExecutor = screenshotExecutor,
             onHapticPulse = { vibrateShutterAsync() },
             getLastSystemShotElapsedMs = { lastTakeScreenshotElapsedMs },
-            recordSystemShotElapsedMs = { ts -> lastTakeScreenshotElapsedMs = ts }
+            recordSystemShotElapsedMs = { ts -> lastTakeScreenshotElapsedMs = ts },
+            pulseInteractiveWindows = { setInteractiveWindowsRetrievalEnabled(true, autoDisableAfterMs = 900L) }
         ).also { smartLensController = it }
     }
 

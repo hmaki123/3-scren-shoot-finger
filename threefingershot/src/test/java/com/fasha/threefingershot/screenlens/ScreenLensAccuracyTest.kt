@@ -161,7 +161,21 @@ class ScreenLensAccuracyTest {
         assertEquals("John Smith", engine.stripArabicTokensForLatinRepair("من: John Smith"))
         assertEquals("Limited Offer", engine.stripArabicTokensForLatinRepair("السعر النهائي: Limited Offer اليوم"))
 
-        // 6. Mixed Arabic + Latin run splitter preserves exact Arabic spans untouched
+        // 6. Mixed-Hint Ground-Truth Validator: rejects ANY ML Kit hallucination (even real English words like "call"/"oil"/"to"!)
+        //    over Arabic words when they do NOT appear in the overlapping Accessibility node's genuine Latin words!
+        val allowedInMixedNode = setOf("english", "grammar")
+        assertTrue(engine.isOcrTokenGroundedInMixedHint("English", allowedInMixedNode))
+        assertTrue(engine.isOcrTokenGroundedInMixedHint("Grammar:", allowedInMixedNode))
+        assertFalse(engine.isOcrTokenGroundedInMixedHint("jao", allowedInMixedNode))
+        assertFalse(engine.isOcrTokenGroundedInMixedHint("call", allowedInMixedNode))
+        assertFalse(engine.isOcrTokenGroundedInMixedHint("oil", allowedInMixedNode))
+        assertFalse(engine.isOcrTokenGroundedInMixedHint("äbjb", allowedInMixedNode))
+
+        // Accented Latin hallucinations at low OCR confidence (from Arabic dots ت/ة/ق/ش) are flagged immediately
+        assertTrue(engine.isLikelyArabicAsLatinOcrNoiseToken("äbjb", 0.55f))
+        assertTrue(engine.isLikelyArabicAsLatinOcrNoiseToken("öJä", 0.62f))
+
+        // 7. Mixed Arabic + Latin run splitter preserves exact Arabic spans untouched
         val runs = ScreenTranslationEngine.splitMixedArabicAndLatinRuns("سعر الموبايل iPhone 15 ممتاز")
         assertTrue(runs.any { it.second && it.first.contains("سعر الموبايل") })
         assertTrue(runs.any { !it.second && it.first.contains("iPhone") })

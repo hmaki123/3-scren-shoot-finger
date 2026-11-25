@@ -36,7 +36,8 @@ class SmartLensController(
     private val captureExecutor: Executor,
     private val onHapticPulse: () -> Unit,
     private val getLastSystemShotElapsedMs: () -> Long = { 0L },
-    private val recordSystemShotElapsedMs: (Long) -> Unit = {}
+    private val recordSystemShotElapsedMs: (Long) -> Unit = {},
+    private val pulseInteractiveWindows: () -> Unit = {}
 ) {
     companion object {
         private const val TAG = "SmartLens"
@@ -161,7 +162,23 @@ class SmartLensController(
         val hintsLatch = java.util.concurrent.CountDownLatch(1)
 
         try {
-            // Fire SurfaceFlinger takeScreenshot IMMEDIATELY at t=0ms and gather Accessibility hints in parallel!
+            // Briefly pulse interactive-windows retrieval for this capture so Google Search / Chrome / WebView /
+            // CustomTab leaf text nodes are 100% visible (auto-disables back to 0-overhead idle after 900ms!).
+            try { pulseInteractiveWindows() } catch (_: Throwable) {}
+            Thread {
+                try {
+                    parallelHintsRef.set(collectAccessibilityTextHintsSafely())
+                } catch (_: Throwable) {
+                } finally {
+                    hintsLatch.countDown()
+                }
+            }.apply {
+                name = "SmartLensHints"
+                isDaemon = true
+                start()
+            }
+
+            // Fire SurfaceFlinger takeScreenshot IMMEDIATELY at t=0ms in parallel with Accessibility tree scan!
             service.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
                 captureExecutor,
@@ -190,7 +207,7 @@ class SmartLensController(
                             try { hwBuffer.close() } catch (_: Throwable) {}
                         }
 
-                        try { hintsLatch.await(45L, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Throwable) {}
+                        try { hintsLatch.await(240L, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Throwable) {}
                         val (hintTexts, hintRects) = parallelHintsRef.get() ?: (ArrayList<String>() to ArrayList<Rect>())
 
                         mainHandler.postAtFrontOfQueue {
@@ -253,12 +270,6 @@ class SmartLensController(
                     }
                 }
             )
-            // Collect Accessibility tree hints concurrently while SurfaceFlinger captures the GPU buffer!
-            try {
-                parallelHintsRef.set(collectAccessibilityTextHintsSafely())
-            } finally {
-                hintsLatch.countDown()
-            }
         } catch (t: Throwable) {
             hintsLatch.countDown()
             Log.e(TAG, "takeScreenshot threw exception", t)
@@ -294,14 +305,33 @@ class SmartLensController(
     }
 
     private fun collectAccessibilityTextHintsSafely(): Pair<ArrayList<String>, ArrayList<Rect>> {
-        val texts = ArrayList<String>(64)
-        val rects = ArrayList<Rect>(64)
+        val texts = ArrayList<String>(128)
+        val rects = ArrayList<Rect>(128)
         try {
-            val root = service.rootInActiveWindow ?: return texts to rects
-            val queue = ArrayDeque<AccessibilityNodeInfo>()
-            queue.add(root)
+            val queue = ArrayDeque<AccessibilityNodeInfo>(128)
+            val seenRootBounds = HashSet<String>(8)
+            try {
+                val windows = service.windows
+                if (!windows.isNullOrEmpty()) {
+                    for (win in windows) {
+                        val rNode = win.root ?: continue
+                        val b = Rect()
+                        rNode.getBoundsInScreen(b)
+                        val key = "${win.id}:${b.left},${b.top},${b.right},${b.bottom}"
+                        if (seenRootBounds.add(key)) {
+                            queue.add(rNode)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {}
+            if (queue.isEmpty()) {
+                val root = service.rootInActiveWindow ?: return texts to rects
+                queue.add(root)
+            }
+
             var visited = 0
-            while (queue.isNotEmpty() && visited < 260) {
+            // Deep traversal up to 2200 nodes so deep RecyclerView / Google Search / Chrome WebView leaf TextViews are NEVER missed!
+            while (queue.isNotEmpty() && visited < 2200) {
                 val node = queue.removeFirst()
                 visited++
                 try {
@@ -309,11 +339,11 @@ class SmartLensController(
                     val txt = node.text?.toString()?.trim()
                     val desc = node.contentDescription?.toString()?.trim()
                     val best = when {
-                        !txt.isNullOrEmpty() && txt.length <= 2000 -> txt
-                        !desc.isNullOrEmpty() && desc.length in 3..2000 -> desc
+                        !txt.isNullOrEmpty() && txt.length <= 2500 -> txt
+                        !desc.isNullOrEmpty() && desc.length in 2..2500 -> desc
                         else -> null
                     }
-                    if (best != null && texts.size < 140) {
+                    if (best != null && texts.size < 340) {
                         val r = Rect()
                         node.getBoundsInScreen(r)
                         if (!r.isEmpty && r.width() > 4 && r.height() > 4) {
@@ -321,7 +351,7 @@ class SmartLensController(
                             rects.add(r)
                         }
                     }
-                    if (queue.size + visited < 260) {
+                    if (visited < 2200) {
                         val childCount = node.childCount
                         for (i in 0 until childCount) {
                             val c = node.getChild(i)

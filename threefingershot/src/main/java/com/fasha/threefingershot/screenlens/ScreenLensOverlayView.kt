@@ -1537,20 +1537,18 @@ class ScreenLensOverlayView(
                 return total > 0 && ok * 2 >= total
             }
 
+            // Left/right horizontal pad ONLY expands through 100% pure backdrop (NEVER inkCol, which would shave adjacent Arabic letters!)
             fun colMatchesBackdrop(xPos: Int, yStart: Int, yEnd: Int): Boolean {
                 val x = xPos.coerceIn(0, bw - 1)
                 val sy = yStart.coerceIn(0, bh - 1)
                 val ey = yEnd.coerceIn(sy, bh - 1)
-                val step = max(1, (ey - sy) / 8)
-                var ok = 0; var total = 0
                 var y = sy
                 while (y <= ey) {
                     val p = probePx(x, y)
-                    total++
-                    if (colorDistPx(p, bd) <= 38 || colorDistPx(p, inkCol) <= 65) ok++
-                    y += step
+                    if (colorDistPx(p, bd) > 30) return false
+                    y += 1
                 }
-                return total > 0 && ok * 2 >= total
+                return true
             }
 
             var actualPadL = 0
@@ -1578,17 +1576,17 @@ class ScreenLensOverlayView(
             fun clampAgainstBarrierRect(nr: Rect) {
                 val vOverlap = min(y1, nr.bottom) - max(y0, nr.top) > 0
                 val hOverlap = min(x1, nr.right) - max(x0, nr.left) > 0
-                if (vOverlap && nr.right <= b.bounds.left) {
-                    x0 = max(x0, (nr.right + 2).coerceAtMost(b.bounds.left))
+                if (vOverlap && nr.right <= b.bounds.left + 2) {
+                    x0 = max(x0, (nr.right + 4).coerceAtMost(b.bounds.left))
                 }
-                if (vOverlap && nr.left >= b.bounds.right) {
-                    x1 = min(x1, (nr.left - 2).coerceAtLeast(b.bounds.right))
+                if (vOverlap && nr.left >= b.bounds.right - 2) {
+                    x1 = min(x1, (nr.left - 4).coerceAtLeast(b.bounds.right))
                 }
-                if (hOverlap && nr.bottom <= b.bounds.top) {
-                    y0 = max(y0, (nr.bottom + 2).coerceAtMost(b.bounds.top))
+                if (hOverlap && nr.bottom <= b.bounds.top + 2) {
+                    y0 = max(y0, (nr.bottom + 3).coerceAtMost(b.bounds.top))
                 }
-                if (hOverlap && nr.top >= b.bounds.bottom) {
-                    y1 = min(y1, (nr.top - 2).coerceAtLeast(b.bounds.bottom))
+                if (hOverlap && nr.top >= b.bounds.bottom - 2) {
+                    y1 = min(y1, (nr.top - 3).coerceAtLeast(b.bounds.bottom))
                 }
             }
             for (nb in untranslatedBlocks) clampAgainstBarrierRect(nb.bounds)
@@ -1879,19 +1877,20 @@ class ScreenLensOverlayView(
                     limit = min(limit, midpoint)
                 }
             }
-            // Hard-stop BEFORE any protected Arabic text node sitting on this same row!
+            // Hard-stop BEFORE any protected Arabic text node sitting on this same row (with generous 6.5dp breathing room!)
+            val arabicSafeGap = dpF(6.5f)
             for (ar in protectedArabicRects) {
                 val nt = ar.top * sy
                 val nbm = ar.bottom * sy
                 val overlap = min(bottomV, nbm) - max(topV, nt)
-                if (overlap < 0.25f * min(h, (nbm - nt).coerceAtLeast(1f))) continue
+                if (overlap < 0.22f * min(h, (nbm - nt).coerceAtLeast(1f))) continue
                 val nl = ar.left * sx
                 val nr = ar.right * sx
-                if (toLeft && nr <= fromV + dpF(2f)) {
-                    limit = max(limit, nr + minGap)
+                if (toLeft && nr <= fromV + dpF(3f)) {
+                    limit = max(limit, nr + arabicSafeGap)
                 }
-                if (!toLeft && nl >= fromV - dpF(2f)) {
-                    limit = min(limit, nl - minGap)
+                if (!toLeft && nl >= fromV - dpF(3f)) {
+                    limit = min(limit, nl - arabicSafeGap)
                 }
             }
             // Also respect exact already-placed expanded rects so horizontal overlap is mathematically impossible!
