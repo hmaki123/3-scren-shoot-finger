@@ -8,7 +8,6 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.view.View
@@ -24,6 +23,7 @@ import kotlin.math.sin
 internal data class FloatingPreviewMetrics(
     val windowX: Int,
     val windowY: Int,
+    val windowTop: Int = 0,
     val thumbnailLeft: Float,
     val thumbnailTop: Float,
     val thumbnailRight: Float,
@@ -86,9 +86,9 @@ internal object OppoScreenshotAnimationMath {
     private const val ROOT_PADDING_VERTICAL_DP = 14f
     private const val THUMB_WIDTH_DP = 102f
     private const val THUMB_HEIGHT_DP = 210f
-    private const val THUMB_PADDING_DP = 3.5f
+    private const val THUMB_PADDING_DP = 2f
     private const val THUMB_OUTER_RADIUS_DP = 17f
-    private const val THUMB_INNER_RADIUS_DP = 14f
+    private const val THUMB_INNER_RADIUS_DP = 15f
 
     private fun dpToPxInt(dp: Float, density: Float): Int = (dp * density + 0.5f).toInt()
 
@@ -129,11 +129,12 @@ internal object OppoScreenshotAnimationMath {
         return FloatingPreviewMetrics(
             windowX = windowX,
             windowY = windowY,
+            windowTop = windowTop,
             thumbnailLeft = thumbLeft,
             thumbnailTop = thumbTop,
             thumbnailRight = thumbRight,
             thumbnailBottom = thumbBottom,
-            framePaddingPx = THUMB_PADDING_DP * density,
+            framePaddingPx = dpToPxInt(THUMB_PADDING_DP, density).toFloat(),
             outerCornerRadiusPx = THUMB_OUTER_RADIUS_DP * density,
             innerCornerRadiusPx = THUMB_INNER_RADIUS_DP * density
         )
@@ -233,8 +234,8 @@ internal object OppoScreenshotAnimationMath {
         val cardRight = curCx + curW * 0.5f
         val cardBottom = curCy + curH * 0.5f
 
-        // Crisp OPPO Polaroid border thickness: 0 -> 4.6dp at lift -> exact 3.5dp at thumbnail landing
-        val peakBorderPx = 4.6f * density
+        // Sleek thin jet-black bezel thickness: 0 -> ~2.2dp at lift -> exact integer framePaddingPx at landing
+        val peakBorderPx = 2.2f * density
         val borderPx = if (p <= 0.12f) {
             peakBorderPx * easeOutCubic(p / 0.12f)
         } else {
@@ -270,7 +271,7 @@ internal object OppoScreenshotAnimationMath {
         val shadowOffsetYPx = lerp(9f * density, 4f * density, glideT)
         val shadowSpreadPx = lerp(6f * density, 2.5f * density, glideT)
 
-        // Signature OPPO crisp white edge-border shutter flash around display perimeter [0.00..0.22]
+        // Sleek thin jet-black edge-border around display perimeter [0.00..0.22]
         val edgeFlashFactor = when {
             p < 0.035f -> easeOutCubic(p / 0.035f)
             p < 0.22f -> {
@@ -279,19 +280,19 @@ internal object OppoScreenshotAnimationMath {
             }
             else -> 0f
         }
-        val edgeFlashAlpha = (edgeFlashFactor * 235f).roundToInt().coerceIn(0, 255)
-        val edgeFlashStrokePx = lerp(8.5f * density, 2.5f * density, (p / 0.22f).coerceIn(0f, 1f))
+        val edgeFlashAlpha = (edgeFlashFactor * 225f).roundToInt().coerceIn(0, 255)
+        val edgeFlashStrokePx = lerp(3.0f * density, 1.1f * density, (p / 0.22f).coerceIn(0f, 1f))
 
-        // Crisp, clean camera shutter white flash inside the captured photo [0.00..0.25]
+        // Subtle camera shutter glint inside the captured photo [0.00..0.16] (never washes screen white)
         val shutterFactor = when {
-            p < 0.045f -> easeOutCubic(p / 0.045f)
-            p < 0.25f -> {
-                val u = (p - 0.045f) / 0.205f
+            p < 0.035f -> easeOutCubic(p / 0.035f)
+            p < 0.16f -> {
+                val u = (p - 0.035f) / 0.125f
                 (1f - u) * (1f - u)
             }
             else -> 0f
         }
-        val shutterFlashAlpha = (shutterFactor * 138f).roundToInt().coerceIn(0, 255)
+        val shutterFlashAlpha = (shutterFactor * 38f).roundToInt().coerceIn(0, 255)
 
         // ColorOS pure-white frame throughout flight, smoothly blending to obsidian-glass dock frame on landing
         val frameWhiteMix = when {
@@ -418,7 +419,7 @@ internal class OppoScreenshotEffectView(
     }
     private val frameStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.2f * density
+        strokeWidth = 0.85f * density
     }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val flashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -427,7 +428,7 @@ internal class OppoScreenshotEffectView(
     }
     private val edgeFlashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.WHITE
+        color = Color.parseColor("#080A0F")
     }
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -442,6 +443,7 @@ internal class OppoScreenshotEffectView(
         floatArrayOf(0f, 0.5f, 1f),
         Shader.TileMode.CLAMP
     ).also { sheenPaint.shader = it }
+    private val bitmapMatrix = Matrix()
     private val sheenMatrix = Matrix()
 
     // Pre-allocated geometry
@@ -449,13 +451,12 @@ internal class OppoScreenshotEffectView(
     private val innerRect = RectF()
     private val shadowRect = RectF()
     private val edgeRect = RectF()
-    private val srcRect = Rect()
     private val innerClipPath = Path()
 
-    // Frame palette endpoints: pure OPPO white -> bg_screenshot_frame obsidian body
-    private val obsidianFrameR = 0x14
-    private val obsidianFrameG = 0x19
-    private val obsidianFrameB = 0x26
+    // Exact match to bg_screenshot_frame (#F80B0E16) for zero-seam handoff
+    private val obsidianFrameR = 0x0B
+    private val obsidianFrameG = 0x0E
+    private val obsidianFrameB = 0x16
 
     fun setProgress(p: Float) {
         progress = p.coerceIn(0f, 1f)
@@ -560,21 +561,20 @@ internal class OppoScreenshotEffectView(
             )
         }
 
-        // 4. OPPO Polaroid White Frame (smoothly blends into obsidian glass card frame on landing)
-        val whiteMix = state.frameWhiteMix.coerceIn(0f, 1f)
-        val frameR = OppoScreenshotAnimationMath.lerp(obsidianFrameR.toFloat(), 255f, whiteMix).roundToInt()
-        val frameG = OppoScreenshotAnimationMath.lerp(obsidianFrameG.toFloat(), 255f, whiteMix).roundToInt()
-        val frameB = OppoScreenshotAnimationMath.lerp(obsidianFrameB.toFloat(), 255f, whiteMix).roundToInt()
-        val frameA = OppoScreenshotAnimationMath.lerp(244f, 255f, whiteMix).roundToInt()
-        frameFillPaint.color = Color.argb(frameA, frameR, frameG, frameB)
+        // 4. Sleek Jet-Black Frame throughout flight, smoothly matching bg_screenshot_frame (#FF0B0E16) on landing
+        val blackFlightMix = state.frameWhiteMix.coerceIn(0f, 1f)
+        val frameR = OppoScreenshotAnimationMath.lerp(obsidianFrameR.toFloat(), 6f, blackFlightMix).roundToInt()
+        val frameG = OppoScreenshotAnimationMath.lerp(obsidianFrameG.toFloat(), 8f, blackFlightMix).roundToInt()
+        val frameB = OppoScreenshotAnimationMath.lerp(obsidianFrameB.toFloat(), 13f, blackFlightMix).roundToInt()
+        frameFillPaint.color = Color.argb(255, frameR, frameG, frameB)
         canvas.drawRoundRect(cardRect, state.outerRadiusPx, state.outerRadiusPx, frameFillPaint)
 
-        // Subtle specular rim around the card matching bg_screenshot_frame on landing
-        val rimAlpha = OppoScreenshotAnimationMath.lerp(72f, 220f, whiteMix).roundToInt()
+        // Hairline obsidian rim around the card matching bg_screenshot_frame (#26FFFFFF) on landing
+        val rimAlpha = OppoScreenshotAnimationMath.lerp(38f, 26f, blackFlightMix).roundToInt()
         frameStrokePaint.color = Color.argb(rimAlpha, 255, 255, 255)
         canvas.drawRoundRect(cardRect, state.outerRadiusPx, state.outerRadiusPx, frameStrokePaint)
 
-        // 5. Crisp full-resolution screenshot clipped cleanly inside the rounded card frame
+        // 5. Crisp full-resolution screenshot drawn with exact floating-point ImageView CENTER_CROP matrix (0px shift!)
         val pad = state.borderThicknessPx
         innerRect.set(
             cardRect.left + pad,
@@ -583,13 +583,35 @@ internal class OppoScreenshotEffectView(
             (cardRect.bottom - pad).coerceAtLeast(cardRect.top + pad + 1f)
         )
 
-        val srcBounds = OppoScreenshotAnimationMath.interpolateSrcBounds(
-            bitmapWidth = bmp.width,
-            bitmapHeight = bmp.height,
-            targetCrop = targetCropBounds,
-            t = state.srcCropProgress
-        )
-        srcRect.set(srcBounds.left, srcBounds.top, srcBounds.right, srcBounds.bottom)
+        val inW = innerRect.width()
+        val inH = innerRect.height()
+        val bwF = bmp.width.coerceAtLeast(1).toFloat()
+        val bhF = bmp.height.coerceAtLeast(1).toFloat()
+
+        val fitScaleX = inW / bwF
+        val fitScaleY = inH / bhF
+
+        // Exact AOSP ImageView.ScaleType.CENTER_CROP matrix math at landing
+        val cropScale: Float
+        var cropDx = 0f
+        var cropDy = 0f
+        if (bwF * inH > inW * bhF) {
+            cropScale = inH / bhF
+            cropDx = ((inW - bwF * cropScale) * 0.5f).roundToInt().toFloat()
+        } else {
+            cropScale = inW / bwF
+            cropDy = ((inH - bhF * cropScale) * 0.5f).roundToInt().toFloat()
+        }
+
+        val ct = state.srcCropProgress.coerceIn(0f, 1f)
+        val curSx = OppoScreenshotAnimationMath.lerp(fitScaleX, cropScale, ct)
+        val curSy = OppoScreenshotAnimationMath.lerp(fitScaleY, cropScale, ct)
+        val curTx = innerRect.left + OppoScreenshotAnimationMath.lerp(0f, cropDx, ct)
+        val curTy = innerRect.top + OppoScreenshotAnimationMath.lerp(0f, cropDy, ct)
+
+        bitmapMatrix.reset()
+        bitmapMatrix.setScale(curSx, curSy)
+        bitmapMatrix.postTranslate(curTx, curTy)
 
         innerClipPath.reset()
         innerClipPath.addRoundRect(
@@ -601,7 +623,7 @@ internal class OppoScreenshotEffectView(
 
         val saveCount = canvas.save()
         canvas.clipPath(innerClipPath)
-        canvas.drawBitmap(bmp, srcRect, innerRect, bitmapPaint)
+        canvas.drawBitmap(bmp, bitmapMatrix, bitmapPaint)
 
         // 6. Clean OPPO camera-shutter flash veil inside the photo
         if (state.shutterFlashAlpha > 0) {

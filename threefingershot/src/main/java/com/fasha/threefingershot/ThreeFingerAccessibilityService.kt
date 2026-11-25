@@ -2760,8 +2760,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
                         if (activeCaptureEffectView === effectView) {
-                            if (currentScreenshotToken == shotToken) fireHandoffOnce()
-                            dismissActiveCaptureEffect()
+                            if (!handoffFired && currentScreenshotToken == shotToken) {
+                                fireHandoffOnce()
+                            } else if (!handoffFired) {
+                                dismissActiveCaptureEffect()
+                            }
                         }
                     }
 
@@ -2938,7 +2941,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             val density = resources.displayMetrics.density
             val previewMetrics = computeFloatingPreviewMetrics(wm)
 
-            // Position: Start edge of the screen, elevated above center — exact coordinate parity with OPPO glide target
+            val badgeFullscreen = view.findViewById<View>(R.id.badgeFullscreen)
+
+            // Position: Exact TOP|START pixel coordinates matching OppoScreenshotEffectView (0.0px inset drift!)
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -2948,9 +2953,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                gravity = Gravity.TOP or Gravity.START
                 x = previewMetrics.windowX
-                y = previewMetrics.windowY
+                y = previewMetrics.windowTop
                 windowAnimations = 0
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode =
@@ -2966,10 +2971,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             btnScrollShot?.scaleX = 1f; btnScrollShot?.scaleY = 1f
             btnScreenRecord?.scaleX = 1f; btnScreenRecord?.scaleY = 1f
 
-            // Seamless ColorOS landing handoff: thumbnail cross-fades cleanly atop landed card while action dock glides out
+            // Atomic zero-refresh landing handoff: thumbnail mounts at 100% opacity in the exact landed slot
+            // (zero double-exposure alpha pulse!), and effectView detaches on the exact VSync floatingPreviewView draws!
             val isRtl = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
             view.animate().cancel()
             thumbnailFrame?.animate()?.cancel()
+            badgeFullscreen?.animate()?.cancel()
             actionsDock?.animate()?.cancel()
             view.rotation = 0f
             view.translationY = 0f
@@ -2979,10 +2986,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 view.scaleY = 1f
                 view.translationX = 0f
                 thumbnailFrame?.let { tf ->
-                    tf.alpha = 0f
+                    tf.alpha = 1f
                     tf.scaleX = 1f
                     tf.scaleY = 1f
                 }
+                badgeFullscreen?.alpha = 0f
                 actionsDock?.let { dock ->
                     dock.alpha = 0f
                     dock.translationX = (if (isRtl) 20f else -20f) * density
@@ -2999,6 +3007,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     tf.scaleX = 1f
                     tf.scaleY = 1f
                 }
+                badgeFullscreen?.alpha = 1f
                 actionsDock?.let { dock ->
                     dock.alpha = 1f
                     dock.translationX = 0f
@@ -3011,10 +3020,35 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             floatingPreviewView = view
 
             if (fromMorphGlide) {
-                thumbnailFrame?.animate()
+                // Swap out effectView only AFTER floatingPreviewView's first GPU frame is committed & composited
+                val handoffToken = currentScreenshotToken
+                var effectReleased = false
+                val releaseEffectAfterPresent = Runnable {
+                    if (!effectReleased) {
+                        effectReleased = true
+                        if (currentScreenshotToken == handoffToken && floatingPreviewView === view) {
+                            dismissActiveCaptureEffect()
+                        }
+                    }
+                }
+                view.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        if (view.viewTreeObserver.isAlive) {
+                            view.viewTreeObserver.removeOnPreDrawListener(this)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && view.viewTreeObserver.isAlive) {
+                            view.viewTreeObserver.registerFrameCommitCallback {
+                                view.postOnAnimation(releaseEffectAfterPresent)
+                            }
+                        }
+                        handler.postDelayed(releaseEffectAfterPresent, 64L)
+                        return true
+                    }
+                })
+                badgeFullscreen?.animate()
                     ?.alpha(1f)
-                    ?.setDuration(50L)
-                    ?.setInterpolator(DecelerateInterpolator(1.5f))
+                    ?.setDuration(140L)
+                    ?.setInterpolator(DecelerateInterpolator(1.6f))
                     ?.start()
                 actionsDock?.animate()
                     ?.alpha(1f)
@@ -3022,7 +3056,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     ?.scaleX(1f)
                     ?.scaleY(1f)
                     ?.setDuration(180L)
-                    ?.setStartDelay(15L)
+                    ?.setStartDelay(10L)
                     ?.setInterpolator(DecelerateInterpolator(2.3f))
                     ?.start()
             } else {

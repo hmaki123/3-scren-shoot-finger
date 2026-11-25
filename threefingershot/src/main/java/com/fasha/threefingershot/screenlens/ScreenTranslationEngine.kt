@@ -142,7 +142,7 @@ class ScreenTranslationEngine(private val context: Context) {
             val core = b.translatableCore
             val cached = cache[core]
             if (cached != null) {
-                resolved[b.id] = attachPrefix(b.leadingPrefix, cached)
+                resolved[b.id] = attachPrefix(b.leadingPrefix, restoreTrailingPunctuation(core, cached))
             } else {
                 pending.add(b)
             }
@@ -162,7 +162,7 @@ class ScreenTranslationEngine(private val context: Context) {
                 for (b in pending) {
                     val tr = onlineMap[b.id]
                     if (!tr.isNullOrBlank()) {
-                        resolved[b.id] = attachPrefix(b.leadingPrefix, tr)
+                        resolved[b.id] = attachPrefix(b.leadingPrefix, restoreTrailingPunctuation(b.translatableCore, tr))
                     }
                 }
                 val stillMissing = pending.filter { !resolved.containsKey(it.id) }
@@ -172,7 +172,9 @@ class ScreenTranslationEngine(private val context: Context) {
                 val offlineFill = translateBlocksOffline(stillMissing)
                 for (b in stillMissing) {
                     val tr = offlineFill[b.id]
-                    if (!tr.isNullOrBlank()) resolved[b.id] = attachPrefix(b.leadingPrefix, tr)
+                    if (!tr.isNullOrBlank()) {
+                        resolved[b.id] = attachPrefix(b.leadingPrefix, restoreTrailingPunctuation(b.translatableCore, tr))
+                    }
                 }
                 return BatchTranslationResult(resolved, TranslationEngineMode.ONLINE)
             } else {
@@ -184,7 +186,9 @@ class ScreenTranslationEngine(private val context: Context) {
         val offlineMap = translateBlocksOffline(pending)
         for (b in pending) {
             val tr = offlineMap[b.id]
-            if (!tr.isNullOrBlank()) resolved[b.id] = attachPrefix(b.leadingPrefix, tr)
+            if (!tr.isNullOrBlank()) {
+                resolved[b.id] = attachPrefix(b.leadingPrefix, restoreTrailingPunctuation(b.translatableCore, tr))
+            }
         }
         return BatchTranslationResult(resolved, TranslationEngineMode.OFFLINE)
     }
@@ -241,19 +245,49 @@ class ScreenTranslationEngine(private val context: Context) {
     internal fun normalizeBeforeTranslate(raw: String): String = Companion.normalizeBeforeTranslate(raw)
 
     private suspend fun translateSingleBlockOnline(b: OcrTextBlock, sourceLang: String): String? {
-        val normalized = normalizeBeforeTranslate(b.translatableCore)
+        val raw = b.translatableCore
+        // If mixed Arabic + Latin appeared in the same block (e.g. repaired via Accessibility hint),
+        // translate ONLY non-Arabic segments so existing Arabic words stay 100% untouched!
+        if (containsArabicScript(raw)) {
+            return translateMixedArabicLatinOnline(raw, sourceLang)
+        }
+        val normalized = normalizeBeforeTranslate(raw)
         val first = requestGoogleTranslateOnline(normalized, sourceLang)
-        if (!first.isNullOrBlank() && isValidTranslation(b.translatableCore, first)) {
+        if (!first.isNullOrBlank() && isValidTranslation(raw, first)) {
             return first
         }
         // If explicit sl=en returned an untranslated foreign sentence (e.g. Spanish/French without accents), retry with sl=auto
         if (sourceLang != "auto") {
             val autoRetry = requestGoogleTranslateOnline(normalized, "auto")
-            if (!autoRetry.isNullOrBlank() && isValidTranslation(b.translatableCore, autoRetry)) {
+            if (!autoRetry.isNullOrBlank() && isValidTranslation(raw, autoRetry)) {
                 return autoRetry
             }
         }
-        return first?.takeIf { isValidTranslation(b.translatableCore, it) }
+        return first?.takeIf { isValidTranslation(raw, it) }
+    }
+
+    private suspend fun translateMixedArabicLatinOnline(raw: String, sourceLang: String): String? {
+        val segments = splitMixedArabicAndLatinRuns(raw)
+        if (segments.none { !it.second && it.first.any { c -> c.isLetter() } }) return raw
+        val out = StringBuilder(raw.length + 16)
+        for ((part, isArabicRun) in segments) {
+            if (isArabicRun || part.none { it in 'A'..'Z' || it in 'a'..'z' }) {
+                out.append(part)
+            } else {
+                val leadWs = part.takeWhile { it.isWhitespace() }
+                val trailWs = part.takeLastWhile { it.isWhitespace() }
+                val core = part.trim()
+                if (core.isEmpty()) {
+                    out.append(part)
+                } else {
+                    val tr = requestGoogleTranslateOnline(normalizeBeforeTranslate(core), sourceLang)
+                        ?.takeIf { isValidTranslation(core, it) }
+                        ?: core
+                    out.append(leadWs).append(restoreTrailingPunctuation(core, tr)).append(trailWs)
+                }
+            }
+        }
+        return out.toString().trim().takeIf { it.isNotEmpty() }
     }
 
     private suspend fun translateChunkOnline(
@@ -272,7 +306,7 @@ class ScreenTranslationEngine(private val context: Context) {
             }
         }
 
-        val canBatch = chunk.none { it.translatableCore.contains('§') }
+        val canBatch = chunk.none { it.translatableCore.contains('§') || containsArabicScript(it.translatableCore) }
         if (canBatch) {
             // Double-newline around non-numeric delimiter (§§§) stops Google's sentence tokenizer from merging adjacent UI labels!
             val joined = chunk.joinToString("\n\n$BATCH_MARKER\n\n") {
@@ -584,15 +618,80 @@ class ScreenTranslationEngine(private val context: Context) {
         private val SHORT_SEC_AGO_REGEX = Regex("""\b(\d+)\s*s\s+ago\b""", RegexOption.IGNORE_CASE)
         private val SEEN_SHORT_MIN_REGEX = Regex("""\bSeen\s+(\d+)\s*m\b""", RegexOption.IGNORE_CASE)
 
-        /** Cleans minor machine-translation punctuation artifacts while preserving all arrows, colons, and marks. */
+        /** Cleans minor machine-translation punctuation artifacts while preserving all arrows, colons, brackets, and marks. */
         internal fun polishArabicTranslation(raw: String): String {
             return raw.trim()
                 .replace(" ,", "،")
                 .replace(" ?", "؟")
+                .replace(" ;", "؛")
                 .replace(" :", ":")
                 .replace(" .", ".")
                 .replace(" !", "!")
+                .replace("( ", "(")
+                .replace(" )", ")")
                 .replace(Regex("\\s{2,}"), " ")
+        }
+
+        internal fun containsArabicScript(text: String): Boolean {
+            for (ch in text) {
+                if (ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F') return true
+            }
+            return false
+        }
+
+        internal fun splitMixedArabicAndLatinRuns(input: String): List<Pair<String, Boolean>> {
+            val runs = ArrayList<Pair<String, Boolean>>(4)
+            var i = 0
+            while (i < input.length) {
+                val isArStart = input[i] in '\u0600'..'\u06FF' || input[i] in '\u0750'..'\u077F'
+                if (isArStart) {
+                    val start = i
+                    i++
+                    while (i < input.length) {
+                        val c = input[i]
+                        if (c in '\u0600'..'\u06FF' || c in '\u0750'..'\u077F') {
+                            i++
+                        } else if (c.isWhitespace() || c in setOf('،', '؛', '؟')) {
+                            // Keep spaces/Arabic punctuation inside the Arabic run if followed by more Arabic
+                            var look = i + 1
+                            while (look < input.length && input[look].isWhitespace()) look++
+                            if (look < input.length && (input[look] in '\u0600'..'\u06FF' || input[look] in '\u0750'..'\u077F')) {
+                                i++
+                            } else {
+                                break
+                            }
+                        } else {
+                            break
+                        }
+                    }
+                    runs.add(input.substring(start, i) to true)
+                } else {
+                    val start = i
+                    i++
+                    while (i < input.length && input[i] !in '\u0600'..'\u06FF' && input[i] !in '\u0750'..'\u077F') {
+                        i++
+                    }
+                    runs.add(input.substring(start, i) to false)
+                }
+            }
+            return runs
+        }
+
+        /** Restores meaningful trailing punctuation (`:`, `?`/`؟`, `!`, `...`, `.`) if MT dropped it on short UI labels. */
+        internal fun restoreTrailingPunctuation(original: String, translated: String): String {
+            val orig = original.trimEnd()
+            val tr = translated.trim()
+            if (orig.isEmpty() || tr.isEmpty()) return tr
+            val lastOrig = orig.last()
+            val lastTr = tr.last()
+            return when {
+                (orig.endsWith("...") || orig.endsWith("…")) && !tr.endsWith("...") && !tr.endsWith("…") -> "$tr…"
+                lastOrig == ':' && lastTr != ':' -> "$tr:"
+                lastOrig == '?' && lastTr != '؟' && lastTr != '?' -> "$tr؟"
+                lastOrig == '!' && lastTr != '!' -> "$tr!"
+                lastOrig == '.' && !orig.endsWith("...") && orig.count { it == ' ' } >= 2 && lastTr !in setOf('.', '؟', '!', '…') -> "$tr."
+                else -> tr
+            }
         }
 
         /**
@@ -638,9 +737,9 @@ class ScreenTranslationEngine(private val context: Context) {
         private val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
-                .connectTimeout(3, TimeUnit.SECONDS)
-                .readTimeout(4, TimeUnit.SECONDS)
-                .callTimeout(5, TimeUnit.SECONDS)
+                .connectTimeout(2500, TimeUnit.MILLISECONDS)
+                .readTimeout(3000, TimeUnit.MILLISECONDS)
+                .callTimeout(3500, TimeUnit.MILLISECONDS)
                 .build()
         }
     }

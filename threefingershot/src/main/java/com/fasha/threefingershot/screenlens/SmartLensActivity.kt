@@ -369,13 +369,19 @@ class SmartLensActivity : AppCompatActivity() {
                     if (!tr.isNullOrBlank()) block.copy(translatedText = tr) else block
                 }
                 val cleanedBmp = withContext(Dispatchers.Default) {
-                    view.buildCleanedBitmapOffThread(translatedBlocks)
+                    view.buildCleanedBitmapOffThread(translatedBlocks, scanResult.protectedArabicRects)
                 }
                 if (isFinishing || isDestroyed || overlayView !== view) {
                     cleanedBmp?.let { if (!it.isRecycled) try { it.recycle() } catch (_: Throwable) {} }
                     return@launch
                 }
-                view.updateScanResults(translatedBlocks, entities, batchResult.mode, cleanedBmp)
+                view.updateScanResults(
+                    translatedBlocks,
+                    entities,
+                    batchResult.mode,
+                    cleanedBmp,
+                    scanResult.protectedArabicRects
+                )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {

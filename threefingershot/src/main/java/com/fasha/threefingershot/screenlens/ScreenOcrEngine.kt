@@ -35,7 +35,8 @@ data class OcrTextBlock(
     val isDarkBackdrop: Boolean,
     val isBold: Boolean,
     val hasLeadingColonLabel: Boolean,
-    val translatedText: String? = null
+    val translatedText: String? = null,
+    val estimatedTextSizePx: Float = 0f
 )
 
 data class AccessibilityTextHint(
@@ -46,7 +47,8 @@ data class AccessibilityTextHint(
 data class ScreenScanResult(
     val blocks: List<OcrTextBlock>,
     val allRawText: String,
-    val regionRect: Rect
+    val regionRect: Rect,
+    val protectedArabicRects: List<Rect> = emptyList()
 )
 
 /**
@@ -248,14 +250,23 @@ class ScreenOcrEngine {
                 // inpaintBlockText protects ONLY the exact 2D `markerRect` on Line 1, so Line 1's bullet stays 100% untouched
                 // while Line 2's first letters (sitting below the bullet) are 100% cleanly erased!
 
-                // Only keep numbered prefixes (1., 2., etc.) as text; visual bullets stay in their original pixel position on the page!
+                // Only suppress literal bullet characters when a verified visual marker is preserved untouched on the page;
+                // ALWAYS preserve dashes (-), checkmarks (✓), arrows (→), stars (★), and numbered prefixes (1.) so symbols never vanish!
                 val isNumberedPrefix = parsedPrefix.isNotBlank() && parsedPrefix[0].isDigit()
-                val finalPrefix = if (isNumberedPrefix) parsedPrefix else ""
+                val keepVisualDotSeparate = markerRect != null && !isNumberedPrefix
+                val finalPrefix = if (keepVisualDotSeparate) "" else parsedPrefix
                 val cleanedCore = stripOrphanedOcrBulletToken(
                     coreAfterPrefix.ifBlank { repairedText },
-                    hadVisualMarker = markerRect != null || (!isNumberedPrefix && parsedPrefix.isNotBlank())
+                    hadVisualMarker = keepVisualDotSeparate
                 )
                 if (!isTranslatableText(cleanedCore)) continue
+
+                val estFontSizePx = estimateOpticalFontSizePx(
+                    rawLineHeightPx = avgLineH,
+                    sampleText = repairedText,
+                    linePitchPx = exactLinePitchPx,
+                    lineCount = group.size.coerceAtLeast(1)
+                )
 
                 interim.add(
                     InterimBlock(
@@ -266,6 +277,7 @@ class ScreenOcrEngine {
                         markerBounds = markerRect,
                         lineCount = group.size.coerceAtLeast(1),
                         avgLineHeightPx = avgLineH,
+                        estimatedTextSizePx = estFontSizePx,
                         lineSpacingMult = lineSpacingMult,
                         linePitchPx = exactLinePitchPx,
                         backdropColor = backdrop,
@@ -276,8 +288,13 @@ class ScreenOcrEngine {
             }
         }
 
-        // Compute median body line height and snap body blocks within 0.78x..1.30x so ascender/descender height
-        // variation never makes one bullet item look larger or bolder than its neighbours!
+        val protectedArabicRects = collectProtectedArabicRects(accessibilityHints, fullW, fullH)
+
+        // Snap ONLY minor 1-2px OCR ascender/descender jitter (0.92x..1.08x), NEVER flattening headings or subtitles!
+        val medianEstSize = if (interim.isNotEmpty()) {
+            val sortedSizes = interim.map { it.estimatedTextSizePx }.sorted()
+            sortedSizes[sortedSizes.size / 2]
+        } else 38f
         val medianLineH = if (interim.isNotEmpty()) {
             val sortedH = interim.map { it.avgLineHeightPx }.sorted()
             sortedH[sortedH.size / 2]
@@ -285,13 +302,13 @@ class ScreenOcrEngine {
 
         val blocks = ArrayList<OcrTextBlock>(interim.size)
         for ((idx, item) in interim.withIndex()) {
-            val ratioToMedian = item.avgLineHeightPx / medianLineH.coerceAtLeast(1f)
-            val snappedLineH = if (ratioToMedian in 0.78f..1.30f) {
-                medianLineH
+            val ratioToMedian = item.estimatedTextSizePx / medianEstSize.coerceAtLeast(1f)
+            val snappedEstSize = if (ratioToMedian in 0.92f..1.08f) {
+                medianEstSize
             } else {
-                item.avgLineHeightPx
+                item.estimatedTextSizePx
             }
-            val safeCol = expandSafeBackdropColumn(fullBitmap, item.bounds, item.backdropColor, fullW)
+            val safeCol = expandSafeBackdropColumn(fullBitmap, item.bounds, item.backdropColor, fullW, protectedArabicRects)
             val isBold = estimateIsBold(
                 bmp = fullBitmap,
                 box = item.bounds,
@@ -313,14 +330,15 @@ class ScreenOcrEngine {
                     safeColumnBounds = safeCol,
                     markerBounds = item.markerBounds,
                     lineCount = item.lineCount,
-                    avgLineHeightPx = snappedLineH,
+                    avgLineHeightPx = item.avgLineHeightPx,
                     lineSpacingMult = item.lineSpacingMult,
                     linePitchPx = item.linePitchPx,
                     backdropColor = item.backdropColor,
                     inkColor = item.inkColor,
                     isDarkBackdrop = item.isDarkBackdrop,
                     isBold = isBold,
-                    hasLeadingColonLabel = hasColonLabel
+                    hasLeadingColonLabel = hasColonLabel,
+                    estimatedTextSizePx = snappedEstSize
                 )
             )
         }
@@ -335,7 +353,8 @@ class ScreenOcrEngine {
         ScreenScanResult(
             blocks = blocks,
             allRawText = rawBuilder.toString(),
-            regionRect = fullRect
+            regionRect = fullRect,
+            protectedArabicRects = protectedArabicRects
         )
     }
 
@@ -347,6 +366,7 @@ class ScreenOcrEngine {
         val markerBounds: Rect?,
         val lineCount: Int,
         val avgLineHeightPx: Float,
+        val estimatedTextSizePx: Float,
         val lineSpacingMult: Float,
         val linePitchPx: Float,
         val backdropColor: Int,
@@ -527,34 +547,114 @@ class ScreenOcrEngine {
     }
 
     /**
+     * Collects compact Accessibility bounds containing Arabic text so overlay inpainting and
+     * horizontal column expansion NEVER erase or draw over existing Arabic text next to English!
+     */
+    private fun collectProtectedArabicRects(
+        hints: List<AccessibilityTextHint>,
+        fullW: Int,
+        fullH: Int
+    ): List<Rect> {
+        if (hints.isEmpty() || fullW <= 0 || fullH <= 0) return emptyList()
+        val maxNodeW = (fullW * 0.92f).toInt()
+        val maxNodeH = (fullH * 0.22f).toInt()
+        val rects = ArrayList<Rect>(24)
+        for (hint in hints) {
+            val b = hint.bounds
+            if (b.isEmpty || b.width() > maxNodeW || b.height() > maxNodeH) continue
+            var arabic = 0
+            for (ch in hint.text) {
+                if (ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F') {
+                    arabic++
+                    if (arabic >= 2) break
+                }
+            }
+            if (arabic >= 2) {
+                rects.add(Rect(b))
+            }
+        }
+        return rects
+    }
+
+    /**
+     * Converts ML Kit tight ink-Pixel bounding box height into exact Android Paint `textSize` px:
+     * ML Kit measures ONLY drawn glyph ink (not fontMetrics padding), so a word with caps/ascenders+descenders
+     * spans ~0.94*textSize, caps/ascenders without descenders spans ~0.75*textSize, and lowercase-only spans ~0.58*textSize.
+     */
+    internal fun estimateOpticalFontSizePx(
+        rawLineHeightPx: Float,
+        sampleText: String,
+        linePitchPx: Float = 0f,
+        lineCount: Int = 1
+    ): Float {
+        if (rawLineHeightPx <= 1f) return rawLineHeightPx
+        var hasAscenderOrUpper = false
+        var hasDescender = false
+        for (ch in sampleText) {
+            when (ch) {
+                'g', 'j', 'p', 'q', 'y' -> hasDescender = true
+                in 'A'..'Z', in '0'..'9', 'b', 'd', 'f', 'h', 'k', 'l', 't', 'i', '!', '?', '(', ')' ->
+                    hasAscenderOrUpper = true
+            }
+        }
+        val spanFactor = when {
+            hasDescender && hasAscenderOrUpper -> 0.94f
+            hasDescender -> 0.78f
+            hasAscenderOrUpper -> 0.76f
+            else -> 0.58f
+        }
+        var est = (rawLineHeightPx / spanFactor).coerceIn(rawLineHeightPx * 0.95f, rawLineHeightPx * 1.45f)
+        if (lineCount >= 2 && linePitchPx > 0f) {
+            est = min(est, linePitchPx * 0.88f)
+        }
+        return est
+    }
+
+    /**
      * Expands a block's horizontal drawing column ONLY through uniform pure backdrop pixels
-     * (stopping immediately before any icon, avatar, image, or card edge!) so RTL Arabic paragraphs
-     * align naturally along the page's column at the original font size without overlapping icons.
+     * (stopping immediately before any icon, avatar, image, card edge, or protected Arabic text!) so RTL Arabic paragraphs
+     * align naturally along the page's column at the original font size without overlapping existing Arabic or icons.
      */
     private fun expandSafeBackdropColumn(
         bmp: Bitmap,
         box: Rect,
         backdrop: Int,
-        screenW: Int
+        screenW: Int,
+        protectedArabicRects: List<Rect> = emptyList()
     ): Rect {
         val w = bmp.width
         val h = bmp.height
-        val safeMargin = (screenW * 0.035f).toInt().coerceAtLeast(16)
+        val safeMargin = (screenW * 0.03f).toInt().coerceAtLeast(14)
         val probeTop = (box.top - 2).coerceIn(0, h - 1)
         val probeBot = (box.bottom + 2).coerceIn(probeTop, h - 1)
-        val yStep = max(2, (probeBot - probeTop) / 14)
+        val yStep = max(1, (probeBot - probeTop) / 22)
 
         val maxExpansionSpan = if (box.width() < (screenW * 0.28f).toInt()) {
-            (box.width() * 1.4f).toInt().coerceIn(24, (screenW * 0.28f).toInt())
+            (box.width() * 1.75f).toInt().coerceIn(32, (screenW * 0.36f).toInt())
         } else {
-            (screenW * 0.40f).toInt()
+            (screenW * 0.56f).toInt()
         }
         val maxAllowedRight = min(screenW - safeMargin, box.right + maxExpansionSpan).coerceAtMost(w - 1)
         val desiredRight = max(box.right.coerceAtMost(w - 1), maxAllowedRight)
-        val desiredLeft = min(box.left.coerceAtLeast(0), (box.left - 16).coerceAtLeast(safeMargin))
+        val desiredLeft = min(box.left.coerceAtLeast(0), (box.left - (screenW * 0.14f).toInt().coerceAtLeast(24)).coerceAtLeast(safeMargin))
 
-        val bandX0 = desiredLeft.coerceIn(0, w - 1)
-        val bandX1 = desiredRight.coerceIn(bandX0, w - 1)
+        // Clamp immediately before any vertically overlapping protected Arabic node on the same row!
+        var hardRightWall = desiredRight
+        var hardLeftWall = desiredLeft
+        val boxH = (box.bottom - box.top).coerceAtLeast(1)
+        for (ar in protectedArabicRects) {
+            val vOverlap = min(box.bottom, ar.bottom) - max(box.top, ar.top)
+            if (vOverlap < 0.25f * min(boxH, ar.height().coerceAtLeast(1))) continue
+            if (ar.left >= box.right - 4 && ar.left - 8 < hardRightWall) {
+                hardRightWall = (ar.left - 8).coerceAtLeast(box.right)
+            }
+            if (ar.right <= box.left + 4 && ar.right + 8 > hardLeftWall) {
+                hardLeftWall = (ar.right + 8).coerceAtMost(box.left)
+            }
+        }
+
+        val bandX0 = hardLeftWall.coerceIn(0, w - 1)
+        val bandX1 = hardRightWall.coerceIn(bandX0, w - 1)
         val bandW = bandX1 - bandX0 + 1
         val bandH = probeBot - probeTop + 1
         if (bandW <= 2 || bandH <= 0) return Rect(box)
@@ -567,29 +667,32 @@ class ScreenOcrEngine {
             val col = x - bandX0
             var r = 0
             while (r < bandH) {
-                if (colorDist(band[r * bandW + col], backdrop) > 24) return false
+                if (colorDist(band[r * bandW + col], backdrop) > 22) return false
                 r += yStep
             }
-            return colorDist(band[(bandH - 1) * bandW + col], backdrop) <= 24
+            return colorDist(band[(bandH - 1) * bandW + col], backdrop) <= 22
         }
 
         var newRight = box.right
-        var x = box.right + 2
-        while (x <= desiredRight) {
+        var x = box.right + 1
+        while (x <= hardRightWall) {
             if (!columnIsCleanBackdrop(x)) break
             newRight = x
-            x += 2
+            x += 1
         }
-        if (newRight < desiredRight && newRight > box.right + 10) {
-            newRight = (newRight - 10).coerceAtLeast(box.right)
+        if (newRight < hardRightWall && newRight > box.right + 10) {
+            newRight = (newRight - 8).coerceAtLeast(box.right)
         }
 
         var newLeft = box.left
-        var lx = box.left - 4
-        while (lx >= desiredLeft) {
+        var lx = box.left - 1
+        while (lx >= hardLeftWall) {
             if (!columnIsCleanBackdrop(lx)) break
             newLeft = lx
-            lx -= 4
+            lx -= 1
+        }
+        if (newLeft > hardLeftWall && newLeft < box.left - 10) {
+            newLeft = (newLeft + 8).coerceAtMost(box.left)
         }
 
         return Rect(newLeft, box.top, newRight, box.bottom)
@@ -903,11 +1006,11 @@ class ScreenOcrEngine {
     private fun isStandaloneBulletElement(token: String, nextToken: String?): Boolean {
         val t = token.trim()
         if (t.isEmpty()) return false
-        if (t in setOf("•", "●", "▪", "▫", "◦", "·", "-", "–", "—", "*", "▸", "►", "➤", "→", "⇒")) {
+        if (t in setOf("•", "●", "▪", "▫", "◦", "·", "▸", "►", "➤", "→", "⇒")) {
             return true
         }
-        // ML Kit often misreads a round bullet dot as a standalone "o" or "O" before a capitalized word
-        if ((t == "o" || t == "O" || t == "0") && !nextToken.isNullOrBlank() && nextToken.trim().firstOrNull()?.isLetter() == true) {
+        // Only treat '-' or 'o' as a round bullet dot when followed by an actual alphabetic word (never "- 25%" or "0 items")
+        if ((t == "-" || t == "o" || t == "O") && !nextToken.isNullOrBlank() && nextToken.trim().firstOrNull()?.isLetter() == true) {
             return true
         }
         return false
@@ -940,48 +1043,103 @@ class ScreenOcrEngine {
     }
 
     /**
+     * Detects a single OCR element produced when ML Kit's Latin recognizer tries to read Arabic script sitting
+     * next to English on the same visual line (e.g. "jtsl", "oJl", "dlJl", "aJl", "c>l").
+     * Used to trim Arabic-as-gibberish edges off `LineSegment` bounds so existing Arabic stays 100% untouched!
+     */
+    internal fun isLikelyArabicAsLatinOcrNoiseToken(token: String): Boolean {
+        val t = token.trim()
+        if (t.length !in 2..9) return false
+        if (t.any { it.isDigit() }) return false
+        val lettersOnly = t.filter { it in 'A'..'Z' || it in 'a'..'z' }
+        val nonAsciiOrWeirdPunct = t.count { !it.isLetterOrDigit() && it !in setOf('.', ',', '!', '?', ':', ';', '\'', '-', '(', ')', '/', '&', '%') }
+        if (nonAsciiOrWeirdPunct > 0 && lettersOnly.length <= 4) return true
+        if (lettersOnly.length < 2) return false
+        val lower = lettersOnly.lowercase(Locale.ROOT)
+        if (lower in SKIP_SHORT_TOKENS.map { it.lowercase(Locale.ROOT) } || lower in VALID_VOWELLESS_SHORT_WORDS) {
+            return false
+        }
+        val allUpper = lettersOnly.all { it.isUpperCase() }
+        val hasVowel = lettersOnly.any { it.lowercaseChar() in LATIN_VOWELS }
+        // Vowelless non-acronym token like "jtsl", "dljl", "lsl", "wll"
+        if (!hasVowel && !allUpper) return true
+        // Erratic mid-word capitalization typical of Arabic calligraphy/ligatures ("oJl", "aJl", "dlJl")
+        if (lettersOnly.length <= 5 && lettersOnly[0].isLowerCase() &&
+            lettersOnly.drop(1).any { it.isUpperCase() } &&
+            lettersOnly !in KNOWN_SHORT_CAMEL_WORDS
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
      * Splits a single ML Kit `Text.Line` whenever two adjacent words have an unusually large horizontal gap
-     * (> 1.45x line height), such as side-by-side Home Screen folder labels ("important app" | "social media")
-     * or side-by-side table columns! Also strips a leading bullet element from the segment's bounding box
-     * so the original visual bullet dot on the page is NEVER included in the erased text area.
+     * (> 0.92x line height), AND trims/splits Arabic-as-gibberish OCR elements sitting beside English words
+     * so adjacent Arabic text on screen is NEVER erased or overwritten!
      */
     private fun splitLineByHorizontalGaps(line: Text.Line): List<LineSegment> {
         val lineBox = line.boundingBox ?: return emptyList()
-        val elements = line.elements.filter { it.boundingBox != null && it.text.isNotBlank() }
-        if (elements.size <= 1) {
+        val rawElements = line.elements.filter { it.boundingBox != null && it.text.isNotBlank() }
+        if (rawElements.size <= 1) {
             return listOf(LineSegment(line.text.trim(), Rect(lineBox)))
         }
-        val sorted = elements.sortedBy { it.boundingBox!!.left }
+        val sortedAll = rawElements.sortedBy { it.boundingBox!!.left }
         val lineH = lineBox.height().coerceAtLeast(10).toFloat()
         // Normal English inter-word space is ~0.25-0.45x lineH; >= 0.92x lineH is a separate column / icon label!
         val gapThreshold = (lineH * 0.92f).toInt().coerceAtLeast(14)
 
         var startIndex = 0
         var leadingBulletRect: Rect? = null
-        if (sorted.size >= 2 && isStandaloneBulletElement(sorted[0].text, sorted[1].text)) {
-            leadingBulletRect = Rect(sorted[0].boundingBox!!)
+        if (sortedAll.size >= 2 && isStandaloneBulletElement(sortedAll[0].text, sortedAll[1].text)) {
+            leadingBulletRect = Rect(sortedAll[0].boundingBox!!)
             startIndex = 1
         }
 
-        val out = ArrayList<LineSegment>()
-        var curText = StringBuilder(sorted[startIndex].text.trim())
-        var curRect = Rect(sorted[startIndex].boundingBox!!)
-        var curMarker = leadingBulletRect
-        for (i in (startIndex + 1) until sorted.size) {
-            val el = sorted[i]
+        // First group elements by horizontal gaps
+        val rawGroups = ArrayList<ArrayList<Text.Element>>()
+        var curGroup = ArrayList<Text.Element>()
+        curGroup.add(sortedAll[startIndex])
+        var prevRight = sortedAll[startIndex].boundingBox!!.right
+        for (i in (startIndex + 1) until sortedAll.size) {
+            val el = sortedAll[i]
             val eb = el.boundingBox!!
-            val gap = eb.left - curRect.right
-            if (gap > gapThreshold) {
-                out.add(LineSegment(curText.toString(), curRect, curMarker))
-                curText = StringBuilder(el.text.trim())
-                curRect = Rect(eb)
-                curMarker = null
-            } else {
-                curText.append(' ').append(el.text.trim())
-                curRect.union(eb)
+            if (eb.left - prevRight > gapThreshold) {
+                rawGroups.add(curGroup)
+                curGroup = ArrayList()
             }
+            curGroup.add(el)
+            prevRight = max(prevRight, eb.right)
         }
-        out.add(LineSegment(curText.toString(), curRect, curMarker))
+        if (curGroup.isNotEmpty()) rawGroups.add(curGroup)
+
+        val out = ArrayList<LineSegment>()
+        for ((gIdx, grp) in rawGroups.withIndex()) {
+            // Trim leading/trailing Arabic-as-Latin OCR noise ONLY when clear real English elements also exist in the group
+            val hasClearEnglishInGrp = grp.any { el ->
+                val clean = el.text.filter { c -> c in 'A'..'Z' || c in 'a'..'z' }
+                clean.length >= 2 && !isLikelyArabicAsLatinOcrNoiseToken(el.text) &&
+                    clean.any { ch -> ch.lowercaseChar() in LATIN_VOWELS }
+            }
+            var l = 0
+            var r = grp.lastIndex
+            if (hasClearEnglishInGrp && grp.size >= 2) {
+                while (l < r && isLikelyArabicAsLatinOcrNoiseToken(grp[l].text)) l++
+                while (r > l && isLikelyArabicAsLatinOcrNoiseToken(grp[r].text)) r--
+            }
+            if (l > r) continue
+
+            val sb = StringBuilder()
+            val unionRect = Rect(grp[l].boundingBox!!)
+            for (k in l..r) {
+                val txt = grp[k].text.trim()
+                if (sb.isNotEmpty()) sb.append(' ')
+                sb.append(txt)
+                unionRect.union(grp[k].boundingBox!!)
+            }
+            val marker = if (gIdx == 0 && l == 0) leadingBulletRect else null
+            out.add(LineSegment(sb.toString(), unionRect, marker))
+        }
         return out
     }
 
@@ -1072,32 +1230,51 @@ class ScreenOcrEngine {
         if (blockArea <= 0L) return false
 
         // If OCR clearly read >= 2 multi-letter vowel-bearing English words (e.g. "Limited Time Offer"),
-        // never let a larger mixed Arabic+English container node suppress translating this English block!
+        // never let a LARGE mixed parent container card suppress translating an isolated English paragraph!
+        // HOWEVER, if a TIGHT same-line Accessibility node itself contains genuine Arabic script mixed with Latin
+        // (e.g. "تحميل Windows 11 مجانا" or "الاسم: John"), protect that Arabic node so we NEVER overwrite Arabic pixels!
         val hasClearEnglishPhrase = hasMultipleClearEnglishWords(ocrText)
 
         for (hint in hints) {
             val hintArea = hint.bounds.width().toLong() * hint.bounds.height().toLong()
-            val maxAreaFactor = if (hasClearEnglishPhrase) 1.75 else 3.20
-            if (hintArea <= 0L || hintArea > (blockArea * maxAreaFactor).toLong()) continue
             val interLeft = max(blockBounds.left, hint.bounds.left)
             val interTop = max(blockBounds.top, hint.bounds.top)
             val interRight = min(blockBounds.right, hint.bounds.right)
             val interBottom = min(blockBounds.bottom, hint.bounds.bottom)
             if (interRight <= interLeft || interBottom <= interTop) continue
             val interArea = (interRight - interLeft).toLong() * (interBottom - interTop).toLong()
-            if (interArea * 100L < blockArea * 62L) continue
-
-            var arabic = 0
-            var latin = 0
-            for (ch in hint.text) {
-                when {
-                    ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F' -> arabic++
-                    ch in 'A'..'Z' || ch in 'a'..'z' -> latin++
-                }
+            if (shouldSkipArabicOrMixedHint(blockArea, hintArea, interArea, hint.text, hasClearEnglishPhrase)) {
+                return true
             }
-            if (arabic >= 2 && arabic > latin * 2 && (!hasClearEnglishPhrase || latin < 4)) return true
         }
         return false
+    }
+
+    internal fun shouldSkipArabicOrMixedHint(
+        blockArea: Long,
+        hintArea: Long,
+        interArea: Long,
+        hintText: String,
+        hasClearEnglishPhrase: Boolean
+    ): Boolean {
+        if (blockArea <= 0L || hintArea <= 0L) return false
+        val maxAreaFactor = if (hasClearEnglishPhrase) 1.75 else 3.20
+        if (hintArea > (blockArea * maxAreaFactor).toLong()) return false
+        if (interArea * 100L < blockArea * 52L) return false
+
+        var arabic = 0
+        var latin = 0
+        for (ch in hintText) {
+            when {
+                ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F' -> arabic++
+                ch in 'A'..'Z' || ch in 'a'..'z' -> latin++
+            }
+        }
+        if (arabic < 2) return false
+        val tightSameLine = hintArea <= (blockArea * 1.85).toLong() && interArea * 100L >= blockArea * 68L
+        if (arabic >= latin) return true
+        if (!hasClearEnglishPhrase && arabic * 2 >= latin) return true
+        return tightSameLine && arabic >= 4 && arabic * 3 >= latin
     }
 
     internal fun hasMultipleClearEnglishWords(text: String): Boolean {

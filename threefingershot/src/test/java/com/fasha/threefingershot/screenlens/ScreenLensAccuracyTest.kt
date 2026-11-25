@@ -86,4 +86,54 @@ class ScreenLensAccuracyTest {
         assertFalse(engine.hasMultipleClearEnglishWords("jtsl oJl"))
         assertFalse(engine.hasMultipleClearEnglishWords("OK"))
     }
+
+    @Test
+    fun opticalFontCalibrationPunctuationPreservationAndMixedArabicProtectionWork() {
+        val engine = ScreenOcrEngine()
+
+        // 1. Optical font calibration restores true textSize instead of shrinking by 0.85x
+        val withDescenders = engine.estimateOpticalFontSizePx(30f, "Display Settings")
+        val capsOnly = engine.estimateOpticalFontSizePx(24f, "SETTINGS")
+        assertTrue("Expected ~31.9px for descender line: $withDescenders", withDescenders in 30.0f..34.0f)
+        assertTrue("Expected ~31.5px for caps-only line: $capsOnly", capsOnly in 29.5f..34.0f)
+
+        // 2. Trailing punctuation preservation (`:`, `?`, `!`, `...`)
+        assertEquals("الإعدادات:", ScreenTranslationEngine.restoreTrailingPunctuation("Settings:", "الإعدادات"))
+        assertEquals("هل تريد الحفظ؟", ScreenTranslationEngine.restoreTrailingPunctuation("Save changes?", "هل تريد الحفظ"))
+        assertEquals("نجاح!", ScreenTranslationEngine.restoreTrailingPunctuation("Success!", "نجاح"))
+        assertEquals("جاري التحميل…", ScreenTranslationEngine.restoreTrailingPunctuation("Loading...", "جاري التحميل"))
+
+        // 3. Mixed Arabic + Latin Accessibility node protects existing Arabic on the same line
+        //    while still allowing isolated pure-English paragraph inside a tall bilingual post card
+        assertTrue(
+            engine.shouldSkipArabicOrMixedHint(
+                blockArea = 20_000L,
+                hintArea = 22_000L,
+                interArea = 19_000L,
+                hintText = "تحميل Windows 11 Pro مجانا",
+                hasClearEnglishPhrase = true
+            )
+        )
+        assertFalse(
+            engine.shouldSkipArabicOrMixedHint(
+                blockArea = 20_000L,
+                hintArea = 90_000L,
+                interArea = 20_000L,
+                hintText = "بوست عربي\nLimited Time Offer - Free Shipping",
+                hasClearEnglishPhrase = true
+            )
+        )
+
+        // 4. Arabic-as-Latin OCR gibberish detector splits noise off mixed lines while keeping real English
+        assertTrue(engine.isLikelyArabicAsLatinOcrNoiseToken("jtsl"))
+        assertTrue(engine.isLikelyArabicAsLatinOcrNoiseToken("oJl"))
+        assertFalse(engine.isLikelyArabicAsLatinOcrNoiseToken("Settings"))
+        assertFalse(engine.isLikelyArabicAsLatinOcrNoiseToken("PDF"))
+
+        // 5. Mixed Arabic + Latin run splitter preserves exact Arabic spans untouched
+        val runs = ScreenTranslationEngine.splitMixedArabicAndLatinRuns("سعر الموبايل iPhone 15 ممتاز")
+        assertTrue(runs.any { it.second && it.first.contains("سعر الموبايل") })
+        assertTrue(runs.any { !it.second && it.first.contains("iPhone") })
+        assertTrue(runs.any { it.second && it.first.contains("ممتاز") })
+    }
 }

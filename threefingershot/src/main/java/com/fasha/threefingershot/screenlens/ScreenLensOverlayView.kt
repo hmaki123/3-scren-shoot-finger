@@ -152,9 +152,10 @@ class ScreenLensOverlayView(
         selectionActionBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = if (isArabicLocale()) LAYOUT_DIRECTION_RTL else LAYOUT_DIRECTION_LTR
             visibility = View.GONE
             elevation = dpF(16f)
-            background = glassRoundedDrawable(Color.parseColor("#FA0D121D"), Color.parseColor("#3A4860"), dpF(16f), dpF(1.2f))
+            background = glassRoundedDrawable(Color.parseColor("#F50C111E"), Color.parseColor("#3B4B6B"), dpF(16f), dpF(1.2f))
             setPadding(dp(7), dp(6), dp(7), dp(6))
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.TOP or Gravity.START
@@ -190,9 +191,10 @@ class ScreenLensOverlayView(
         // 4. Expandable Smart Entities Card (Phones / EGP Prices / Links / Emails / Codes)
         entitiesPopoverCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            layoutDirection = if (isArabicLocale()) LAYOUT_DIRECTION_RTL else LAYOUT_DIRECTION_LTR
             visibility = View.GONE
             elevation = dpF(14f)
-            background = glassRoundedDrawable(Color.parseColor("#FA0D121D"), Color.parseColor("#3B4863"), dpF(18f), dpF(1.1f))
+            background = glassRoundedDrawable(Color.parseColor("#F50C111E"), Color.parseColor("#3B4B6B"), dpF(18f), dpF(1.2f))
             setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM
@@ -211,7 +213,11 @@ class ScreenLensOverlayView(
             setTextColor(colTextSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
+            }
         }
         entHeaderRow.addView(entitiesPopoverHeaderTv)
         entHeaderRow.addView(TextView(context).apply {
@@ -518,8 +524,11 @@ class ScreenLensOverlayView(
         return super.dispatchKeyEvent(event)
     }
 
-    fun buildCleanedBitmapOffThread(blocks: List<OcrTextBlock>): Bitmap? {
-        return lensCanvas.createCleanedBitmap(blocks)
+    fun buildCleanedBitmapOffThread(
+        blocks: List<OcrTextBlock>,
+        protectedArabicRects: List<Rect> = emptyList()
+    ): Bitmap? {
+        return lensCanvas.createCleanedBitmap(blocks, protectedArabicRects)
     }
 
     fun cleanupBitmaps() {
@@ -592,12 +601,12 @@ class ScreenLensOverlayView(
         statusToastPill.text = context.getString(R.string.lens_scanning)
         statusToastPill.setTextColor(colTextPrimary)
         statusToastPill.background = glassRoundedDrawable(
-            colSurfaceGlass,
-            colActiveBorder,
+            Color.parseColor("#F5111829"),
+            Color.parseColor("#5B8DEF"),
             dpF(999f),
-            dpF(1.1f)
+            dpF(1.3f)
         )
-        statusToastPill.alpha = 0.95f
+        statusToastPill.alpha = 0.98f
         statusToastPill.visibility = View.VISIBLE
         statusToastPill.bringToFront()
     }
@@ -625,13 +634,14 @@ class ScreenLensOverlayView(
         blocks: List<OcrTextBlock>,
         entities: List<SmartEntity>,
         mode: TranslationEngineMode?,
-        prebuiltCleanedBitmap: Bitmap? = null
+        prebuiltCleanedBitmap: Bitmap? = null,
+        protectedArabicRects: List<Rect> = emptyList()
     ) {
         statusToastPill.removeCallbacks(hideStatusRunnable)
         statusToastPill.animate().cancel()
         currentBlocks = blocks
         currentEntities = entities
-        lensCanvas.setBlocks(blocks, prebuiltCleanedBitmap)
+        lensCanvas.setBlocks(blocks, prebuiltCleanedBitmap, protectedArabicRects)
 
         val translatedCount = blocks.count { !it.translatedText.isNullOrBlank() }
         when {
@@ -699,11 +709,11 @@ class ScreenLensOverlayView(
         }
         compareBtn.setTextColor(Color.parseColor("#FFFFFF"))
         compareBtn.background = if (showTranslated) {
-            // inactive state: same glass style as other buttons
-            glassRoundedDrawable(Color.parseColor("#30FFFFFF"), Color.parseColor("#80FFFFFF"), dpF(11f), dpF(1.2f))
+            // Subtle glass pill when showing Arabic translation (tap to view Original)
+            glassRoundedDrawable(Color.parseColor("#1D263B"), Color.parseColor("#38496B"), dpF(11f), dpF(1.1f))
         } else {
-            // active/pressed state: brighter fill + stronger border to show it's toggled
-            glassRoundedDrawable(Color.parseColor("#55FFFFFF"), Color.parseColor("#CCFFFFFF"), dpF(11f), dpF(1.5f))
+            // Vivid Royal Indigo pill while Original mode is active
+            glassRoundedDrawable(Color.parseColor("#4F6BFF"), Color.parseColor("#8CA2FF"), dpF(11f), dpF(1.3f))
         }
     }
 
@@ -1061,13 +1071,11 @@ class ScreenLensOverlayView(
             gravity = Gravity.CENTER
             maxLines = 1
             setPadding(dp(13), 0, dp(13), 0)
-            // Glassmorphism: frosted glass look — white semi-transparent fill + visible white border
-            background = glassRoundedDrawable(
-                fill   = Color.parseColor("#30FFFFFF"),   // 19% white fill
-                stroke = Color.parseColor("#80FFFFFF"),   // 50% white border — clearly visible
-                radius = dpF(11f),
-                strokeW = dpF(1.2f)
-            )
+            background = if (isActive) {
+                glassRoundedDrawable(Color.parseColor("#1D263B"), Color.parseColor("#38496B"), dpF(11f), dpF(1.1f))
+            } else {
+                glassRoundedDrawable(Color.parseColor("#19FFFFFF"), Color.parseColor("#2A364F"), dpF(11f), dpF(1f))
+            }
         }
     }
 
@@ -1105,6 +1113,7 @@ class ScreenLensOverlayView(
     private inner class LensCanvasView(context: Context) : View(context) {
 
         private var renderedBlocks: List<RenderedBlock> = emptyList()
+        private var protectedArabicRects: List<Rect> = emptyList()
         private var showTranslatedBlocks: Boolean = true
 
         // Native selection state (Mark across single word, sentence, or multiple paragraphs!)
@@ -1177,13 +1186,18 @@ class ScreenLensOverlayView(
             invalidate()
         }
 
-        fun setBlocks(newBlocks: List<OcrTextBlock>, prebuiltCleanedBitmap: Bitmap? = null) {
+        fun setBlocks(
+            newBlocks: List<OcrTextBlock>,
+            prebuiltCleanedBitmap: Bitmap? = null,
+            newProtectedArabicRects: List<Rect> = emptyList()
+        ) {
             clearSelection()
+            protectedArabicRects = newProtectedArabicRects
             if (prebuiltCleanedBitmap != null) {
                 cleanedBitmap?.let { if (it !== prebuiltCleanedBitmap && !it.isRecycled) try { it.recycle() } catch (_: Throwable) {} }
                 cleanedBitmap = prebuiltCleanedBitmap
             } else {
-                buildCleanedBitmap(newBlocks)
+                buildCleanedBitmap(newBlocks, newProtectedArabicRects)
             }
             rebuildRenderedBlocks(newBlocks)
             invalidate()
@@ -1272,7 +1286,10 @@ class ScreenLensOverlayView(
          *   ascenders/descenders, gray horizontal stripes, AA halos, and un-erased colored words!).
          * - On gradients/photos, uses 4-edge bilinear smooth interpolation + hue-agnostic contrast mask.
          */
-        fun createCleanedBitmap(blocks: List<OcrTextBlock>): Bitmap? {
+        fun createCleanedBitmap(
+            blocks: List<OcrTextBlock>,
+            protectedArabicRects: List<Rect> = emptyList()
+        ): Bitmap? {
             if (capturedBitmap.isRecycled) return null
             val targets = blocks.filter { !it.translatedText.isNullOrBlank() }
             if (targets.isEmpty()) return null
@@ -1283,14 +1300,17 @@ class ScreenLensOverlayView(
             } ?: return null
             val untranslated = blocks.filter { it.translatedText.isNullOrBlank() }
             for (b in targets) {
-                try { inpaintBlockText(out, b, untranslated) } catch (_: Throwable) {}
+                try { inpaintBlockText(out, b, untranslated, protectedArabicRects) } catch (_: Throwable) {}
             }
             return out
         }
 
-        private fun buildCleanedBitmap(blocks: List<OcrTextBlock>) {
+        private fun buildCleanedBitmap(
+            blocks: List<OcrTextBlock>,
+            protectedArabicRects: List<Rect> = emptyList()
+        ) {
             cleanedBitmap?.let { if (!it.isRecycled) try { it.recycle() } catch (_: Throwable) {} }
-            cleanedBitmap = createCleanedBitmap(blocks)
+            cleanedBitmap = createCleanedBitmap(blocks, protectedArabicRects)
         }
 
         private fun blendColors50(a: Int, b: Int): Int {
@@ -1338,7 +1358,12 @@ class ScreenLensOverlayView(
             return smooth
         }
 
-        private fun inpaintBlockText(out: Bitmap, b: OcrTextBlock, untranslatedBlocks: List<OcrTextBlock>) {
+        private fun inpaintBlockText(
+            out: Bitmap,
+            b: OcrTextBlock,
+            untranslatedBlocks: List<OcrTextBlock>,
+            protectedArabicRects: List<Rect> = emptyList()
+        ) {
             val bw = out.width
             val bh = out.height
             val bd = b.backdropColor
@@ -1419,8 +1444,7 @@ class ScreenLensOverlayView(
             var y0 = (b.bounds.top - actualPadT).coerceIn(0, bh - 1)
             var y1 = (b.bounds.bottom + actualPadB).coerceIn(y0 + 1, bh)
 
-            for (nb in untranslatedBlocks) {
-                val nr = nb.bounds
+            fun clampAgainstBarrierRect(nr: Rect) {
                 val vOverlap = min(y1, nr.bottom) - max(y0, nr.top) > 0
                 val hOverlap = min(x1, nr.right) - max(x0, nr.left) > 0
                 if (vOverlap && nr.right <= b.bounds.left) {
@@ -1436,6 +1460,8 @@ class ScreenLensOverlayView(
                     y1 = min(y1, (nr.top - 2).coerceAtLeast(b.bounds.bottom))
                 }
             }
+            for (nb in untranslatedBlocks) clampAgainstBarrierRect(nb.bounds)
+            for (ar in protectedArabicRects) clampAgainstBarrierRect(ar)
 
             val rw = x1 - x0
             val rh = y1 - y0
@@ -1447,11 +1473,32 @@ class ScreenLensOverlayView(
             val protectR = if (mr != null) (mr.right + 2) else Int.MIN_VALUE
             val protectB = if (mr != null) (mr.bottom + 2) else Int.MIN_VALUE
 
+            // Precompute bitmap-local protected Arabic rects overlapping [x0..x1, y0..y1] so Path A/B NEVER erases Arabic ink!
+            val localProtectRects = ArrayList<Rect>(2)
+            for (ar in protectedArabicRects) {
+                if (ar.right > x0 && ar.left < x1 && ar.bottom > y0 && ar.top < y1) {
+                    localProtectRects.add(
+                        Rect(
+                            (ar.left - 2 - x0).coerceIn(0, rw - 1),
+                            (ar.top - 2 - y0).coerceIn(0, rh - 1),
+                            (ar.right + 2 - x0).coerceIn(0, rw - 1),
+                            (ar.bottom + 2 - y0).coerceIn(0, rh - 1)
+                        )
+                    )
+                }
+            }
+
             fun isInsideProtectedMarker(r: Int, c: Int): Boolean {
-                if (mr == null) return false
-                val gx = x0 + c
-                val gy = y0 + r
-                return gx in protectL..protectR && gy in protectT..protectB
+                if (mr != null) {
+                    val gx = x0 + c
+                    val gy = y0 + r
+                    if (gx in protectL..protectR && gy in protectT..protectB) return true
+                }
+                for (i in 0 until localProtectRects.size) {
+                    val pr = localProtectRects[i]
+                    if (c in pr.left..pr.right && r in pr.top..pr.bottom) return true
+                }
+                return false
             }
 
             val px = IntArray(rw * rh)
@@ -1616,8 +1663,8 @@ class ScreenLensOverlayView(
             abs(Color.red(a) - Color.red(b)) + abs(Color.green(a) - Color.green(b)) + abs(Color.blue(a) - Color.blue(b))
 
         /**
-         * Walks left/right from [startV] (view coords) through UNIFORM backdrop pixels only, so a translated line may
-         * grow into empty page space but never over an avatar, icon, image or card edge.
+         * Walks left/right from [startV] (view coords) through UNIFORM backdrop pixels only (1px horizontal precision),
+         * so a translated line may grow into empty page space but never over Arabic text, avatars, icons, or card edges.
          */
         private fun cleanLimitX(startV: Float, toLeft: Boolean, topV: Float, bottomV: Float, backdrop: Int, boundV: Float): Float {
             if (capturedBitmap.isRecycled) return startV
@@ -1628,7 +1675,7 @@ class ScreenLensOverlayView(
             val syL = scaleYToView()
             val y0 = ((topV / syL).toInt() - 2).coerceIn(0, bh - 1)
             val y1 = ((bottomV / syL).toInt() + 2).coerceIn(y0, bh - 1)
-            val yStep = max(2, (y1 - y0) / 14)
+            val yStep = max(1, (y1 - y0) / 22)
             var x = (startV / sxL).toInt().coerceIn(0, bw - 1)
             val bound = (boundV / sxL).toInt().coerceIn(0, bw - 1)
             val minX = min(x, bound).coerceIn(0, bw - 1)
@@ -1638,7 +1685,7 @@ class ScreenLensOverlayView(
             if (stripW <= 2 || stripH <= 0) return startV
             val strip = IntArray(stripW * stripH)
             capturedBitmap.getPixels(strip, 0, stripW, minX, y0, stripW, stripH)
-            val step = if (toLeft) -2 else 2
+            val step = if (toLeft) -1 else 1
             while (true) {
                 val nx = x + step
                 if (nx < minX || nx > maxX) break
@@ -1646,13 +1693,13 @@ class ScreenLensOverlayView(
                 var clean = true
                 var r = 0
                 while (r < stripH) {
-                    if (colorDistPx(strip[r * stripW + colIdx], backdrop) > 24) {
+                    if (colorDistPx(strip[r * stripW + colIdx], backdrop) > 22) {
                         clean = false
                         break
                     }
                     r += yStep
                 }
-                if (clean && colorDistPx(strip[(stripH - 1) * stripW + colIdx], backdrop) > 24) clean = false
+                if (clean && colorDistPx(strip[(stripH - 1) * stripW + colIdx], backdrop) > 22) clean = false
                 if (!clean) break
                 x = nx
             }
@@ -1662,7 +1709,7 @@ class ScreenLensOverlayView(
             return if (toLeft) min(startV, outV + buffer) else max(startV, outV - buffer)
         }
 
-        /** Nearest neighbouring text block on the SAME visual row, splitting shared gaps 50/50 + honoring already-placed blocks. */
+        /** Nearest neighbouring text block (or protected Arabic node) on the SAME visual row. */
         private fun rowNeighborLimit(
             blocks: List<OcrTextBlock>,
             placed: List<RenderedBlock>,
@@ -1676,7 +1723,7 @@ class ScreenLensOverlayView(
         ): Float {
             var limit = if (toLeft) dpF(2f) else width - dpF(2f)
             val h = (bottomV - topV).coerceAtLeast(1f)
-            val minGap = dpF(4f)
+            val minGap = dpF(4.5f)
             for (j in blocks.indices) {
                 if (j == selfIdx) continue
                 val nb = blocks[j]
@@ -1696,6 +1743,21 @@ class ScreenLensOverlayView(
                     val gap = (nl - fromV).coerceAtLeast(0f)
                     val midpoint = nl - max(gap * 0.5f, min(gap, minGap))
                     limit = min(limit, midpoint)
+                }
+            }
+            // Hard-stop BEFORE any protected Arabic text node sitting on this same row!
+            for (ar in protectedArabicRects) {
+                val nt = ar.top * sy
+                val nbm = ar.bottom * sy
+                val overlap = min(bottomV, nbm) - max(topV, nt)
+                if (overlap < 0.25f * min(h, (nbm - nt).coerceAtLeast(1f))) continue
+                val nl = ar.left * sx
+                val nr = ar.right * sx
+                if (toLeft && nr <= fromV + dpF(2f)) {
+                    limit = max(limit, nr + minGap)
+                }
+                if (!toLeft && nl >= fromV - dpF(2f)) {
+                    limit = min(limit, nl - minGap)
                 }
             }
             // Also respect exact already-placed expanded rects so horizontal overlap is mathematically impossible!
@@ -1809,26 +1871,27 @@ class ScreenLensOverlayView(
                 val maxBottom = (height - dpF(2f)).coerceAtLeast(minBottom)
                 val bottom = (origBotV + erasePadV).coerceIn(minBottom, maxBottom)
 
-                // Match the phone's active system font + bold weight + optically calibrated Arabic font size
-                // (ML Kit boundingBox height ≈ 1.15-1.25x Latin textSize, and Arabic Noto Naskh has ~1.35x line metrics)
+                // Match the phone's active system font, bold weight & exact calibrated optical font size 1:1!
                 val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     typeface = if (b.isBold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                     color = b.inkColor
                 }
                 val styledText = buildStyledDisplayText(translated, b)
                 val targetPitchV = if (b.linePitchPx > 0f) b.linePitchPx * sy else 0f
-                var exactSize = (b.avgLineHeightPx * sy * 0.85f).coerceIn(dpF(10.5f), dpF(26f))
+                val calibratedPx = if (b.estimatedTextSizePx > 0f) b.estimatedTextSizePx else (b.avgLineHeightPx * 1.06f)
+                var exactSize = (calibratedPx * sy).coerceIn(dpF(9.5f), dpF(58f))
                 if (targetPitchV > 0f) {
-                    exactSize = min(exactSize, (targetPitchV * 0.72f).coerceAtLeast(dpF(10.5f)))
+                    exactSize = min(exactSize, (targetPitchV * 0.84f).coerceAtLeast(dpF(9.5f)))
                 }
-                val minAllowed = (exactSize * 0.62f).coerceAtLeast(dpF(9.0f))
+                val preferredMin = (exactSize * 0.86f).coerceAtLeast(dpF(9.5f))
+                val hardMin = (exactSize * 0.72f).coerceAtLeast(dpF(9.0f))
                 paint.textSize = exactSize
 
                 val hAlign = decideAlign(b, blocks, origLeftV, origRightV)
                 val forceLtr = b.leadingPrefix.isNotBlank() && hAlign == LensHAlign.LEFT
                 val desiredW = if (b.lineCount <= 2) Layout.getDesiredWidth(styledText, paint) + dpF(2f) else 0f
 
-                // Horizontal box: starts at original position and only grows through clean empty backdrop without touching neighbours
+                // Horizontal box: starts at original position and expands into clean backdrop (without touching neighbours or Arabic nodes)
                 var boxLeft: Float
                 var boxRight: Float
                 when (hAlign) {
@@ -1859,12 +1922,23 @@ class ScreenLensOverlayView(
                     }
                     LensHAlign.LEFT -> {
                         val safeRightV = max(b.bounds.right, b.safeColumnBounds.right) * sx
+                        val safeLeftV = min(b.bounds.left, b.safeColumnBounds.left) * sx
                         val pixelRightV = cleanLimitX(origRightV, false, origTopV, origBotV, b.backdropColor, width - dpF(2f))
                         val nbRight = rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy)
                         val availRight = max(origRightV, min(min(safeRightV, pixelRightV), nbRight))
-                        val minAfterMarkerV = b.markerBounds?.let { (it.right * sx) + dpF(4f) } ?: dpF(2f)
-                        boxLeft = max(minAfterMarkerV, origLeftV - dpF(1f))
+                        val minAfterMarkerV = b.markerBounds?.let { (it.right * sx) + dpF(4f) }
+                            ?: max(safeLeftV, max(
+                                cleanLimitX(origLeftV, true, origTopV, origBotV, b.backdropColor, dpF(4f)),
+                                rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origLeftV, true, sx, sy)
+                            ))
                         val neededW = max(origW, desiredW + textInsetH * 2f + dpF(4f))
+                        val rightGrowth = (availRight - origLeftV).coerceAtLeast(origW)
+                        if (neededW > rightGrowth && origLeftV > minAfterMarkerV + dpF(6f)) {
+                            val shiftLeft = min(neededW - rightGrowth, origLeftV - minAfterMarkerV)
+                            boxLeft = (origLeftV - shiftLeft).coerceAtLeast(dpF(2f))
+                        } else {
+                            boxLeft = max(b.markerBounds?.let { (it.right * sx) + dpF(4f) } ?: dpF(2f), origLeftV - dpF(1f))
+                        }
                         boxRight = min(availRight, boxLeft + neededW)
                     }
                 }
@@ -1883,10 +1957,9 @@ class ScreenLensOverlayView(
                 val eraseBox = RectF(boxLeft, top, boxRight, max(bottom, top + dpF(14f)))
                 // Compute leftPad BEFORE innerW so textLeftX + innerW NEVER overflows eraseBox.right!
                 val leftPad = if (b.leadingPrefix.isNotBlank()) dpF(5f) else textInsetH
-                val innerW = (eraseBox.width() - leftPad - textInsetH).toInt().coerceAtLeast(dp(24))
                 val origH = eraseBox.height()
 
-                // Free vertical room below this block before ANY lower block (translated or untranslated) starts
+                // Free vertical room below this block before ANY lower block OR protected Arabic node starts
                 var nextBlockTopY = height - dpF(4f)
                 for (j in blocks.indices) {
                     if (j == idx) continue
@@ -1903,16 +1976,21 @@ class ScreenLensOverlayView(
                         }
                     }
                 }
+                for (ar in protectedArabicRects) {
+                    val arLeft = ar.left * sx
+                    val arRight = ar.right * sx
+                    val overlapsHorizontally = min(boxRight, arRight) - max(boxLeft, arLeft) > dpF(8f)
+                    val arTop = ar.top * sy
+                    if (overlapsHorizontally && arTop > origTopV + dpF(4f) && arTop >= origBotV - dpF(4f)) {
+                        val ceiling = arTop - dpF(4f)
+                        if (ceiling < nextBlockTopY) {
+                            nextBlockTopY = ceiling
+                        }
+                    }
+                }
                 val maxExpandableH = max(origH, nextBlockTopY - top)
 
-                // Single-line labels: keep ONE line at exact optical size; shrink smoothly if Arabic is slightly wider
-                var chosenSize = exactSize
-                if (b.lineCount <= 1 && desiredW > innerW) {
-                    chosenSize = (exactSize * innerW / desiredW).coerceIn(minAllowed, exactSize)
-                }
-                paint.textSize = chosenSize
-                // Multi-line paragraphs (including multi-line bulleted items!) and headings directly above an RTL paragraph
-                // align naturally to the right in Arabic so headings & wrapped lines never ragged-hang on the left!
+                // Multi-line paragraphs and headings directly above an RTL paragraph align flush-right in Arabic
                 val isHeadingAboveParagraph = b.lineCount <= 1 && b.markerBounds == null && b.leadingPrefix.isBlank() &&
                     blocks.any { other ->
                         other.id != b.id &&
@@ -1923,7 +2001,6 @@ class ScreenLensOverlayView(
                 val isNaturalRtlParagraph = b.leadingPrefix.isBlank() && hAlign == LensHAlign.LEFT &&
                     (b.lineCount >= 2 || isHeadingAboveParagraph)
                 if (isHeadingAboveParagraph) {
-                    // Expand heading box to match the full safe column width so flush-right Arabic aligns with body paragraph!
                     val safeRightV = max(b.bounds.right, b.safeColumnBounds.right) * sx
                     val pixelRightV = cleanLimitX(origRightV, false, origTopV, origBotV, b.backdropColor, width - dpF(2f))
                     val nbRight = rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy)
@@ -1933,42 +2010,69 @@ class ScreenLensOverlayView(
                     }
                 }
                 val finalInnerW = (eraseBox.width() - leftPad - textInsetH).toInt().coerceAtLeast(dp(24))
+                val allowedTargetH = max(origH, maxExpandableH)
+
+                // Preserve EXACT original font size first! If single-line Arabic is wider than finalInnerW:
+                // 1) If enough vertical room exists (e.g. >= 2-line height at original size), allow clean wrap at EXACT size!
+                // 2) Otherwise shrink only gently (<= 14%, down to preferredMin) on a single line, falling back to hardMin only if still overflowing.
+                var chosenSize = exactSize
+                if (b.lineCount <= 1 && desiredW > finalInnerW) {
+                    paint.textSize = exactSize
+                    val wrappedAtExact = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
+                    val canWrapAtExact = wrappedAtExact.lineCount <= 2 && wrappedAtExact.height <= allowedTargetH + dpF(2f)
+                    if (!canWrapAtExact) {
+                        val fitted = (exactSize * finalInnerW / desiredW).coerceIn(preferredMin, exactSize)
+                        paint.textSize = fitted
+                        chosenSize = fitted
+                    }
+                } else {
+                    paint.textSize = chosenSize
+                }
                 var layout = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
 
-                val allowedTargetH = max(origH, maxExpandableH)
                 if (layout.height > allowedTargetH) {
-                    var lo = minAllowed
-                    var hi = chosenSize
-                    var best = minAllowed
-                    var bestLay: StaticLayout? = null
-                    for (step in 0 until 7) {
-                        val mid = (lo + hi) * 0.5f
-                        paint.textSize = mid
-                        val cand = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
-                        if (cand.height <= allowedTargetH) {
-                            best = mid
-                            bestLay = cand
-                            lo = mid
-                        } else {
-                            hi = mid
+                    fun fitFontInRange(floorPx: Float): Pair<Float, StaticLayout?> {
+                        var lo = floorPx
+                        var hi = chosenSize
+                        var best = floorPx
+                        var bestLay: StaticLayout? = null
+                        for (step in 0 until 7) {
+                            val mid = (lo + hi) * 0.5f
+                            paint.textSize = mid
+                            val cand = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
+                            if (cand.height <= allowedTargetH) {
+                                best = mid
+                                bestLay = cand
+                                lo = mid
+                            } else {
+                                hi = mid
+                            }
                         }
+                        return best to bestLay
                     }
-                    if (bestLay != null) {
-                        paint.textSize = best
-                        layout = bestLay
+                    val (prefSize, prefLay) = fitFontInRange(preferredMin)
+                    if (prefLay != null) {
+                        paint.textSize = prefSize
+                        layout = prefLay
                     } else {
-                        // ALWAYS rebuild layout at minAllowed so paint.textSize and StaticLayout geometry NEVER diverge!
-                        paint.textSize = minAllowed
-                        val minLay = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
-                        if (minLay.height > allowedTargetH + dpF(2f) && minLay.lineCount > 1) {
-                            val avgSingleLineH = (minLay.height.toFloat() / minLay.lineCount).coerceAtLeast(dpF(10f))
-                            val fitLines = (allowedTargetH / avgSingleLineH).toInt().coerceAtLeast(1)
-                            layout = buildRtlLayout(
-                                styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV,
-                                isNaturalRtlParagraph, maxLines = fitLines, ellipsize = TextUtils.TruncateAt.END
-                            )
+                        val (hardSize, hardLay) = fitFontInRange(hardMin)
+                        if (hardLay != null) {
+                            paint.textSize = hardSize
+                            layout = hardLay
                         } else {
-                            layout = minLay
+                            // ALWAYS rebuild layout at hardMin so paint.textSize and StaticLayout geometry NEVER diverge!
+                            paint.textSize = hardMin
+                            val minLay = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
+                            if (minLay.height > allowedTargetH + dpF(2f) && minLay.lineCount > 1) {
+                                val avgSingleLineH = (minLay.height.toFloat() / minLay.lineCount).coerceAtLeast(dpF(10f))
+                                val fitLines = (allowedTargetH / avgSingleLineH).toInt().coerceAtLeast(1)
+                                layout = buildRtlLayout(
+                                    styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV,
+                                    isNaturalRtlParagraph, maxLines = fitLines, ellipsize = TextUtils.TruncateAt.END
+                                )
+                            } else {
+                                layout = minLay
+                            }
                         }
                     }
                 }
@@ -2051,7 +2155,14 @@ class ScreenLensOverlayView(
             maxLines: Int = Int.MAX_VALUE,
             ellipsize: TextUtils.TruncateAt? = null
         ): StaticLayout {
-            val heuristic = if (forceLtr) TextDirectionHeuristics.LTR else TextDirectionHeuristics.FIRSTSTRONG_RTL
+            val hasArabic = text.any { it in '\u0600'..'\u06FF' || it in '\u0750'..'\u077F' }
+            // Explicitly use RTL BiDi heuristic whenever Arabic script is present (prevents leading numbers/brands/parens
+            // like "50% خصم!" or "(مهم)..." from flipping punctuation to the wrong end in FIRSTSTRONG_RTL!).
+            val heuristic = when {
+                forceLtr -> TextDirectionHeuristics.LTR
+                hasArabic -> TextDirectionHeuristics.RTL
+                else -> TextDirectionHeuristics.FIRSTSTRONG_RTL
+            }
             val rtl = heuristic.isRtl(text, 0, text.length)
             val alignment = when (hAlign) {
                 LensHAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
@@ -2101,7 +2212,8 @@ class ScreenLensOverlayView(
             val selStart = if (hasSelection()) minOf(selAnchor!!, selFocus!!) else null
             val selEnd = if (hasSelection()) maxOf(selAnchor!!, selFocus!!) else null
             val softR = dpF(2f)
-            val vertClipSlack = dpF(2f)
+            val vertClipSlack = dpF(2.5f)
+            val horizClipSlack = dpF(2.5f)
 
             // 2. Seamless 100% Opaque Native Arabic Replacement (exact system font, exact ink color, zero boxes!)
             for (idx in renderedBlocks.indices) {
@@ -2134,9 +2246,9 @@ class ScreenLensOverlayView(
                 canvas.save()
                 val bulletLeftSlack = if (rb.source.leadingPrefix.isNotBlank()) dpF(1f) else 0f
                 canvas.clipRect(
-                    (rb.eraseRect.left - bulletLeftSlack).coerceAtLeast(0f),
+                    (rb.eraseRect.left - bulletLeftSlack - horizClipSlack).coerceAtLeast(0f),
                     (rb.eraseRect.top - vertClipSlack).coerceAtLeast(0f),
-                    rb.eraseRect.right.coerceAtMost(width.toFloat()),
+                    (rb.eraseRect.right + horizClipSlack).coerceAtMost(width.toFloat()),
                     (rb.eraseRect.bottom + vertClipSlack).coerceAtMost(height.toFloat())
                 )
                 canvas.translate(rb.textLeftX, rb.textTopY)

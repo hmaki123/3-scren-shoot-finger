@@ -488,22 +488,25 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:orientation="vertical"
-                        android:layout_marginEnd="10dp">
+                        android:gravity="start"
+                        android:layout_marginEnd="12dp">
 
                         <TextView
-                            android:layout_width="wrap_content"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="@string/ctrl_lens_title"
                             android:textColor="@color/text_primary"
                             android:textSize="14.5sp"
-                            android:textStyle="bold" />
+                            android:textStyle="bold"
+                            android:textAlignment="viewStart" />
 
                         <TextView
-                            android:layout_width="wrap_content"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="@string/ctrl_lens_desc"
                             android:textColor="@color/text_muted"
                             android:textSize="12sp"
+                            android:textAlignment="viewStart"
                             android:layout_marginTop="2dp" />
                     </LinearLayout>
 
