@@ -5,6 +5,7 @@ build/
 local.properties
 *.jks
 *.keystore
+!threefingershot/signing/debug.keystore
 *.apk
 *.aab
 
