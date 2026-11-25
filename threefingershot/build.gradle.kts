@@ -23,7 +23,7 @@ android {
         minSdk = 28
         targetSdk = 35
         versionCode = (System.currentTimeMillis() / 60000L).toInt()
-        versionName = "1.0.0 ($gitCommitSha)"
+        versionName = "1.1.0 ($gitCommitSha)"
         resValue("string", "build_git_sha", gitCommitSha)
     }
 

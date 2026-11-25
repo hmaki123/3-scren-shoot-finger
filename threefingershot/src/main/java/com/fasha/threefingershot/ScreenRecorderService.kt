@@ -102,10 +102,13 @@ class ScreenRecorderService : Service() {
     private val videoDrainStopRequested = AtomicBoolean(false)
     private val audioStopRequested = AtomicBoolean(false)
     @Volatile private var latestStartId = -1
+    @Volatile private var stoppingStartId = -1
+    @Volatile private var shutdownThread: Thread? = null
 
+    private val displayResourceLock = Any()
     private var mediaProjection: MediaProjection? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var displayListener: DisplayManager.DisplayListener? = null
+    @Volatile private var virtualDisplay: VirtualDisplay? = null
+    @Volatile private var displayListener: DisplayManager.DisplayListener? = null
     private var tempOutputFile: File? = null
 
     private var glThread: HandlerThread? = null
@@ -170,9 +173,23 @@ class ScreenRecorderService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        latestStartId = startId
         when (intent?.action) {
             ACTION_START -> {
+                val curState = serviceState.get()
+                if (curState != STATE_IDLE) {
+                    // Already running or stopping: never overwrite stoppingStartId with a dropped start!
+                    if (curState == STATE_STOPPING) {
+                        // Satisfy startForegroundService() contract if needed without disturbing active shutdown
+                        startForegroundNotification()
+                        broadcastRecordingFinished()
+                    }
+                    return START_NOT_STICKY
+                }
+
+                // Enter foreground BEFORE validating params or early stopSelf() so startForegroundService()
+                // on Android 12-16 never throws ForegroundServiceDidNotStartInTimeException.
+                val fgStarted = startForegroundNotification()
+
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
@@ -187,21 +204,24 @@ class ScreenRecorderService : Service() {
 
                 if (resultCode != Activity.RESULT_OK || resultData == null || screenW < 64 || screenH < 64 || dpi <= 0) {
                     Log.e(TAG, "Invalid MediaProjection parameters (code=$resultCode, ${screenW}x${screenH}@$dpi)")
+                    if (fgStarted) stopForegroundCompat()
+                    notifyFinishedAndStopSelf(startId)
+                    return START_NOT_STICKY
+                }
+
+                if (!fgStarted) {
+                    Log.e(TAG, "Failed entering foreground MediaProjection state; aborting cleanly")
                     notifyFinishedAndStopSelf(startId)
                     return START_NOT_STICKY
                 }
 
                 if (!serviceState.compareAndSet(STATE_IDLE, STATE_RUNNING)) {
-                    // Already running or stopping (foreground notification is already active)
+                    if (serviceState.get() == STATE_STOPPING) {
+                        broadcastRecordingFinished()
+                    }
                     return START_NOT_STICKY
                 }
-
-                if (!startForegroundNotification()) {
-                    Log.e(TAG, "Failed entering foreground MediaProjection state; aborting cleanly")
-                    serviceState.set(STATE_IDLE)
-                    notifyFinishedAndStopSelf(startId)
-                    return START_NOT_STICKY
-                }
+                latestStartId = startId
 
                 val dir = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: cacheDir
                 cleanupOrphanedTempFiles(dir)
@@ -210,7 +230,7 @@ class ScreenRecorderService : Service() {
                     mainHandler.post {
                         Toast.makeText(applicationContext, getString(R.string.toast_screen_rec_low_storage), Toast.LENGTH_LONG).show()
                     }
-                    stopAndCleanup(saveToGallery = false)
+                    stopAndCleanup(saveToGallery = false, stopStartId = startId)
                     return START_NOT_STICKY
                 }
 
@@ -222,13 +242,18 @@ class ScreenRecorderService : Service() {
                 startScreenRecording(resultCode, resultData, screenW, screenH, dpi, cropL, cropT, cropR, cropB, dir)
             }
             ACTION_STOP -> {
-                stopAndCleanup(saveToGallery = true)
+                latestStartId = startId
+                stopAndCleanup(saveToGallery = true, stopStartId = startId)
             }
             ACTION_CANCEL -> {
-                stopAndCleanup(saveToGallery = false)
+                latestStartId = startId
+                stopAndCleanup(saveToGallery = false, stopStartId = startId)
             }
             else -> {
                 if (serviceState.get() == STATE_IDLE) {
+                    if (startForegroundNotification()) {
+                        stopForegroundCompat()
+                    }
                     stopSelf(startId)
                 }
             }
@@ -257,13 +282,28 @@ class ScreenRecorderService : Service() {
         }
     }
 
-    private fun notifyFinishedAndStopSelf(stopStartId: Int = -1) {
+    private fun broadcastRecordingFinished() {
         try {
             sendBroadcast(
                 Intent(ACTION_RECORDING_FINISHED).setPackage(packageName),
                 AccessibilityHelper.PERMISSION_INTERNAL_CONTROL
             )
         } catch (_: Exception) {}
+    }
+
+    private fun stopForegroundCompat() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun notifyFinishedAndStopSelf(stopStartId: Int = -1) {
+        broadcastRecordingFinished()
         if (stopStartId > 0) {
             stopSelf(stopStartId)
         } else {
@@ -350,8 +390,10 @@ class ScreenRecorderService : Service() {
                 outH = (((outH * scale).toInt() / 16) * 16).coerceIn(minH.coerceAtLeast(160), maxH)
 
                 if (!caps.isSizeSupported(outW, outH)) {
-                    // Fallback to safe 720p aspect-matched box
-                    val safeScale = minOf(1280f / rawW, 720f / rawH, 1f)
+                    // Fallback to safe 720p aspect-matched box (portrait 720x1280 or landscape 1280x720)
+                    val boxW = if (rawW < rawH) 720f else 1280f
+                    val boxH = if (rawW < rawH) 1280f else 720f
+                    val safeScale = minOf(boxW / rawW, boxH / rawH, 1f)
                     outW = (((rawW * safeScale).toInt() / 16) * 16).coerceAtLeast(160)
                     outH = (((rawH * safeScale).toInt() / 16) * 16).coerceAtLeast(160)
                 }
@@ -411,21 +453,34 @@ class ScreenRecorderService : Service() {
             muxerStarted = false
 
             // 1. Configure Hardware H.264 Video Encoder with capability validation & fallback
-            val vEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            val (outW, outH) = resolveSupportedEncoderSize(vEncoder, rawW, rawH)
-            encoderOutW = outW
-            encoderOutH = outH
-
+            var vEncoder: MediaCodec? = null
+            val outW: Int
+            val outH: Int
             try {
-                vEncoder.configure(createHardwareVideoFormat(outW, outH, includeRealtimeHints = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                vEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                val resolvedSize = resolveSupportedEncoderSize(vEncoder, rawW, rawH)
+                outW = resolvedSize.first
+                outH = resolvedSize.second
+                encoderOutW = outW
+                encoderOutH = outH
+
+                try {
+                    vEncoder.configure(createHardwareVideoFormat(outW, outH, includeRealtimeHints = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Retrying video encoder configure without realtime hints: ${e.message}")
+                    vEncoder.reset()
+                    vEncoder.configure(createHardwareVideoFormat(outW, outH, includeRealtimeHints = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                }
+                encoderInputSurface = vEncoder.createInputSurface()
+                vEncoder.start()
+                videoEncoder = vEncoder
             } catch (e: Exception) {
-                Log.w(TAG, "Retrying video encoder configure without realtime hints: ${e.message}")
-                vEncoder.reset()
-                vEncoder.configure(createHardwareVideoFormat(outW, outH, includeRealtimeHints = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                if (videoEncoder == null) {
+                    try { vEncoder?.stop() } catch (_: Exception) {}
+                    try { vEncoder?.release() } catch (_: Exception) {}
+                }
+                throw e
             }
-            encoderInputSurface = vEncoder.createInputSurface()
-            vEncoder.start()
-            videoEncoder = vEncoder
 
             // 2. Configure Internal Device Audio (AudioPlaybackCaptureConfiguration)
             hasAudioTrack = setupInternalAudio(projection)
@@ -456,13 +511,17 @@ class ScreenRecorderService : Service() {
 
             handler.post {
                 try {
+                    if (!isGlRunning.get()) {
+                        releaseGlOnGlThread()
+                        return@post
+                    }
                     initGlAndCropper(
                         screenW = screenW,
                         screenH = screenH,
                         outW = outW,
                         outH = outH
                     )
-                    virtualDisplay = projection.createVirtualDisplay(
+                    val vd = projection.createVirtualDisplay(
                         "FashaRegionScreenRec",
                         screenW,
                         screenH,
@@ -472,11 +531,31 @@ class ScreenRecorderService : Service() {
                         null,
                         handler
                     )
-                    registerDisplayOrientationListener(handler)
+                    val attached = synchronized(displayResourceLock) {
+                        if (isGlRunning.get()) {
+                            virtualDisplay = vd
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (!attached) {
+                        try { vd?.release() } catch (_: Exception) {}
+                        releaseGlOnGlThread()
+                        return@post
+                    }
+                    if (!registerDisplayOrientationListener(handler)) {
+                        releaseVirtualDisplayLocked()
+                        releaseGlOnGlThread()
+                        return@post
+                    }
                     handler.postDelayed(keepAliveFrameRunnable, 80L)
                     Log.w(TAG, "🎬 Region Screen Recording started (${outW}x${outH} @ 30fps, internalAudio=$hasAudioTrack)")
                 } catch (e: Exception) {
                     Log.e(TAG, "GL init error", e)
+                    unregisterDisplayOrientationListener()
+                    releaseVirtualDisplayLocked()
+                    releaseGlOnGlThread()
                     mainHandler.post { stopAndCleanup(saveToGallery = false) }
                 }
             }
@@ -499,8 +578,8 @@ class ScreenRecorderService : Service() {
         }
     }
 
-    private fun registerDisplayOrientationListener(glH: Handler) {
-        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+    private fun registerDisplayOrientationListener(glH: Handler): Boolean {
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return isGlRunning.get()
         val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) = Unit
@@ -510,7 +589,12 @@ class ScreenRecorderService : Service() {
                 val newW: Int
                 val newH: Int
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val b = wm.currentWindowMetrics.bounds
+                    val b = try {
+                        wm.currentWindowMetrics.bounds
+                    } catch (e: Exception) {
+                        Log.w(TAG, "currentWindowMetrics unavailable: ${e.message}")
+                        return
+                    }
                     newW = b.width()
                     newH = b.height()
                 } else {
@@ -529,8 +613,36 @@ class ScreenRecorderService : Service() {
                 }
             }
         }
-        displayListener = listener
-        dm.registerDisplayListener(listener, glH)
+        return synchronized(displayResourceLock) {
+            if (!isGlRunning.get()) {
+                false
+            } else {
+                displayListener = listener
+                dm.registerDisplayListener(listener, glH)
+                true
+            }
+        }
+    }
+
+    private fun unregisterDisplayOrientationListener() {
+        val listenerToUnregister = synchronized(displayResourceLock) {
+            val l = displayListener
+            displayListener = null
+            l
+        }
+        if (listenerToUnregister != null) {
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            try { dm?.unregisterDisplayListener(listenerToUnregister) } catch (_: Exception) {}
+        }
+    }
+
+    private fun releaseVirtualDisplayLocked() {
+        val vd = synchronized(displayResourceLock) {
+            val cur = virtualDisplay
+            virtualDisplay = null
+            cur
+        }
+        try { vd?.release() } catch (_: Exception) {}
     }
 
     private fun reconfigureForOrientationOnGlThread(newW: Int, newH: Int, orientationFlipped: Boolean) {
@@ -1094,37 +1206,40 @@ class ScreenRecorderService : Service() {
         }
     }
 
-    private fun stopAndCleanup(saveToGallery: Boolean) {
+    private fun stopAndCleanup(saveToGallery: Boolean, stopStartId: Int = -1) {
         if (!serviceState.compareAndSet(STATE_RUNNING, STATE_STOPPING)) {
-            if (serviceState.get() == STATE_IDLE) {
-                stopSelf()
+            val curState = serviceState.get()
+            if (curState == STATE_STOPPING && stopStartId > 0) {
+                stoppingStartId = stopStartId
+            } else if (curState == STATE_IDLE) {
+                if (stopStartId > 0) {
+                    stopSelf(stopStartId)
+                } else {
+                    stopSelf()
+                }
             }
             return
         }
+        stoppingStartId = if (stopStartId > 0) stopStartId else latestStartId
         isGlRunning.set(false)
-        try {
-            sendBroadcast(
-                Intent(ACTION_RECORDING_FINISHED).setPackage(packageName),
-                AccessibilityHelper.PERMISSION_INTERNAL_CONTROL
-            )
-        } catch (_: Exception) {}
+        broadcastRecordingFinished()
+        unregisterDisplayOrientationListener()
 
-        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-        displayListener?.let { dm?.unregisterDisplayListener(it) }
-        displayListener = null
-
-        Thread({
+        val t = Thread({
             try {
                 // 1. Stop GL producer first so no more frames hit the encoder surface
                 glHandler?.removeCallbacksAndMessages(null)
-                try { virtualDisplay?.release() } catch (_: Exception) {}
-                virtualDisplay = null
+                releaseVirtualDisplayLocked()
 
                 glHandler?.post { releaseGlOnGlThread() }
                 glThread?.quitSafely()
                 try { glThread?.join(1000L) } catch (_: Exception) {}
                 glThread = null
                 glHandler = null
+
+                // Re-check after GL thread terminates in case early stop raced with GL init
+                unregisterDisplayOrientationListener()
+                releaseVirtualDisplayLocked()
 
                 // 2. Signal video EOS while videoDrainThread is STILL draining, then join until EOS
                 try { videoEncoder?.signalEndOfInputStream() } catch (_: Exception) {}
@@ -1184,20 +1299,17 @@ class ScreenRecorderService : Service() {
                     try { file?.delete() } catch (_: Exception) {}
                 }
             } finally {
-                // Transition to STATE_IDLE on Main Thread right alongside stopForeground + stopSelf(latestStartId)
-                // so ACTION_STOP's startId always dismisses the notification, while any subsequent ACTION_START
-                // (with startId > finalStopId) is never killed!
+                if (shutdownThread === Thread.currentThread()) {
+                    shutdownThread = null
+                }
+                // Transition to STATE_IDLE on Main Thread right alongside stopForeground + stopSelf(stoppingStartId)
+                // so ACTION_STOP's startId is preserved separately from any dropped start, while any subsequent
+                // ACTION_START (with startId > finalStopId) is never killed!
                 mainHandler.post {
-                    val finalStopId = latestStartId
+                    val finalStopId = if (stoppingStartId > 0) stoppingStartId else latestStartId
+                    stoppingStartId = -1
                     serviceState.set(STATE_IDLE)
-                    try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                            stopForeground(STOP_FOREGROUND_REMOVE)
-                        } else {
-                            @Suppress("DEPRECATION")
-                            stopForeground(true)
-                        }
-                    } catch (_: Exception) {}
+                    stopForegroundCompat()
                     if (finalStopId > 0) {
                         stopSelf(finalStopId)
                     } else {
@@ -1205,7 +1317,9 @@ class ScreenRecorderService : Service() {
                     }
                 }
             }
-        }, "ScreenRecShutdown").start()
+        }, "ScreenRecShutdown")
+        shutdownThread = t
+        t.start()
     }
 
     private fun saveVideoToGallery(sourceFile: File): Boolean {
@@ -1258,6 +1372,10 @@ class ScreenRecorderService : Service() {
     override fun onDestroy() {
         if (serviceState.get() == STATE_RUNNING) {
             stopAndCleanup(saveToGallery = true)
+        }
+        val t = shutdownThread
+        if (t != null && t.isAlive && Thread.currentThread() !== t) {
+            try { t.join(2500L) } catch (_: InterruptedException) {}
         }
         super.onDestroy()
     }

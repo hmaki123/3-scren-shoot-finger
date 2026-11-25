@@ -153,7 +153,7 @@ object SmartEntityExtractor {
             nationalLengths = setOf(10, 9, 8),
             validNationalPrefixes = listOf("10", "11", "12", "15", "2", "3", "4", "5", "6", "8", "9"),
             hasTrunkZero = true,
-            enKeywords = listOf("egypt", "cairo", "giza", "alexandria", "mansoura", "tanta", "maadi", "nasr city", "new cairo", "october", "sharm", "hurghada", "egp"),
+            enKeywords = listOf("egypt", "cairo", "giza", "alexandria", "mansoura", "tanta", "maadi", "nasr city", "new cairo", "6th of october", "sharm", "hurghada", "egp"),
             arKeywords = listOf("مصر", "مصري", "القاهرة", "الجيزة", "الإسكندرية", "الاسكندرية", "المنصورة", "طنطا", "المعادي", "مدينة نصر", "التجمع", "أكتوبر", "جنيه", "ج.م")
         ),
         CountryPhoneProfile(
@@ -273,7 +273,7 @@ object SmartEntityExtractor {
             nationalLengths = setOf(9),
             validNationalPrefixes = listOf("6", "7", "1", "2", "3", "4", "5"),
             hasTrunkZero = true,
-            enKeywords = listOf("france", "paris", "lyon", "marseille", "nice"),
+            enKeywords = listOf("france", "paris", "lyon", "marseille"),
             arKeywords = listOf("فرنسا", "فرنسي", "باريس", "ليون", "مارسيليا")
         ),
         CountryPhoneProfile(
@@ -417,7 +417,7 @@ object SmartEntityExtractor {
             nationalLengths = setOf(9),
             validNationalPrefixes = listOf("8", "1", "2"),
             hasTrunkZero = true,
-            enKeywords = listOf("ireland", "dublin", "cork", "galway", "irish"),
+            enKeywords = listOf("ireland", "dublin", "galway", "irish"),
             arKeywords = listOf("أيرلندا", "ايرلندا", "دبلن")
         ),
         CountryPhoneProfile(
@@ -457,7 +457,7 @@ object SmartEntityExtractor {
             nationalLengths = setOf(9, 8),
             validNationalPrefixes = listOf("9", "1"),
             hasTrunkZero = true,
-            enKeywords = listOf("croatia", "zagreb", "split", "dubrovnik", "croatian"),
+            enKeywords = listOf("croatia", "zagreb", "dubrovnik", "croatian"),
             arKeywords = listOf("كرواتيا", "زغرب")
         ),
         CountryPhoneProfile(
@@ -529,7 +529,7 @@ object SmartEntityExtractor {
             nationalLengths = setOf(10),
             validNationalPrefixes = listOf("9", "4", "8"),
             hasTrunkZero = true,
-            enKeywords = listOf("russia", "moscow", "petersburg", "russian", "rub"),
+            enKeywords = listOf("russia", "moscow", "petersburg", "russian", "ruble"),
             arKeywords = listOf("روسيا", "موسكو")
         ),
         CountryPhoneProfile(
@@ -639,6 +639,36 @@ object SmartEntityExtractor {
     private val PROFILES_BY_CODE_DESC = COUNTRY_PROFILES.sortedByDescending { it.dialCode.length }
     private val PROFILE_BY_CODE = COUNTRY_PROFILES.associateBy { it.dialCode }
 
+    private data class CompiledCountryMatcher(
+        val profile: CountryPhoneProfile,
+        val ccTldRegexes: List<Regex>,
+        val enKeywordMatchers: List<Pair<Regex, Int>>
+    )
+
+    // Short ccTLDs that collide with common English words when OCR drops a space after a period (e.g. "End.In", "Done.It", "Yes.No", "Look.At")
+    private val AMBIGUOUS_CCTLD_CODES = setOf("in", "it", "no", "at", "be", "us", "al", "es", "fi", "si", "ma", "om", "de")
+
+    private val EXPLICIT_INTL_CONTEXT_REGEX = Regex("""(?:\+|(?<!\d)00)\s*(\d{1,3})[\s\-()]?\d{5,}""")
+
+    private val COMPILED_COUNTRY_MATCHERS: List<CompiledCountryMatcher> by lazy {
+        COUNTRY_PROFILES.map { profile ->
+            val tldRegexes = profile.ccTlds.map { tld ->
+                val esc = Regex.escape(tld)
+                if (tld in AMBIGUOUS_CCTLD_CODES) {
+                    // Require an explicit domain/URL/email boundary so "Done.It" or "End.In" never false-matches
+                    Regex("""(?:(?:\bhttps?://|\bwww\.|@)[a-z0-9.-]+|\b[a-z0-9-]+\.(?:com|co|org|net|gov|edu|ac))\.$esc(?![a-z0-9-])|\b[a-z0-9-]{2,}\.$esc/""")
+                } else {
+                    Regex("""(?<=[a-z0-9-]{2})\.$esc(?![a-z0-9-])""")
+                }
+            }
+            val enMatchers = profile.enKeywords.map { kw ->
+                val weight = if (kw.length <= 3) 3 else 4
+                Regex("""(?<![a-z0-9])${Regex.escape(kw)}(?![a-z0-9])""") to weight
+            }
+            CompiledCountryMatcher(profile, tldRegexes, enMatchers)
+        }
+    }
+
     private val INSTAPAY_REGEX = Regex("""\b([A-Za-z0-9._-]{2,40}@instapay)\b""", RegexOption.IGNORE_CASE)
     private val EMAIL_REGEX = Regex("""\b([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,12})\b""")
     private val URL_SCHEME_REGEX = Regex("""\b(https?://[^\s<>"{}|\\^`\[\]]+)""", RegexOption.IGNORE_CASE)
@@ -655,11 +685,11 @@ object SmartEntityExtractor {
     )
 
     private val CURRENCY_PREFIX_REGEX = Regex(
-        """(US\$|USD|\$|€|EUR|£|GBP|SAR|AED|KWD|KD|QAR|BHD|OMR|JOD)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)""",
+        """(?<![A-Za-z0-9])(US\$|USD|\$|€|EUR|£|GBP|SAR|AED|KWD|KD|QAR|BHD|OMR|JOD)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])""",
         RegexOption.IGNORE_CASE
     )
     private val CURRENCY_SUFFIX_REGEX = Regex(
-        """\b([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(USD|EUR|GBP|SAR|AED|KWD|KD|QAR|BHD|OMR|JOD|\$|€|£|دولار|يورو|ريال(?:\s+(?:سعودي|قطري|عماني))?|درهم(?:\s+إماراتي)?|دينار(?:\s+(?:كويتي|بحريني|أردني))?|د\.ك)\b""",
+        """\b([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*((?:USD|EUR|GBP|SAR|AED|KWD|KD|QAR|BHD|OMR|JOD)\b|(?:\$|€|£)(?=\s|[,.;:!?)\]/]|$)|(?:دولار|يورو|ريال(?:\s+(?:سعودي|قطري|عماني))?|درهم(?:\s+إماراتي)?|دينار(?:\s+(?:كويتي|بحريني|أردني))?|د\.ك)(?=\s|[,.;:!?)\]/،؟]|$))""",
         RegexOption.IGNORE_CASE
     )
 
@@ -816,7 +846,7 @@ object SmartEntityExtractor {
         val textForPhones = StringBuilder(textWithoutUrls)
         for (m in IBAN_REGEX.findAll(textWithoutUrls)) {
             val compact = m.value.replace(Regex("\\s+"), "").uppercase(Locale.ROOT)
-            if (compact.length in 15..34 && compact[0].isLetter() && compact[1].isLetter() && compact[2].isDigit()) {
+            if (isValidIban(compact)) {
                 if (seenCodes.add("iban:$compact")) {
                     codes.add(SmartEntity.SmartCode(label = "IBAN", value = compact))
                 }
@@ -893,6 +923,31 @@ object SmartEntityExtractor {
     }
 
     /**
+     * Validates an IBAN using the ISO 13616 mod-97-10 checksum (rearrange first 4 chars to end,
+     * expand A..Z -> 10..35, remainder modulo 97 must equal 1) so random 15-34 char SKUs never false-match.
+     */
+    internal fun isValidIban(raw: String): Boolean {
+        val compact = raw.replace(Regex("\\s+"), "").uppercase(Locale.ROOT)
+        if (compact.length !in 15..34) return false
+        if (compact[0] !in 'A'..'Z' || compact[1] !in 'A'..'Z') return false
+        if (compact[2] !in '0'..'9' || compact[3] !in '0'..'9') return false
+        var rem = 0
+        for (offset in compact.indices) {
+            val idx = (offset + 4) % compact.length
+            val ch = compact[idx]
+            when (ch) {
+                in '0'..'9' -> rem = (rem * 10 + (ch - '0')) % 97
+                in 'A'..'Z' -> {
+                    val value = (ch - 'A') + 10
+                    rem = (rem * 100 + value) % 97
+                }
+                else -> return false
+            }
+        }
+        return rem == 1
+    }
+
+    /**
      * Scans the entire page (both English & Arabic) for country names, major cities, currencies,
      * and any explicit international +code to rank the most likely country for local phone numbers.
      */
@@ -901,8 +956,7 @@ object SmartEntityExtractor {
         val scores = HashMap<String, Int>()
 
         // Signal 1: Explicit +XXX or 00XXX phone numbers already present on the page
-        val explicitIntlRegex = Regex("""(?:\+|(?<!\d)00)\s*(\d{1,3})[\s\-()]?\d{5,}""")
-        for (m in explicitIntlRegex.findAll(text)) {
+        for (m in EXPLICIT_INTL_CONTEXT_REGEX.findAll(text)) {
             val digitsAfterPlus = m.value.filter { it.isDigit() }.let {
                 if (m.value.trimStart().startsWith("00")) it.substring(2) else it
             }
@@ -912,19 +966,18 @@ object SmartEntityExtractor {
             }
         }
 
-        // Signal 2: Country / City / Currency keywords + ccTLD domains (.kw, .sa, .ae, .qa, .uk, etc.)
-        for (profile in COUNTRY_PROFILES) {
+        // Signal 2: Precompiled Country / City / Currency keywords + ccTLD domains (.kw, .sa, .ae, .qa, .uk, etc.)
+        for (matcher in COMPILED_COUNTRY_MATCHERS) {
+            val profile = matcher.profile
             var score = 0
-            for (tld in profile.ccTlds) {
-                val exactTldRe = Regex("""\.$tld(?![a-z0-9-])""")
+            for (exactTldRe in matcher.ccTldRegexes) {
                 if (exactTldRe.containsMatchIn(lower)) {
                     score += 5
                 }
             }
-            for (kw in profile.enKeywords) {
-                val re = Regex("""(?<![a-z0-9])${Regex.escape(kw)}(?![a-z0-9])""")
+            for ((re, weight) in matcher.enKeywordMatchers) {
                 if (re.containsMatchIn(lower)) {
-                    score += if (kw.length <= 3) 3 else 4
+                    score += weight
                 }
             }
             for (kw in profile.arKeywords) {

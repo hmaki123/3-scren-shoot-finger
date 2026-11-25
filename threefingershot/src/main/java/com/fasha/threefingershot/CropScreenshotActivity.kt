@@ -60,6 +60,7 @@ class CropScreenshotActivity : AppCompatActivity() {
                             Log.w(TAG, "Safety: clearing stale pendingBitmap from memory")
                             field = null
                             pendingReplaceUri = null
+                            pendingSaveToken = 0L
                         }
                     }
                     clearPendingRunnable = r
@@ -72,14 +73,33 @@ class CropScreenshotActivity : AppCompatActivity() {
 
         private var activeInstance: WeakReference<CropScreenshotActivity>? = null
         private val supersededTokens = linkedSetOf<Long>()
+        private val completedBackgroundUris = linkedMapOf<Long, Uri>()
 
         fun markTokenSuperseded(token: Long) {
             if (token <= 0L) return
             synchronized(supersededTokens) {
+                completedBackgroundUris.remove(token)
                 if (supersededTokens.size >= 12) {
                     supersededTokens.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
                 }
                 supersededTokens.add(token)
+            }
+        }
+
+        /**
+         * Atomically claims any already-completed background auto-save URI for deletion,
+         * or marks the token superseded so a later background save will self-delete.
+         */
+        fun supersedeOrTakeBackgroundUri(token: Long): Uri? {
+            if (token <= 0L) return null
+            synchronized(supersededTokens) {
+                val existing = completedBackgroundUris.remove(token)
+                if (existing != null) return existing
+                if (supersededTokens.size >= 12) {
+                    supersededTokens.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+                }
+                supersededTokens.add(token)
+                return null
             }
         }
 
@@ -88,6 +108,12 @@ class CropScreenshotActivity : AppCompatActivity() {
             synchronized(supersededTokens) {
                 if (supersededTokens.remove(token)) {
                     return false
+                }
+                if (token > 0L) {
+                    if (completedBackgroundUris.size >= 12) {
+                        completedBackgroundUris.entries.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+                    }
+                    completedBackgroundUris[token] = uri
                 }
             }
             mainHandler.post {
@@ -454,10 +480,13 @@ class CropScreenshotActivity : AppCompatActivity() {
                         savedUri = saveBitmapToGallery(appContext, cropped)
                         if (savedUri != null) {
                             // Only supersede / delete the pre-edit original AFTER the new save actually succeeded!
-                            if (uriToDelete != null) {
-                                try { appContext.contentResolver.delete(uriToDelete, null, null) } catch (_: Exception) {}
-                            } else if (tokenToSupersede > 0L) {
-                                markTokenSuperseded(tokenToSupersede)
+                            val bgUri = if (tokenToSupersede > 0L) supersedeOrTakeBackgroundUri(tokenToSupersede) else null
+                            val resolvedDeleteUri = uriToDelete ?: bgUri
+                            if (resolvedDeleteUri != null) {
+                                try { appContext.contentResolver.delete(resolvedDeleteUri, null, null) } catch (_: Exception) {}
+                            }
+                            if (bgUri != null && bgUri != resolvedDeleteUri) {
+                                try { appContext.contentResolver.delete(bgUri, null, null) } catch (_: Exception) {}
                             }
                         }
                     }
@@ -514,10 +543,13 @@ class CropScreenshotActivity : AppCompatActivity() {
                     if (cropped != null) {
                         galleryUri = saveBitmapToGallery(appContext, cropped)
                         if (galleryUri != null) {
-                            if (uriToDelete != null) {
-                                try { appContext.contentResolver.delete(uriToDelete, null, null) } catch (_: Exception) {}
-                            } else if (tokenToSupersede > 0L) {
-                                markTokenSuperseded(tokenToSupersede)
+                            val bgUri = if (tokenToSupersede > 0L) supersedeOrTakeBackgroundUri(tokenToSupersede) else null
+                            val resolvedDeleteUri = uriToDelete ?: bgUri
+                            if (resolvedDeleteUri != null) {
+                                try { appContext.contentResolver.delete(resolvedDeleteUri, null, null) } catch (_: Exception) {}
+                            }
+                            if (bgUri != null && bgUri != resolvedDeleteUri) {
+                                try { appContext.contentResolver.delete(bgUri, null, null) } catch (_: Exception) {}
                             }
                             shareUri = galleryUri
                         } else {

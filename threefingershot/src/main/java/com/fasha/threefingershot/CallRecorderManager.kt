@@ -170,23 +170,23 @@ object CallRecorderManager {
             }
             return false
         }
-        if (!isRecording.compareAndSet(false, true)) return true
+        if (isRecording.get()) return true
 
         val dir = appCtx.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: appCtx.filesDir
         cleanupOrphanedTempFiles(dir)
         val outFile = File(dir, "CALL_REC_${System.currentTimeMillis()}.m4a")
-        val session = RecordingSession(
-            id = sessionSeq.incrementAndGet(),
-            outputFile = outFile,
-            pendingServiceStart = true
-        )
-        synchronized(threadLock) {
-            activeSession = session
+        val session = synchronized(threadLock) {
+            if (!isRecording.compareAndSet(false, true)) return true
+            RecordingSession(
+                id = sessionSeq.incrementAndGet(),
+                outputFile = outFile,
+                pendingServiceStart = true
+            ).also { activeSession = it }
         }
 
         if (!CallRecorderService.start(appCtx)) {
             Log.e(TAG, "CallRecorderService.start failed; aborting cleanly")
-            abortSession(appCtx, session)
+            abortSession(appCtx, session, showErrorToast = true)
             return false
         }
 
@@ -194,19 +194,16 @@ object CallRecorderManager {
         val timeoutRunnable = Runnable {
             val timedOut = synchronized(threadLock) {
                 val cur = activeSession
-                cur != null && cur.id == session.id && cur.pendingServiceStart && cur.thread == null
+                cur === session && cur.pendingServiceStart && cur.thread == null
             }
             if (timedOut) {
                 Log.e(TAG, "CallRecorderService bind timed out; aborting session cleanly")
-                abortSession(appCtx, session)
+                abortSession(appCtx, session, showErrorToast = true)
             }
         }
         session.startTimeoutRunnable = timeoutRunnable
         mainHandler.postDelayed(timeoutRunnable, 2500L)
 
-        mainHandler.post {
-            Toast.makeText(appCtx, appCtx.getString(R.string.toast_call_rec_started), Toast.LENGTH_SHORT).show()
-        }
         Log.w(TAG, "Programmatic call recording requested -> ${outFile.name}")
         return true
     }
@@ -228,16 +225,30 @@ object CallRecorderManager {
         mainHandler.removeCallbacks(r)
     }
 
-    private fun abortSession(appCtx: Context, session: RecordingSession) {
+    private fun abortSession(appCtx: Context, session: RecordingSession, showErrorToast: Boolean = false) {
         cancelStartTimeout(session)
+        val wasCurrent: Boolean
+        val shouldStopService: Boolean
         synchronized(threadLock) {
-            if (activeSession?.id == session.id) {
+            if (activeSession === session) {
                 activeSession = null
+                isRecording.set(false)
+                wasCurrent = true
+                shouldStopService = true
+            } else {
+                wasCurrent = false
+                shouldStopService = activeSession == null && !isRecording.get()
             }
         }
-        isRecording.set(false)
         try { session.outputFile.delete() } catch (_: Exception) {}
-        CallRecorderService.stop(appCtx)
+        if (shouldStopService) {
+            CallRecorderService.stop(appCtx)
+        }
+        if (showErrorToast && wasCurrent) {
+            mainHandler.post {
+                Toast.makeText(appCtx, appCtx.getString(R.string.toast_call_rec_mic_error), Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     internal fun onMicrophoneForegroundServiceReady(context: Context) {
@@ -252,7 +263,8 @@ object CallRecorderManager {
             }
         }
         if (session == null) {
-            if (!isRecording.get()) CallRecorderService.stop(appCtx)
+            val shouldStopService = synchronized(threadLock) { activeSession == null && !isRecording.get() }
+            if (shouldStopService) CallRecorderService.stop(appCtx)
             return
         }
         cancelStartTimeout(session)
@@ -263,12 +275,22 @@ object CallRecorderManager {
     internal fun onMicrophoneForegroundServiceFailed(context: Context) {
         val appCtx = context.applicationContext
         val failedSession = synchronized(threadLock) {
-            activeSession.also { activeSession = null }
+            val cur = activeSession
+            if (cur != null && cur.pendingServiceStart) {
+                activeSession = null
+                isRecording.set(false)
+                cur
+            } else {
+                null
+            }
         }
+        if (failedSession == null) return
         cancelStartTimeout(failedSession)
-        isRecording.set(false)
-        try { failedSession?.outputFile?.delete() } catch (_: Exception) {}
-        CallRecorderService.stop(appCtx)
+        try { failedSession.outputFile.delete() } catch (_: Exception) {}
+        val shouldStopService = synchronized(threadLock) { activeSession == null && !isRecording.get() }
+        if (shouldStopService) {
+            CallRecorderService.stop(appCtx)
+        }
         mainHandler.post {
             Toast.makeText(appCtx, appCtx.getString(R.string.toast_call_rec_mic_error), Toast.LENGTH_SHORT).show()
         }
@@ -278,7 +300,7 @@ object CallRecorderManager {
     private fun launchRecordingThread(appCtx: Context, session: RecordingSession) {
         synchronized(threadLock) {
             val cur = activeSession
-            if (!isRecording.get() || cur == null || cur.id != session.id || cur.thread != null) return
+            if (!isRecording.get() || cur !== session || cur.thread != null) return
             val thread = Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
                 runProgrammaticCallRecordLoop(appCtx, session)
@@ -289,14 +311,15 @@ object CallRecorderManager {
     }
 
     fun stopCallRecording(context: Context) {
-        if (!isRecording.compareAndSet(true, false)) return
         val appCtx = context.applicationContext
         val session = synchronized(threadLock) {
+            if (!isRecording.compareAndSet(true, false)) return
             activeSession.also { activeSession = null }
         }
         cancelStartTimeout(session)
         if (session == null) {
-            CallRecorderService.stop(appCtx)
+            val shouldStopService = synchronized(threadLock) { activeSession == null && !isRecording.get() }
+            if (shouldStopService) CallRecorderService.stop(appCtx)
             return
         }
         session.pendingServiceStart = false
@@ -322,8 +345,13 @@ object CallRecorderManager {
             } else {
                 try { file.delete() } catch (_: Exception) {}
             }
-            CallRecorderService.stop(appCtx)
-        }, "FashaCallStop").start()
+            val shouldStopService = synchronized(threadLock) {
+                activeSession == null && !isRecording.get()
+            }
+            if (shouldStopService) {
+                CallRecorderService.stop(appCtx)
+            }
+        }, "FashaCallStop-${session.id}").start()
     }
 
     private fun candidateSourceList(): IntArray = intArrayOf(
@@ -337,10 +365,13 @@ object CallRecorderManager {
     @SuppressLint("MissingPermission")
     private fun createBestCallAudioRecord(
         context: Context,
+        session: RecordingSession,
         minBufBytes: Int,
         skipSources: Set<Int> = emptySet(),
         useTopMicPreference: Boolean = true
     ): AudioRecord? {
+        if (!isRecording.get() || activeSession !== session) return null
+
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val preferredTopMic = if (useTopMicPreference && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && am != null) {
             try {
@@ -365,6 +396,7 @@ object CallRecorderManager {
         var fallbackSource: Int? = null
 
         for (source in candidateSources) {
+            if (!isRecording.get() || activeSession !== session) return null
             if (skipSources.contains(source)) continue
             var rec: AudioRecord? = null
             var handedOff = false
@@ -383,12 +415,18 @@ object CallRecorderManager {
                     ) {
                         try { rec.preferredDevice = preferredTopMic } catch (_: Throwable) {}
                     }
+                    // Expose activeRecord BEFORE startRecording/read so stopCallRecording() can unblock slow HAL reads
+                    session.activeRecord = rec
+                    if (!isRecording.get() || activeSession !== session) {
+                        return null
+                    }
                     rec.startRecording()
                     if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                         val probe = ShortArray(256)
                         var readTotal = 0
                         var probePeak = 0
                         for (attempt in 0 until 4) {
+                            if (!isRecording.get() || activeSession !== session) break
                             val r = rec.read(probe, 0, probe.size)
                             if (r <= 0) break
                             readTotal += r
@@ -397,6 +435,9 @@ object CallRecorderManager {
                                 if (a > probePeak) probePeak = a
                             }
                             if (probePeak > 0) break
+                        }
+                        if (!isRecording.get() || activeSession !== session) {
+                            return null
                         }
                         if (readTotal > 0 && probePeak > 0) {
                             val routed = rec.routedDevice
@@ -413,37 +454,55 @@ object CallRecorderManager {
             } catch (_: Throwable) {
             } finally {
                 if (!handedOff) {
+                    if (session.activeRecord === rec) {
+                        session.activeRecord = null
+                    }
                     try { rec?.stop() } catch (_: Exception) {}
                     try { rec?.release() } catch (_: Exception) {}
                 }
             }
         }
 
+        if (!isRecording.get() || activeSession !== session) return null
         // If every source returned initial silence, reopen the first initialized fallback source cleanly
         val fbSrc = fallbackSource ?: return null
+        var fbRec: AudioRecord? = null
+        var fbHandedOff = false
         return try {
-            val rec = AudioRecord(
+            fbRec = AudioRecord(
                 fbSrc,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 minBufBytes * 4
             )
-            if (rec.state == AudioRecord.STATE_INITIALIZED) {
-                rec.startRecording()
-                if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    Log.w(TAG, "Using fallback AudioRecord source=$fbSrc")
-                    rec
-                } else {
-                    try { rec.release() } catch (_: Exception) {}
+            if (fbRec.state == AudioRecord.STATE_INITIALIZED) {
+                session.activeRecord = fbRec
+                if (!isRecording.get() || activeSession !== session) {
                     null
+                } else {
+                    fbRec.startRecording()
+                    if (fbRec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        Log.w(TAG, "Using fallback AudioRecord source=$fbSrc")
+                        fbHandedOff = true
+                        fbRec
+                    } else {
+                        null
+                    }
                 }
             } else {
-                try { rec.release() } catch (_: Exception) {}
                 null
             }
         } catch (_: Throwable) {
             null
+        } finally {
+            if (!fbHandedOff) {
+                if (session.activeRecord === fbRec) {
+                    session.activeRecord = null
+                }
+                try { fbRec?.stop() } catch (_: Exception) {}
+                try { fbRec?.release() } catch (_: Exception) {}
+            }
         }
     }
 
@@ -466,12 +525,14 @@ object CallRecorderManager {
         var failedEarly = false
 
         try {
-            record = createBestCallAudioRecord(context, minBufBytes)
+            record = createBestCallAudioRecord(context, session, minBufBytes)
             if (record == null) {
                 Log.e(TAG, "Could not initialize any AudioRecord source for call recording")
                 failedEarly = true
-                mainHandler.post {
-                    Toast.makeText(context, context.getString(R.string.toast_call_rec_mic_error), Toast.LENGTH_SHORT).show()
+                if (isRecording.get() && activeSession === session) {
+                    mainHandler.post {
+                        Toast.makeText(context, context.getString(R.string.toast_call_rec_mic_error), Toast.LENGTH_SHORT).show()
+                    }
                 }
                 return
             }
@@ -507,6 +568,12 @@ object CallRecorderManager {
 
             muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
+            if (isRecording.get() && activeSession === session) {
+                mainHandler.post {
+                    Toast.makeText(context, context.getString(R.string.toast_call_rec_started), Toast.LENGTH_SHORT).show()
+                }
+            }
+
             val shortBuf = ShortArray(2048)
             val byteBuf = ByteArray(shortBuf.size * 2)
             val bufferInfo = MediaCodec.BufferInfo()
@@ -516,7 +583,7 @@ object CallRecorderManager {
             var zeroReadsForSource = 0
             val exhaustedZeroSources = mutableSetOf<Int>()
 
-            while (isRecording.get()) {
+            while (isRecording.get() && activeSession === session) {
                 val readShorts = record!!.read(shortBuf, 0, shortBuf.size)
                 if (readShorts < 0) {
                     Log.e(TAG, "AudioRecord.read error=$readShorts -> exiting capture loop cleanly")
@@ -548,6 +615,7 @@ object CallRecorderManager {
 
                             val replacement = createBestCallAudioRecord(
                                 context = context,
+                                session = session,
                                 minBufBytes = minBufBytes,
                                 skipSources = exhaustedZeroSources,
                                 useTopMicPreference = false
@@ -646,13 +714,16 @@ object CallRecorderManager {
                 }
             }
 
-            // Signal EOS and flush final AAC frames
+            // Signal EOS and flush final AAC frames; only spin waiting for EOS output if EOS input was actually queued
             val eosInIdx = encoder.dequeueInputBuffer(10_000L)
-            if (eosInIdx >= 0) {
+            val eosQueued = if (eosInIdx >= 0) {
                 val eosPtsUs = (totalSamplesEncoded * 1_000_000L) / SAMPLE_RATE
                 encoder.queueInputBuffer(eosInIdx, 0, 0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                true
+            } else {
+                false
             }
-            drainEncoder(encoder, muxer, bufferInfo, endOfStream = true, trackIndex, muxerStarted) { newTrack, started ->
+            drainEncoder(encoder, muxer, bufferInfo, endOfStream = eosQueued, trackIndex, muxerStarted) { newTrack, started ->
                 trackIndex = newTrack
                 muxerStarted = started
             }
@@ -676,18 +747,18 @@ object CallRecorderManager {
             } catch (_: Throwable) {}
             try { muxer?.release() } catch (_: Throwable) {}
 
-            // Always release session lock & FGS if loop aborted before stopCallRecording() was called
+            // Always release session lock & FGS ONLY if this session is still active (never kill a newer session!)
             val wasStillActiveSession = synchronized(threadLock) {
-                if (activeSession?.id == session.id) {
+                if (activeSession === session) {
                     activeSession = null
+                    isRecording.set(false)
                     true
                 } else {
                     false
                 }
             }
-            if (wasStillActiveSession || failedEarly) {
-                isRecording.set(false)
-                if (wasStillActiveSession && !failedEarly && muxerStarted && trackIndex >= 0 &&
+            if (wasStillActiveSession) {
+                if (!failedEarly && muxerStarted && trackIndex >= 0 &&
                     outFile.exists() && outFile.length() > 1024L
                 ) {
                     val saved = exportCallRecordingToMediaStore(context, outFile)
@@ -699,7 +770,14 @@ object CallRecorderManager {
                 } else if (failedEarly || !muxerStarted || outFile.length() <= 1024L) {
                     try { outFile.delete() } catch (_: Exception) {}
                 }
-                CallRecorderService.stop(context)
+                val shouldStopService = synchronized(threadLock) {
+                    activeSession == null && !isRecording.get()
+                }
+                if (shouldStopService) {
+                    CallRecorderService.stop(context)
+                }
+            } else if (failedEarly || !muxerStarted || outFile.length() <= 1024L) {
+                try { outFile.delete() } catch (_: Exception) {}
             }
         }
     }

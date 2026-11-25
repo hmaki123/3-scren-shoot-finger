@@ -65,6 +65,7 @@ class SmartLensActivity : AppCompatActivity() {
         const val EXTRA_PILL_TY = "extra_pill_ty"
         const val EXTRA_SCROLL_DOWN = "extra_scroll_down"
         const val EXTRA_LENS_ACTIVE = "extra_lens_active"
+        const val EXTRA_LENS_SESSION_ID = "extra_lens_session_id"
 
         // Keep `:lens` warm for 90s during active reading sessions so repeat swipes open in 0ms,
         // then self-terminate to return 100% of ML Kit/GPU RAM to the OS when idle!
@@ -73,6 +74,8 @@ class SmartLensActivity : AppCompatActivity() {
         private val processHandler = Handler(Looper.getMainLooper())
         @Volatile private var activeActivityCount = 0
         @Volatile private var mlKitInitialized = false
+        private var processKillGeneration: Long = 0L
+        private var pendingKillRunnable: Runnable? = null
 
         // Shared within `:lens` process so scroll steps hit 0ms LRU translation cache & warm HTTP/2!
         private var sharedOcrEngine: ScreenOcrEngine? = null
@@ -93,26 +96,29 @@ class SmartLensActivity : AppCompatActivity() {
             }
         }
 
-        private val killProcessRunnable = Runnable {
-            if (activeActivityCount <= 0) {
-                try { sharedOcrEngine?.close() } catch (_: Throwable) {}
-                sharedOcrEngine = null
-                try { sharedTranslationEngine?.close() } catch (_: Throwable) {}
-                sharedTranslationEngine = null
-                Log.w(TAG, "SmartLens (:lens) idle 10s -> exiting process to return 100% RAM & threads to OS")
-                Process.killProcess(Process.myPid())
-            }
-        }
-
         private fun cancelProcessKill() {
-            processHandler.removeCallbacks(killProcessRunnable)
+            processKillGeneration++
+            pendingKillRunnable?.let { processHandler.removeCallbacks(it) }
+            pendingKillRunnable = null
         }
 
         private fun scheduleProcessKill() {
-            processHandler.removeCallbacks(killProcessRunnable)
-            if (activeActivityCount <= 0) {
-                processHandler.postDelayed(killProcessRunnable, IDLE_PROCESS_KILL_DELAY_MS)
+            cancelProcessKill()
+            if (activeActivityCount > 0) return
+            val scheduledGen = processKillGeneration
+            val runnable = Runnable {
+                if (activeActivityCount <= 0 && scheduledGen == processKillGeneration) {
+                    pendingKillRunnable = null
+                    try { sharedOcrEngine?.close() } catch (_: Throwable) {}
+                    sharedOcrEngine = null
+                    try { sharedTranslationEngine?.close() } catch (_: Throwable) {}
+                    sharedTranslationEngine = null
+                    Log.w(TAG, "SmartLens (:lens) idle 10s -> exiting process to return 100% RAM & threads to OS")
+                    Process.killProcess(Process.myPid())
+                }
             }
+            pendingKillRunnable = runnable
+            processHandler.postDelayed(runnable, IDLE_PROCESS_KILL_DELAY_MS)
         }
     }
 
@@ -122,6 +128,8 @@ class SmartLensActivity : AppCompatActivity() {
     private var overlayView: ScreenLensOverlayView? = null
     private var isScrollTransition = false
     private var dismissReceiverRegistered = false
+    private var isCountedActive = false
+    private var currentSessionId: Long = 0L
 
     private val dismissReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -132,10 +140,13 @@ class SmartLensActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        cancelProcessKill()
         disableTransitions()
         super.onCreate(savedInstanceState)
         activeActivityCount++
+        isCountedActive = true
         cancelProcessKill()
+        currentSessionId = intent?.getLongExtra(EXTRA_LENS_SESSION_ID, 0L) ?: 0L
         configureEdgeToEdgeWindow()
         registerDismissReceiver()
         broadcastLensActiveState(true)
@@ -154,11 +165,18 @@ class SmartLensActivity : AppCompatActivity() {
         handleLaunchIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        cancelProcessKill()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         cancelProcessKill()
         isScrollTransition = false
+        currentSessionId = intent.getLongExtra(EXTRA_LENS_SESSION_ID, currentSessionId)
+        broadcastLensActiveState(true)
         handleLaunchIntent(intent)
     }
 
@@ -262,7 +280,6 @@ class SmartLensActivity : AppCompatActivity() {
 
                 override fun onShareText(text: String) {
                     if (text.isBlank()) return
-                    closeCleanly()
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, text)
@@ -271,47 +288,48 @@ class SmartLensActivity : AppCompatActivity() {
                         Intent.createChooser(shareIntent, getString(R.string.lens_share_title)),
                         getString(R.string.lens_err_share)
                     )
+                    closeCleanly()
                 }
 
                 override fun onSearchWeb(query: String) {
                     if (query.isBlank()) return
-                    closeCleanly()
                     val url = "https://www.google.com/search?q=${Uri.encode(query)}"
                     launchIntentSafely(Intent(Intent.ACTION_VIEW, Uri.parse(url)), getString(R.string.lens_err_search))
+                    closeCleanly()
                 }
 
                 override fun onCallPhone(dialNumber: String) {
-                    closeCleanly()
                     launchIntentSafely(
                         Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(dialNumber)}")),
                         getString(R.string.lens_err_dialer)
                     )
+                    closeCleanly()
                 }
 
                 override fun onOpenWhatsApp(whatsAppDigits: String, packageName: String?) {
-                    closeCleanly()
                     openWhatsAppDirectly(whatsAppDigits, packageName)
+                    closeCleanly()
                 }
 
                 override fun availableWhatsAppPackages(): List<String> = installedWhatsAppPackages()
 
                 override fun onSaveContact(dialNumber: String) {
-                    closeCleanly()
                     val insertIntent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
                         type = ContactsContract.RawContacts.CONTENT_TYPE
                         putExtra(ContactsContract.Intents.Insert.PHONE, dialNumber)
                     }
                     launchIntentSafely(insertIntent, getString(R.string.lens_err_contacts))
+                    closeCleanly()
                 }
 
                 override fun onOpenUrl(url: String) {
-                    closeCleanly()
                     launchIntentSafely(Intent(Intent.ACTION_VIEW, Uri.parse(url)), getString(R.string.lens_err_link))
+                    closeCleanly()
                 }
 
                 override fun onSendEmail(email: String) {
-                    closeCleanly()
                     launchIntentSafely(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$email")), getString(R.string.lens_err_email))
+                    closeCleanly()
                 }
 
                 override fun onDismiss() {
@@ -339,7 +357,11 @@ class SmartLensActivity : AppCompatActivity() {
         view.showScanningState()
         scanJob = scope.launch {
             launch(Dispatchers.IO) {
-                try { CurrencyRateProvider.refreshIfStale(applicationContext) } catch (_: Throwable) {}
+                try {
+                    CurrencyRateProvider.refreshIfStale(applicationContext)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {}
             }
             try {
                 val scanResult = ocrEngine.scanFullScreen(bmp, hints)
@@ -350,7 +372,7 @@ class SmartLensActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed || overlayView !== view) return@launch
 
                 if (scanResult.blocks.isEmpty()) {
-                    view.updateScanResults(emptyList(), entities, null, null)
+                    view.updateScanResults(emptyList(), entities, null, null, null)
                     return@launch
                 }
 
@@ -368,18 +390,19 @@ class SmartLensActivity : AppCompatActivity() {
                     val tr = batchResult.translations[block.id]
                     if (!tr.isNullOrBlank()) block.copy(translatedText = tr) else block
                 }
-                val cleanedBmp = withContext(Dispatchers.Default) {
-                    view.buildCleanedBitmapOffThread(translatedBlocks, scanResult.protectedArabicRects)
+                val preparedRender = withContext(Dispatchers.Default) {
+                    view.prepareRenderDataOffThread(translatedBlocks, scanResult.protectedArabicRects)
                 }
                 if (isFinishing || isDestroyed || overlayView !== view) {
-                    cleanedBmp?.let { if (!it.isRecycled) try { it.recycle() } catch (_: Throwable) {} }
+                    preparedRender.cleanedBitmap?.let { if (!it.isRecycled) try { it.recycle() } catch (_: Throwable) {} }
                     return@launch
                 }
                 view.updateScanResults(
                     translatedBlocks,
                     entities,
                     batchResult.mode,
-                    cleanedBmp,
+                    preparedRender.cleanedBitmap,
+                    preparedRender.cleanXLimitsByBlockId,
                     scanResult.protectedArabicRects
                 )
             } catch (ce: CancellationException) {
@@ -446,7 +469,10 @@ class SmartLensActivity : AppCompatActivity() {
         try { overlayView?.cleanupBitmaps() } catch (_: Throwable) {}
         overlayView = null
         recycleCapturedBitmap()
-        activeActivityCount = (activeActivityCount - 1).coerceAtLeast(0)
+        if (isCountedActive) {
+            isCountedActive = false
+            activeActivityCount = (activeActivityCount - 1).coerceAtLeast(0)
+        }
         scheduleProcessKill()
         super.onDestroy()
     }
@@ -489,6 +515,7 @@ class SmartLensActivity : AppCompatActivity() {
                 Intent(ACTION_LENS_STATE).apply {
                     setPackage(packageName)
                     putExtra(EXTRA_LENS_ACTIVE, active)
+                    putExtra(EXTRA_LENS_SESSION_ID, currentSessionId)
                 },
                 AccessibilityHelper.PERMISSION_INTERNAL_CONTROL
             )

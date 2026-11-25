@@ -157,20 +157,21 @@ class ScreenTranslationEngine(private val context: Context) {
 
         // Tier 1: Single-Round-Trip HTTP/2 POST Batch Online Translation
         if (networkAllowed) {
-            val onlineMap = translateBatchOnline(pending)
-            if (onlineMap.isNotEmpty()) {
+            val onlineResult = translateBatchOnline(pending)
+            if (onlineResult.completedBlockIds.isNotEmpty()) {
                 for (b in pending) {
-                    val tr = onlineMap[b.id]
+                    val tr = onlineResult.translations[b.id]
                     if (!tr.isNullOrBlank()) {
                         resolved[b.id] = attachPrefix(b.leadingPrefix, restoreTrailingPunctuation(b.translatableCore, tr))
                     }
                 }
-                val stillMissing = pending.filter { !resolved.containsKey(it.id) }
-                if (stillMissing.isEmpty()) {
+                // Only fall back to offline ML Kit for blocks where online translation actually failed/timed out/returned blank
+                val failedOnline = pending.filter { it.id !in onlineResult.completedBlockIds }
+                if (failedOnline.isEmpty()) {
                     return BatchTranslationResult(resolved, TranslationEngineMode.ONLINE)
                 }
-                val offlineFill = translateBlocksOffline(stillMissing)
-                for (b in stillMissing) {
+                val offlineFill = translateBlocksOffline(failedOnline)
+                for (b in failedOnline) {
                     val tr = offlineFill[b.id]
                     if (!tr.isNullOrBlank()) {
                         resolved[b.id] = attachPrefix(b.leadingPrefix, restoreTrailingPunctuation(b.translatableCore, tr))
@@ -193,6 +194,16 @@ class ScreenTranslationEngine(private val context: Context) {
         return BatchTranslationResult(resolved, TranslationEngineMode.OFFLINE)
     }
 
+    private data class SingleOnlineResult(
+        val translatedText: String?,
+        val succeededOnline: Boolean
+    )
+
+    private data class OnlineBatchResult(
+        val translations: Map<Int, String>,
+        val completedBlockIds: Set<Int>
+    )
+
     private fun attachPrefix(prefix: String, translated: String): String {
         val polished = polishArabicTranslation(translated)
         if (prefix.isEmpty()) return polished
@@ -212,8 +223,9 @@ class ScreenTranslationEngine(private val context: Context) {
     internal fun isValidTranslation(original: String, translated: String): Boolean =
         Companion.isValidTranslation(original, translated)
 
-    private suspend fun translateBatchOnline(blocks: List<OcrTextBlock>): Map<Int, String> = withContext(Dispatchers.IO) {
+    private suspend fun translateBatchOnline(blocks: List<OcrTextBlock>): OnlineBatchResult = withContext(Dispatchers.IO) {
         val result = LinkedHashMap<Int, String>(blocks.size)
+        val completed = HashSet<Int>(blocks.size)
         // POST body supports up to ~3800 chars cleanly -> almost every phone screen fits in ONE single request!
         val chunks = mutableListOf<MutableList<OcrTextBlock>>()
         var current = mutableListOf<OcrTextBlock>()
@@ -235,16 +247,17 @@ class ScreenTranslationEngine(private val context: Context) {
                 val chunkLang = detectOptimalSourceLang(chunk)
                 async { translateChunkOnline(chunk, chunkLang) }
             }
-            for (chunkMap in jobs.awaitAll()) {
-                result.putAll(chunkMap)
+            for (chunkRes in jobs.awaitAll()) {
+                result.putAll(chunkRes.translations)
+                completed.addAll(chunkRes.completedBlockIds)
             }
         }
-        result
+        OnlineBatchResult(result, completed)
     }
 
     internal fun normalizeBeforeTranslate(raw: String): String = Companion.normalizeBeforeTranslate(raw)
 
-    private suspend fun translateSingleBlockOnline(b: OcrTextBlock, sourceLang: String): String? {
+    private suspend fun translateSingleBlockOnline(b: OcrTextBlock, sourceLang: String): SingleOnlineResult {
         val raw = b.translatableCore
         // If mixed Arabic + Latin appeared in the same block (e.g. repaired via Accessibility hint),
         // translate ONLY non-Arabic segments so existing Arabic words stay 100% untouched!
@@ -253,23 +266,36 @@ class ScreenTranslationEngine(private val context: Context) {
         }
         val normalized = normalizeBeforeTranslate(raw)
         val first = requestGoogleTranslateOnline(normalized, sourceLang)
-        if (!first.isNullOrBlank() && isValidTranslation(raw, first)) {
-            return first
+        if (first.isNullOrBlank()) {
+            return SingleOnlineResult(translatedText = null, succeededOnline = false)
+        }
+        if (isValidTranslation(raw, first)) {
+            return SingleOnlineResult(translatedText = first, succeededOnline = true)
         }
         // If explicit sl=en returned an untranslated foreign sentence (e.g. Spanish/French without accents), retry with sl=auto
         if (sourceLang != "auto") {
             val autoRetry = requestGoogleTranslateOnline(normalized, "auto")
-            if (!autoRetry.isNullOrBlank() && isValidTranslation(raw, autoRetry)) {
-                return autoRetry
+            if (autoRetry.isNullOrBlank()) {
+                return SingleOnlineResult(translatedText = null, succeededOnline = false)
+            }
+            return if (isValidTranslation(raw, autoRetry)) {
+                SingleOnlineResult(translatedText = autoRetry, succeededOnline = true)
+            } else {
+                // Online sl=auto succeeded with a valid non-empty response that legitimately stays Latin (e.g. brand name)
+                SingleOnlineResult(translatedText = null, succeededOnline = true)
             }
         }
-        return first?.takeIf { isValidTranslation(raw, it) }
+        return SingleOnlineResult(translatedText = null, succeededOnline = true)
     }
 
-    private suspend fun translateMixedArabicLatinOnline(raw: String, sourceLang: String): String? {
+    private suspend fun translateMixedArabicLatinOnline(raw: String, sourceLang: String): SingleOnlineResult {
         val segments = splitMixedArabicAndLatinRuns(raw)
-        if (segments.none { !it.second && it.first.any { c -> c.isLetter() } }) return raw
+        if (segments.none { !it.second && it.first.any { c -> c.isLetter() } }) {
+            return SingleOnlineResult(translatedText = raw, succeededOnline = true)
+        }
         val out = StringBuilder(raw.length + 16)
+        var anyNetworkFailed = false
+        var anyNetworkSucceeded = false
         for ((part, isArabicRun) in segments) {
             if (isArabicRun || part.none { it in 'A'..'Z' || it in 'a'..'z' }) {
                 out.append(part)
@@ -280,30 +306,41 @@ class ScreenTranslationEngine(private val context: Context) {
                 if (core.isEmpty()) {
                     out.append(part)
                 } else {
-                    val tr = requestGoogleTranslateOnline(normalizeBeforeTranslate(core), sourceLang)
-                        ?.takeIf { isValidTranslation(core, it) }
-                        ?: core
-                    out.append(leadWs).append(restoreTrailingPunctuation(core, tr)).append(trailWs)
+                    val onlineTr = requestGoogleTranslateOnline(normalizeBeforeTranslate(core), sourceLang)
+                    if (onlineTr.isNullOrBlank()) {
+                        anyNetworkFailed = true
+                        out.append(part)
+                    } else {
+                        anyNetworkSucceeded = true
+                        val tr = onlineTr.takeIf { isValidTranslation(core, it) } ?: core
+                        out.append(leadWs).append(restoreTrailingPunctuation(core, tr)).append(trailWs)
+                    }
                 }
             }
         }
-        return out.toString().trim().takeIf { it.isNotEmpty() }
+        val text = out.toString().trim().takeIf { it.isNotEmpty() }
+        return SingleOnlineResult(
+            translatedText = if (anyNetworkSucceeded) text else null,
+            succeededOnline = anyNetworkSucceeded || !anyNetworkFailed
+        )
     }
 
     private suspend fun translateChunkOnline(
         chunk: List<OcrTextBlock>,
         sourceLang: String,
         splitDepth: Int = 0
-    ): Map<Int, String> {
+    ): OnlineBatchResult {
         if (chunk.size == 1) {
             val b = chunk[0]
-            val tr = translateSingleBlockOnline(b, sourceLang)
-            return if (!tr.isNullOrBlank()) {
-                cache[b.translatableCore] = tr
-                mapOf(b.id to tr)
+            val res = translateSingleBlockOnline(b, sourceLang)
+            val map = if (!res.translatedText.isNullOrBlank()) {
+                cache[b.translatableCore] = res.translatedText
+                mapOf(b.id to res.translatedText)
             } else {
                 emptyMap()
             }
+            val completed = if (res.succeededOnline) setOf(b.id) else emptySet()
+            return OnlineBatchResult(map, completed)
         }
 
         val canBatch = chunk.none { it.translatableCore.contains('§') || containsArabicScript(it.translatableCore) }
@@ -317,6 +354,7 @@ class ScreenTranslationEngine(private val context: Context) {
                 val parts = translatedJoined.split(BATCH_SPLIT_REGEX).map { it.replace("§", "").trim() }
                 if (parts.size == chunk.size && parts.all { it.isNotEmpty() }) {
                     val map = LinkedHashMap<Int, String>(chunk.size)
+                    val completed = HashSet<Int>(chunk.size)
                     val retryNeeded = mutableListOf<OcrTextBlock>()
                     for (i in chunk.indices) {
                         val b = chunk[i]
@@ -324,63 +362,75 @@ class ScreenTranslationEngine(private val context: Context) {
                         if (isValidTranslation(b.translatableCore, tr)) {
                             cache[b.translatableCore] = tr
                             map[b.id] = tr
+                            completed.add(b.id)
                         } else if (sourceLang != "auto") {
                             retryNeeded.add(b)
+                        } else {
+                            // Online sl=auto already returned a valid non-empty string (e.g. brand name staying Latin)
+                            completed.add(b.id)
                         }
                     }
                     if (retryNeeded.isNotEmpty()) {
                         coroutineScope {
                             retryNeeded.map { b ->
-                                async {
-                                    val tr = translateSingleBlockOnline(b, "auto")
-                                    if (!tr.isNullOrBlank()) b to tr else null
+                                async { b to translateSingleBlockOnline(b, "auto") }
+                            }.awaitAll().forEach { (b, res) ->
+                                if (res.succeededOnline) {
+                                    completed.add(b.id)
                                 }
-                            }.awaitAll().forEach { pair ->
-                                if (pair != null) {
-                                    cache[pair.first.translatableCore] = pair.second
-                                    map[pair.first.id] = pair.second
+                                if (!res.translatedText.isNullOrBlank()) {
+                                    cache[b.translatableCore] = res.translatedText
+                                    map[b.id] = res.translatedText
                                 }
                             }
                         }
                     }
-                    if (map.isNotEmpty()) return map
+                    if (completed.isNotEmpty()) return OnlineBatchResult(map, completed)
                 } else if (chunk.size >= 4 && splitDepth < 2) {
                     // O(log N) parallel binary split on warm HTTP/2 socket (~160ms instead of 18 individual calls!)
                     val mid = chunk.size / 2
                     val left = chunk.subList(0, mid)
                     val right = chunk.subList(mid, chunk.size)
-                    val merged = LinkedHashMap<Int, String>(chunk.size)
+                    val mergedMap = LinkedHashMap<Int, String>(chunk.size)
+                    val mergedCompleted = HashSet<Int>(chunk.size)
                     coroutineScope {
                         val lJob = async { translateChunkOnline(left, sourceLang, splitDepth + 1) }
                         val rJob = async { translateChunkOnline(right, sourceLang, splitDepth + 1) }
-                        merged.putAll(lJob.await())
-                        merged.putAll(rJob.await())
+                        val lRes = lJob.await()
+                        val rRes = rJob.await()
+                        mergedMap.putAll(lRes.translations)
+                        mergedCompleted.addAll(lRes.completedBlockIds)
+                        mergedMap.putAll(rRes.translations)
+                        mergedCompleted.addAll(rRes.completedBlockIds)
                     }
-                    if (merged.isNotEmpty()) return merged
+                    if (mergedCompleted.isNotEmpty()) return OnlineBatchResult(mergedMap, mergedCompleted)
                 }
             }
         }
 
         // Fast HTTP/2 multiplexed fallback (concurrency = 8 on the warm socket)
         val fallbackMap = LinkedHashMap<Int, String>(chunk.size)
+        val completed = HashSet<Int>(chunk.size)
         val sem = Semaphore(8)
         coroutineScope {
             val pairs = chunk.map { b ->
                 async {
                     sem.withPermit {
-                        val tr = translateSingleBlockOnline(b, sourceLang)
-                        if (!tr.isNullOrBlank()) b to tr else null
+                        b to translateSingleBlockOnline(b, sourceLang)
                     }
                 }
             }.awaitAll()
-            for (pair in pairs) {
-                if (pair != null) {
-                    cache[pair.first.translatableCore] = pair.second
-                    fallbackMap[pair.first.id] = pair.second
+            for ((b, res) in pairs) {
+                if (res.succeededOnline) {
+                    completed.add(b.id)
+                }
+                if (!res.translatedText.isNullOrBlank()) {
+                    cache[b.translatableCore] = res.translatedText
+                    fallbackMap[b.id] = res.translatedText
                 }
             }
         }
-        return fallbackMap
+        return OnlineBatchResult(fallbackMap, completed)
     }
 
     private suspend fun requestGoogleTranslateOnline(text: String, sourceLang: String = "auto"): String? {

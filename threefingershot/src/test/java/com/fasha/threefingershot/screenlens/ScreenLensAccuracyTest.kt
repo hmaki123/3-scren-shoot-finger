@@ -79,6 +79,24 @@ class ScreenLensAccuracyTest {
     }
 
     @Test
+    fun ocrRepairPreservesSpanishLlWordsAndBulletFilterKeepsZeroComments() {
+        val engine = ScreenOcrEngine()
+        // Valid Spanish words starting with "ll" must NEVER be corrupted to "M..."
+        assertEquals("lluvia y llegar temprano", engine.repairStylizedFontOcrGlyphs("lluvia y llegar temprano"))
+        // Known stylized-font M->ll OCR misreads still repair cleanly
+        assertEquals("Manage and Monitor", engine.repairStylizedFontOcrGlyphs("llanage and llonitor"))
+
+        // "0", "o", "O" must NOT be treated as bullet symbols (e.g. "0 comments")
+        assertFalse(engine.isStandaloneBulletElement("0", "comments"))
+        assertFalse(engine.isStandaloneBulletElement("o", "clock"))
+        assertFalse(engine.isStandaloneBulletElement("O", "Reilly"))
+        // Real bullet symbols are still recognized
+        assertTrue(engine.isStandaloneBulletElement("•", "Item"))
+        assertTrue(engine.isStandaloneBulletElement("▪", "Item"))
+        assertTrue(engine.isStandaloneBulletElement("✓", "Done"))
+    }
+
+    @Test
     fun clearEnglishPhraseDetector_protectsEnglishInsideMixedCardsWhileRejectingArabicNoise() {
         val engine = ScreenOcrEngine()
         assertTrue(engine.hasMultipleClearEnglishWords("Limited Time Offer - Free Shipping"))

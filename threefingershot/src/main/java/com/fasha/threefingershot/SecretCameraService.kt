@@ -179,7 +179,8 @@ class SecretCameraService : Service() {
         val recorderSurface: Surface,
         val previewImageReader: ImageReader,
         val previewSurface: Surface,
-        @Volatile var adopted: Boolean = false
+        @Volatile var adopted: Boolean = false,
+        @Volatile var disposed: Boolean = false
     )
 
     private var cameraDevice: CameraDevice? = null
@@ -193,6 +194,8 @@ class SecretCameraService : Service() {
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
     private var prepExecutor: ExecutorService? = null
+    @Volatile private var pendingPrepFuture: CompletableFuture<PreparedCaptureTarget?>? = null
+    @Volatile private var activeExportThread: Thread? = null
 
     private var currentOutputFile: File? = null
     private var currentDirectPendingUri: Uri? = null
@@ -207,11 +210,14 @@ class SecretCameraService : Service() {
     private val attemptLock = Any()
     private val sessionSeq = AtomicLong(0L)
     @Volatile private var activeSessionId = 0L
+    @Volatile private var resourcesSessionId = 0L
     @Volatile private var latestStartId = -1
     private var openAttempt = 0
+    @Volatile private var retrySessionId = 0L
     private val retryOpenRunnable = Runnable {
-        if (sessionActive && !mediaRecorderStarted) {
-            attemptOpenAndRecord()
+        val targetSessionId = retrySessionId
+        if (sessionActive && !mediaRecorderStarted && targetSessionId == activeSessionId) {
+            attemptOpenAndRecord(targetSessionId)
         }
     }
 
@@ -241,7 +247,9 @@ class SecretCameraService : Service() {
                 if (!sessionActive) {
                     if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                         Log.e(TAG, "Missing CAMERA permission; aborting cleanly")
+                        tryStartForegroundForEarlyExit()
                         notifyRecordingState(false)
+                        stopForegroundCompat()
                         stopSelf(startId)
                         return START_NOT_STICKY
                     }
@@ -277,13 +285,16 @@ class SecretCameraService : Service() {
                     // 3-hour safety WakeLock so long screen-off recordings never suspend at 30 minutes
                     try { wakeLock?.acquire(3L * 60L * 60L * 1000L) } catch (_: Exception) {}
                     notifyRecordingState(true)
-                    startRecording()
+                    startRecording(mySessionId)
                 }
             }
             ACTION_STOP -> {
                 val alreadyVibrated = intent.getBooleanExtra(EXTRA_ALREADY_VIBRATED, false)
                 val wasActive = sessionActive || isRecording || mediaRecorderStarted
                 val stoppingSessionId = activeSessionId
+                if (!wasActive) {
+                    tryStartForegroundForEarlyExit()
+                }
                 sessionActive = false
                 Companion.isSessionActive = false
                 attemptGen.incrementAndGet()
@@ -295,6 +306,7 @@ class SecretCameraService : Service() {
             }
             else -> {
                 if (!sessionActive && !isRecording) {
+                    tryStartForegroundForEarlyExit()
                     cleanupAndStopService(activeSessionId, startId)
                 }
             }
@@ -430,6 +442,33 @@ class SecretCameraService : Service() {
         }
     }
 
+    private fun tryStartForegroundForEarlyExit() {
+        try {
+            val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("")
+                .setContentText("")
+                .setSmallIcon(R.drawable.ic_notif_transparent)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setOngoing(true)
+                .setSilent(true)
+                .setShowWhen(false)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                val hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                when {
+                    hasCamera -> startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+                    hasAudio -> startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                    else -> return
+                }
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun stopForegroundAndSelfIfCurrent(expectedSessionId: Long, stopStartId: Int = -1) {
         if (activeSessionId != expectedSessionId || sessionActive) return
         stopForegroundCompat()
@@ -450,22 +489,22 @@ class SecretCameraService : Service() {
         if (bg != null && Thread.currentThread() !== backgroundThread) {
             bg.post {
                 if (activeSessionId == expectedSessionId) {
-                    cleanup()
+                    cleanup(expectedSessionId)
                     stopForegroundAndSelfIfCurrent(expectedSessionId, stopStartId)
                 }
             }
         } else {
             if (activeSessionId == expectedSessionId) {
-                cleanup()
+                cleanup(expectedSessionId)
                 stopForegroundAndSelfIfCurrent(expectedSessionId, stopStartId)
             }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun startRecording() {
+    private fun startRecording(mySessionId: Long) {
         backgroundHandler?.post {
-            attemptOpenAndRecord()
+            attemptOpenAndRecord(mySessionId)
         }
     }
 
@@ -529,6 +568,10 @@ class SecretCameraService : Service() {
 
     private fun disposePreparedTarget(target: PreparedCaptureTarget?) {
         if (target == null) return
+        synchronized(target) {
+            if (target.disposed) return
+            target.disposed = true
+        }
         try { target.recorder.reset() } catch (_: Exception) {}
         try { target.recorder.release() } catch (_: Exception) {}
         try { target.recorderSurface.release() } catch (_: Exception) {}
@@ -543,6 +586,25 @@ class SecretCameraService : Service() {
         }
     }
 
+    private fun disposePendingPrepFuture() {
+        val future = synchronized(attemptLock) {
+            val f = pendingPrepFuture
+            pendingPrepFuture = null
+            f
+        } ?: return
+        if (future.isDone) {
+            val target = try { future.getNow(null) } catch (_: Exception) { null }
+            if (target != null) {
+                val shouldDispose = synchronized(attemptLock) { !target.adopted }
+                if (shouldDispose) {
+                    disposePreparedTarget(target)
+                }
+            }
+        } else {
+            future.complete(null)
+        }
+    }
+
     private fun resolveBackCameraConfig(cameraManager: CameraManager): CachedCameraConfig? {
         cachedCameraConfig?.let { return it }
         synchronized(configLock) {
@@ -552,15 +614,16 @@ class SecretCameraService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun attemptOpenAndRecord() {
-        if (!sessionActive) return
+    private fun attemptOpenAndRecord(mySessionId: Long) {
+        if (!sessionActive || activeSessionId != mySessionId) return
         releaseAttemptResourcesOnly()
+        resourcesSessionId = mySessionId
         try {
             val cameraManager = getSystemService(CAMERA_SERVICE) as CameraManager
             val config = resolveBackCameraConfig(cameraManager)
             if (config == null) {
                 Log.e(TAG, "No back camera found")
-                cleanupAndStopService()
+                cleanupAndStopService(mySessionId)
                 return
             }
 
@@ -573,54 +636,81 @@ class SecretCameraService : Service() {
             // Parallelize MediaRecorder.prepare() + draining preview ImageReader concurrently with HAL openCamera()
             // Write directly to local app-scoped file (0.2ms open, ZERO slow MediaProvider/FUSE IPC during camera startup!)
             val prepFuture = CompletableFuture<PreparedCaptureTarget?>()
+            disposePendingPrepFuture()
+            synchronized(attemptLock) {
+                pendingPrepFuture = prepFuture
+            }
             ensurePrepExecutor().execute {
-                if (!sessionActive || myGen != attemptGen.get()) {
-                    prepFuture.complete(null)
-                    return@execute
-                }
-                val orientationHint = computeOutputOrientationHint(config)
-                val maxSafeBytes = try {
-                    (StatFs(dir.absolutePath).availableBytes - 40L * 1024L * 1024L).coerceAtLeast(30L * 1024L * 1024L)
-                } catch (_: Exception) { 0L }
+                var recorder: MediaRecorder? = null
+                var reader: ImageReader? = null
+                var recorderSurface: Surface? = null
+                var previewSurface: Surface? = null
+                var completedTarget: PreparedCaptureTarget? = null
+                try {
+                    if (!sessionActive || activeSessionId != mySessionId || myGen != attemptGen.get()) {
+                        return@execute
+                    }
+                    val orientationHint = computeOutputOrientationHint(config)
+                    val maxSafeBytes = try {
+                        (StatFs(dir.absolutePath).availableBytes - 40L * 1024L * 1024L).coerceAtLeast(30L * 1024L * 1024L)
+                    } catch (_: Exception) { 0L }
 
-                val recorder = createConfiguredMediaRecorder(
-                    size = config.targetSize,
-                    orientationHint = orientationHint,
-                    directUri = null,
-                    initialPfd = null,
-                    fallbackFile = outFile,
-                    maxSafeBytes = maxSafeBytes,
-                    updateDirectPfd = {}
-                )
-                if (recorder == null) {
-                    try { outFile.delete() } catch (_: Exception) {}
-                    prepFuture.complete(null)
-                    return@execute
-                }
-                // Tiny draining ImageReader keeps MTK/Transsion HAL preview pipeline happy with ZERO BufferQueue stall!
-                val reader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 2).apply {
-                    setOnImageAvailableListener({ r ->
-                        try { r.acquireLatestImage()?.close() } catch (_: Exception) {}
-                    }, backgroundHandler)
-                }
-                val target = PreparedCaptureTarget(
-                    generation = myGen,
-                    outputFile = outFile,
-                    directPendingUri = null,
-                    directPfd = null,
-                    recorder = recorder,
-                    recorderSurface = recorder.surface,
-                    previewImageReader = reader,
+                    recorder = createConfiguredMediaRecorder(
+                        size = config.targetSize,
+                        orientationHint = orientationHint,
+                        directUri = null,
+                        initialPfd = null,
+                        fallbackFile = outFile,
+                        maxSafeBytes = maxSafeBytes,
+                        mySessionId = mySessionId,
+                        updateDirectPfd = {}
+                    )
+                    if (recorder == null) {
+                        try { outFile.delete() } catch (_: Exception) {}
+                        return@execute
+                    }
+                    // Tiny draining ImageReader keeps MTK/Transsion HAL preview pipeline happy with ZERO BufferQueue stall!
+                    reader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 2).apply {
+                        setOnImageAvailableListener({ r ->
+                            try { r.acquireLatestImage()?.close() } catch (_: Exception) {}
+                        }, backgroundHandler)
+                    }
+                    recorderSurface = recorder.surface
                     previewSurface = reader.surface
-                )
-                val shouldDispose = synchronized(attemptLock) {
-                    !sessionActive || myGen != attemptGen.get()
-                }
-                if (shouldDispose) {
-                    disposePreparedTarget(target)
-                    prepFuture.complete(null)
-                } else {
-                    prepFuture.complete(target)
+                    val target = PreparedCaptureTarget(
+                        generation = myGen,
+                        outputFile = outFile,
+                        directPendingUri = null,
+                        directPfd = null,
+                        recorder = recorder,
+                        recorderSurface = recorderSurface,
+                        previewImageReader = reader,
+                        previewSurface = previewSurface
+                    )
+                    val shouldDispose = synchronized(attemptLock) {
+                        !sessionActive || activeSessionId != mySessionId || myGen != attemptGen.get()
+                    }
+                    if (shouldDispose) {
+                        disposePreparedTarget(target)
+                    } else {
+                        completedTarget = target
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Parallel recorder prep failed", t)
+                    try { previewSurface?.release() } catch (_: Exception) {}
+                    try { reader?.close() } catch (_: Exception) {}
+                    try { recorderSurface?.release() } catch (_: Exception) {}
+                    try { recorder?.reset() } catch (_: Exception) {}
+                    try { recorder?.release() } catch (_: Exception) {}
+                    if (outFile.exists() && outFile.length() == 0L) {
+                        try { outFile.delete() } catch (_: Exception) {}
+                    }
+                } finally {
+                    if (!prepFuture.isDone) {
+                        prepFuture.complete(completedTarget)
+                    } else if (completedTarget != null) {
+                        disposePreparedTarget(completedTarget)
+                    }
                 }
             }
 
@@ -628,7 +718,7 @@ class SecretCameraService : Service() {
             prepFuture.whenComplete { t, _ ->
                 if (t != null) {
                     val mustDispose = synchronized(attemptLock) {
-                        !t.adopted && (!sessionActive || myGen != attemptGen.get())
+                        !t.adopted && (!sessionActive || activeSessionId != mySessionId || myGen != attemptGen.get())
                     }
                     if (mustDispose) {
                         disposePreparedTarget(t)
@@ -639,7 +729,7 @@ class SecretCameraService : Service() {
             cameraManager.openCamera(config.cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     Log.w(TAG, "Camera onOpened in ${SystemClock.uptimeMillis() - sessionRequestStartMs}ms")
-                    if (!sessionActive || myGen != attemptGen.get()) {
+                    if (!sessionActive || activeSessionId != mySessionId || myGen != attemptGen.get()) {
                         Log.w(TAG, "Recording stopped/superseded before camera opened; closing immediately")
                         try { camera.close() } catch (_: Exception) {}
                         return
@@ -654,15 +744,18 @@ class SecretCameraService : Service() {
                     }
                     if (prepared == null) {
                         try { camera.close() } catch (_: Exception) {}
-                        if (sessionActive) cleanupAndStopService()
+                        if (sessionActive && activeSessionId == mySessionId) cleanupAndStopService(mySessionId)
                         return
                     }
 
                     val adoptedOk = synchronized(attemptLock) {
-                        if (!sessionActive || myGen != attemptGen.get()) {
+                        if (!sessionActive || activeSessionId != mySessionId || myGen != attemptGen.get()) {
                             false
                         } else {
                             prepared.adopted = true
+                            if (pendingPrepFuture === prepFuture) {
+                                pendingPrepFuture = null
+                            }
                             cameraDevice = camera
                             currentOutputFile = prepared.outputFile
                             currentDirectPendingUri = prepared.directPendingUri
@@ -680,34 +773,37 @@ class SecretCameraService : Service() {
                         return
                     }
 
-                    createRecordSession(camera, config, myGen, prepared.recorderSurface, prepared.previewSurface)
+                    createRecordSession(camera, config, mySessionId, myGen, prepared.recorderSurface, prepared.previewSurface)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
                     Log.w(TAG, "Camera disconnected (started=$mediaRecorderStarted)")
-                    attemptGen.incrementAndGet()
                     try { camera.close() } catch (_: Exception) {}
+                    if (activeSessionId != mySessionId) return
+                    attemptGen.incrementAndGet()
                     if (cameraDevice === camera) cameraDevice = null
                     if (mediaRecorderStarted) {
-                        stopRecording()
-                    } else if (!scheduleStateRetry(SecretCameraRetryPolicy.DISCONNECTED_BEFORE_START)) {
-                        cleanupAndStopService()
+                        stopRecording(mySessionId)
+                    } else if (!scheduleStateRetry(mySessionId, SecretCameraRetryPolicy.DISCONNECTED_BEFORE_START)) {
+                        cleanupAndStopService(mySessionId)
                     }
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     Log.e(TAG, "Camera open error: $error (attempt=${openAttempt + 1}, started=$mediaRecorderStarted)")
-                    attemptGen.incrementAndGet()
                     try { camera.close() } catch (_: Exception) {}
+                    if (activeSessionId != mySessionId) return
+                    attemptGen.incrementAndGet()
                     if (cameraDevice === camera) cameraDevice = null
                     if (mediaRecorderStarted) {
-                        stopRecording()
-                    } else if (!scheduleStateRetry(error)) {
-                        cleanupAndStopService()
+                        stopRecording(mySessionId)
+                    } else if (!scheduleStateRetry(mySessionId, error)) {
+                        cleanupAndStopService(mySessionId)
                     }
                 }
             }, backgroundHandler)
         } catch (cae: CameraAccessException) {
+            if (activeSessionId != mySessionId) return
             attemptGen.incrementAndGet()
             Log.e(TAG, "CameraAccessException reason=${cae.reason} (attempt=${openAttempt + 1})", cae)
             if (sessionActive &&
@@ -718,19 +814,21 @@ class SecretCameraService : Service() {
                     reason = cae.reason
                 )
             ) {
-                scheduleRetryAttempt("access:${cae.reason}")
+                scheduleRetryAttempt(mySessionId, "access:${cae.reason}")
             } else {
-                cleanupAndStopService()
+                cleanupAndStopService(mySessionId)
             }
         } catch (e: Exception) {
+            if (activeSessionId != mySessionId) return
             attemptGen.incrementAndGet()
             Log.e(TAG, "Error starting secret camera recording", e)
-            cleanupAndStopService()
+            cleanupAndStopService(mySessionId)
         }
     }
 
-    private fun scheduleStateRetry(errorCode: Int): Boolean {
-        if (!SecretCameraRetryPolicy.shouldRetryStateFailure(
+    private fun scheduleStateRetry(mySessionId: Long, errorCode: Int): Boolean {
+        if (activeSessionId != mySessionId ||
+            !SecretCameraRetryPolicy.shouldRetryStateFailure(
                 attempt = openAttempt,
                 sessionActive = sessionActive,
                 alreadyStarted = mediaRecorderStarted,
@@ -739,30 +837,32 @@ class SecretCameraService : Service() {
         ) {
             return false
         }
-        return scheduleRetryAttempt("state:$errorCode")
+        return scheduleRetryAttempt(mySessionId, "state:$errorCode")
     }
 
-    private fun scheduleRetryAttempt(reason: String): Boolean {
+    private fun scheduleRetryAttempt(mySessionId: Long, reason: String): Boolean {
+        if (activeSessionId != mySessionId) return false
         val bg = backgroundHandler ?: return false
         releaseAttemptResourcesOnly()
         openAttempt++
+        retrySessionId = mySessionId
         Log.w(TAG, "Camera temporarily busy ($reason) -> retrying #$openAttempt in ${SecretCameraRetryPolicy.RETRY_DELAY_MS}ms")
         bg.removeCallbacks(retryOpenRunnable)
         bg.postDelayed(retryOpenRunnable, SecretCameraRetryPolicy.RETRY_DELAY_MS)
         return true
     }
 
-    private fun attachRecorderListeners(recorder: MediaRecorder) {
+    private fun attachRecorderListeners(recorder: MediaRecorder, mySessionId: Long) {
         recorder.setOnErrorListener { _, what, extra ->
             Log.e(TAG, "MediaRecorder error what=$what extra=$extra -> stopping cleanly")
-            stopRecording()
+            stopRecording(mySessionId)
         }
         recorder.setOnInfoListener { _, what, extra ->
             if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED ||
                 what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED
             ) {
                 Log.w(TAG, "MediaRecorder limit reached ($what/$extra) -> stopping & saving")
-                stopRecording()
+                stopRecording(mySessionId)
             }
         }
     }
@@ -783,6 +883,7 @@ class SecretCameraService : Service() {
         initialPfd: ParcelFileDescriptor?,
         fallbackFile: File?,
         maxSafeBytes: Long,
+        mySessionId: Long,
         updateDirectPfd: (ParcelFileDescriptor?) -> Unit
     ): MediaRecorder? {
         val hasAudio = !forceVideoOnlyNextAttempt &&
@@ -834,7 +935,7 @@ class SecretCameraService : Service() {
                         setAudioSamplingRate(44100)
                         setOrientationHint(orientationHint)
                         bindOutputTarget(this, reopenDirectIfNeeded = reopen)
-                        attachRecorderListeners(this)
+                        attachRecorderListeners(this, mySessionId)
                         prepare()
                     }
                     preferredAudioSource = audioSrc
@@ -861,7 +962,7 @@ class SecretCameraService : Service() {
                 setVideoEncodingBitRate(targetBitrate)
                 setOrientationHint(orientationHint)
                 bindOutputTarget(this, reopenDirectIfNeeded = reopen)
-                attachRecorderListeners(this)
+                attachRecorderListeners(this, mySessionId)
                 prepare()
             }
             Log.w(TAG, "MediaRecorder prepared in Video-Only mode (bitrate=$targetBitrate orient=$orientationHint)")
@@ -886,6 +987,7 @@ class SecretCameraService : Service() {
     private fun createRecordSession(
         camera: CameraDevice,
         config: CachedCameraConfig,
+        mySessionId: Long,
         myGen: Long,
         recorderSurface: Surface,
         previewSurface: Surface
@@ -898,7 +1000,7 @@ class SecretCameraService : Service() {
                 surfaces,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
-                        if (!sessionActive || myGen != attemptGen.get()) {
+                        if (!sessionActive || activeSessionId != mySessionId || myGen != attemptGen.get()) {
                             Log.w(TAG, "Session configured after stop/supersede; closing immediately")
                             try { session.close() } catch (_: Exception) {}
                             try { camera.close() } catch (_: Exception) {}
@@ -916,7 +1018,7 @@ class SecretCameraService : Service() {
 
                             session.setRepeatingRequest(builder.build(), null, backgroundHandler)
 
-                            if (!sessionActive || myGen != attemptGen.get()) {
+                            if (!sessionActive || activeSessionId != mySessionId || myGen != attemptGen.get()) {
                                 Log.w(TAG, "Recording cancelled before MediaRecorder.start()")
                                 try { session.stopRepeating() } catch (_: Exception) {}
                                 try { session.close() } catch (_: Exception) {}
@@ -937,7 +1039,7 @@ class SecretCameraService : Service() {
                                     captureSession = null
                                     try { cameraDevice?.close() } catch (_: Exception) {}
                                     cameraDevice = null
-                                    if (scheduleRetryAttempt("audio_start_failed")) {
+                                    if (scheduleRetryAttempt(mySessionId, "audio_start_failed")) {
                                         return
                                     }
                                 }
@@ -950,15 +1052,15 @@ class SecretCameraService : Service() {
                             Log.w(TAG, "🎥 SECRET VIDEO RECORDING STARTED in ${SystemClock.uptimeMillis() - sessionRequestStartMs}ms!")
                         } catch (e: Exception) {
                             Log.e(TAG, "Error starting mediaRecorder or capture request", e)
-                            cleanupAndStopService()
+                            cleanupAndStopService(mySessionId)
                         }
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
                         Log.e(TAG, "Camera session configuration failed")
                         try { session.close() } catch (_: Exception) {}
-                        if (sessionActive && myGen == attemptGen.get()) {
-                            cleanupAndStopService()
+                        if (sessionActive && activeSessionId == mySessionId && myGen == attemptGen.get()) {
+                            cleanupAndStopService(mySessionId)
                         }
                     }
                 },
@@ -966,7 +1068,7 @@ class SecretCameraService : Service() {
             )
         } catch (e: Exception) {
             Log.e(TAG, "Error creating camera capture session", e)
-            cleanupAndStopService()
+            cleanupAndStopService(mySessionId)
         }
     }
 
@@ -981,7 +1083,15 @@ class SecretCameraService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun stopRecordingInternal(exportSynchronously: Boolean = true) {
+    private fun stopRecordingInternal(
+        expectedSessionId: Long = activeSessionId,
+        exportSynchronously: Boolean = true
+    ) {
+        if (expectedSessionId >= 0L && resourcesSessionId != 0L && resourcesSessionId != expectedSessionId) {
+            // A newer session already owns the hardware resources; do not disturb it
+            return
+        }
+        val isCurrentSession = expectedSessionId < 0L || activeSessionId == expectedSessionId
         var fileToExport: File? = null
         var directUriToPublish: Uri? = null
         var directPfdToClose: ParcelFileDescriptor? = null
@@ -1026,9 +1136,11 @@ class SecretCameraService : Service() {
                 }
             }
 
-            sessionActive = false
-            Companion.isSessionActive = false
-            notifyRecordingState(false)
+            if (isCurrentSession) {
+                sessionActive = false
+                Companion.isSessionActive = false
+                notifyRecordingState(false)
+            }
             Log.w(TAG, "⏹️ SECRET VIDEO RECORDING STOPPED (hadStarted=$hadStartedRecorder, stopSucceeded=$stopSucceeded, direct=${directUriToPublish != null})")
 
             val file = currentOutputFile
@@ -1041,7 +1153,7 @@ class SecretCameraService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Error during stopRecordingInternal", e)
         } finally {
-            cleanup()
+            cleanup(expectedSessionId)
         }
 
         // Zero-copy <5ms publish when recorded directly into MediaStore PFD!
@@ -1057,18 +1169,38 @@ class SecretCameraService : Service() {
                     Log.e(TAG, "Failed publishing pending video URI", e)
                 }
             }
-            if (exportSynchronously) publishTask.run() else Thread(publishTask, "SecretCameraPublish").start()
+            if (exportSynchronously) {
+                publishTask.run()
+            } else {
+                val t = Thread({
+                    try {
+                        publishTask.run()
+                    } finally {
+                        if (activeExportThread === Thread.currentThread()) activeExportThread = null
+                    }
+                }, "SecretCameraPublish")
+                activeExportThread = t
+                t.start()
+            }
         } else if (fileToExport != null) {
             // Always export in background thread so service stop & camera release complete in <15ms!
             val appCtx = applicationContext
             val targetFile = fileToExport
-            Thread({
-                exportVideoToGalleryStatic(appCtx, targetFile)
+            val t = Thread({
                 try {
-                    val dir = targetFile.parentFile
-                    if (dir != null) cleanupOrphanedTempFiles(dir)
-                } catch (_: Exception) {}
-            }, "SecretCameraExport").start()
+                    exportVideoToGalleryStatic(appCtx, targetFile)
+                    try {
+                        val dir = targetFile.parentFile
+                        if (dir != null) cleanupOrphanedTempFiles(dir)
+                    } catch (_: Exception) {}
+                } finally {
+                    if (activeExportThread === Thread.currentThread()) {
+                        activeExportThread = null
+                    }
+                }
+            }, "SecretCameraExport")
+            activeExportThread = t
+            t.start()
         }
     }
 
@@ -1078,13 +1210,13 @@ class SecretCameraService : Service() {
     ) {
         val bg = backgroundHandler
         if (bg == null) {
-            stopRecordingInternal(exportSynchronously = false)
+            stopRecordingInternal(expectedSessionId, exportSynchronously = false)
             stopForegroundAndSelfIfCurrent(expectedSessionId, stopStartId)
             return
         }
         bg.post {
             try {
-                stopRecordingInternal(exportSynchronously = true)
+                stopRecordingInternal(expectedSessionId, exportSynchronously = true)
             } finally {
                 stopForegroundAndSelfIfCurrent(expectedSessionId, stopStartId)
             }
@@ -1142,6 +1274,8 @@ class SecretCameraService : Service() {
     }
 
     private fun releaseAttemptResourcesOnly() {
+        disposePendingPrepFuture()
+
         try { captureSession?.close() } catch (_: Exception) {}
         captureSession = null
 
@@ -1176,17 +1310,25 @@ class SecretCameraService : Service() {
         if (leftover != null && leftover.exists() && (!mediaRecorderStarted || leftover.length() == 0L)) {
             try { leftover.delete() } catch (_: Exception) {}
         }
+        resourcesSessionId = 0L
     }
 
-    private fun cleanup() {
+    private fun cleanup(expectedSessionId: Long = activeSessionId) {
+        val isCurrent = expectedSessionId < 0L || activeSessionId == expectedSessionId
+        if (expectedSessionId < 0L || resourcesSessionId == 0L || resourcesSessionId == expectedSessionId) {
+            releaseAttemptResourcesOnly()
+            mediaRecorderStarted = false
+            Companion.isRecorderRunning = false
+        }
+        if (!isCurrent) {
+            // A newer session (N+1) is already active; never wipe its sessionActive, attemptGen, or wakeLock!
+            return
+        }
         stopGravityOrientationSample()
         sessionActive = false
         Companion.isSessionActive = false
         attemptGen.incrementAndGet()
         backgroundHandler?.removeCallbacks(retryOpenRunnable)
-        releaseAttemptResourcesOnly()
-        mediaRecorderStarted = false
-        Companion.isRecorderRunning = false
 
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -1207,9 +1349,9 @@ class SecretCameraService : Service() {
             bg.post {
                 try {
                     if (isRecording || mediaRecorder != null || cameraDevice != null) {
-                        stopRecordingInternal(exportSynchronously = false)
+                        stopRecordingInternal(expectedSessionId = -1L, exportSynchronously = false)
                     } else {
-                        cleanup()
+                        cleanup(expectedSessionId = -1L)
                     }
                 } finally {
                     done.countDown()
@@ -1218,10 +1360,14 @@ class SecretCameraService : Service() {
             try { done.await(1200L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
         } else {
             if (isRecording || mediaRecorder != null || cameraDevice != null) {
-                stopRecordingInternal(exportSynchronously = false)
+                stopRecordingInternal(expectedSessionId = -1L, exportSynchronously = false)
             } else {
-                cleanup()
+                cleanup(expectedSessionId = -1L)
             }
+        }
+        val exportThread = activeExportThread
+        if (exportThread != null && exportThread.isAlive && Thread.currentThread() !== exportThread) {
+            try { exportThread.join(1500L) } catch (_: InterruptedException) {}
         }
         try { prepExecutor?.shutdownNow() } catch (_: Exception) {}
         prepExecutor = null

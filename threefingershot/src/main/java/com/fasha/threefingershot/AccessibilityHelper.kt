@@ -31,6 +31,7 @@ object AccessibilityHelper {
     private val appHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val resetLock = Any()
     private var pendingResetRunnable: Runnable? = null
+    private var pendingResetOnComplete: (() -> Unit)? = null
 
     /**
      * Cross-process safe disk flag so `:main` and `:watchdog` NEVER read stale in-memory
@@ -260,6 +261,13 @@ object AccessibilityHelper {
                             if (next == 0) activeInstaCounts.remove(actKey) else activeInstaCounts[actKey] = next
                             if (ts >= lastInstaStopped) lastInstaStopped = ts
                         }
+                        android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED -> {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                                val next = ((activeInstaCounts[actKey] ?: 1) - 1).coerceAtLeast(0)
+                                if (next == 0) activeInstaCounts.remove(actKey) else activeInstaCounts[actKey] = next
+                                if (ts >= lastInstaStopped) lastInstaStopped = ts
+                            }
+                        }
                     }
                 } else if (event.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED) {
                     val l = pkg.lowercase()
@@ -389,10 +397,16 @@ object AccessibilityHelper {
 
     /** Cancels any pending OFF->ON reset edge (e.g. if user disabled the service or InstaPay opened). */
     fun cancelPendingReset() {
+        val cancelledComplete: (() -> Unit)?
         synchronized(resetLock) {
             pendingResetRunnable?.let { appHandler.removeCallbacks(it) }
             pendingResetRunnable = null
+            cancelledComplete = pendingResetOnComplete
+            pendingResetOnComplete = null
         }
+        try {
+            cancelledComplete?.invoke()
+        } catch (_: Exception) {}
     }
 
     /**
@@ -402,6 +416,7 @@ object AccessibilityHelper {
     fun forceResetAndEnable(
         context: Context,
         @Suppress("UNUSED_PARAMETER") callerHandler: Handler? = null,
+        ignoreInstaPayCheck: Boolean = false,
         onComplete: (() -> Unit)? = null
     ) {
         if (!hasSecureSettingsPermission(context)) {
@@ -412,18 +427,32 @@ object AccessibilityHelper {
         cancelPendingReset()
         setServiceEnabled(appCtx, false, openSettingsFallback = false)
         wakeMainProcess(appCtx)
-        val r = Runnable {
-            synchronized(resetLock) { pendingResetRunnable = null }
+        var r: Runnable? = null
+        r = Runnable {
+            val callback: (() -> Unit)?
+            synchronized(resetLock) {
+                if (pendingResetRunnable !== r) return@Runnable
+                pendingResetRunnable = null
+                callback = pendingResetOnComplete
+                pendingResetOnComplete = null
+            }
             try {
-                if (!isUserManuallyDisabled(appCtx) && !isInstaPayRecentlyInForeground(appCtx)) {
+                if (!isUserManuallyDisabled(appCtx) &&
+                    (ignoreInstaPayCheck || !isInstaPayRecentlyInForeground(appCtx))
+                ) {
                     wakeMainProcess(appCtx)
                     setServiceEnabled(appCtx, true, openSettingsFallback = false)
                 }
             } finally {
-                onComplete?.invoke()
+                try {
+                    callback?.invoke()
+                } catch (_: Exception) {}
             }
         }
-        synchronized(resetLock) { pendingResetRunnable = r }
+        synchronized(resetLock) {
+            pendingResetRunnable = r
+            pendingResetOnComplete = onComplete
+        }
         appHandler.postDelayed(r, 180L)
     }
 }

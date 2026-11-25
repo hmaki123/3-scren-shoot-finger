@@ -30,21 +30,30 @@ class BootReceiver : BroadcastReceiver() {
                 }
 
                 val pendingResult = goAsync()
+                val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+                val finishOnce = {
+                    if (finished.compareAndSet(false, true)) {
+                        try { pendingResult.finish() } catch (_: Exception) {}
+                    }
+                }
+                val mainHandler = Handler(Looper.getMainLooper())
+                // Failsafe: guarantee BroadcastReceiver never leaks PendingResult -> ANR
+                mainHandler.postDelayed({ finishOnce() }, 7000L)
                 val delayMs = if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) 1600L else 250L
-                Handler(Looper.getMainLooper()).postDelayed({
+                mainHandler.postDelayed({
                     try {
                         if (!AccessibilityHelper.isUserManuallyDisabled(appCtx) &&
                             !AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx) &&
                             (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED || !AccessibilityHelper.isServiceBound(appCtx))
                         ) {
                             AccessibilityHelper.forceResetAndEnable(appCtx) {
-                                try { pendingResult.finish() } catch (_: Exception) {}
+                                finishOnce()
                             }
                         } else {
-                            try { pendingResult.finish() } catch (_: Exception) {}
+                            finishOnce()
                         }
                     } catch (_: Exception) {
-                        try { pendingResult.finish() } catch (_: Exception) {}
+                        finishOnce()
                     }
                 }, delayMs)
             }

@@ -72,6 +72,7 @@ class InstaPayWatchdogService : Service() {
     companion object {
         private const val TAG = "InstaPayWatchdog"
         private const val NOTIF_CHANNEL_ID = "fasha_instapay_watchdog"
+        private const val NOTIF_MANUAL_RESUME_CHANNEL_ID = "fasha_instapay_manual_resume"
         private const val NOTIF_ID = 7701
         private const val NOTIF_RESUME_PROMPT_ID = 7702
 
@@ -100,8 +101,11 @@ class InstaPayWatchdogService : Service() {
     private var keepAliveAudioTrack: AudioTrack? = null
     private val stopSilentAudioRunnable = Runnable { stopKeepAliveSilentAudio() }
 
-    private var serviceStartElapsedMs = 0L
-    private var triggerWallTime = 0L
+    @Volatile private var serviceStartElapsedMs = 0L
+    @Volatile private var triggerWallTime = 0L
+    private var isForegroundStarted = false
+    private var lastForegroundHasUsage = false
+    private var lastForegroundHasSecureSettings = false
 
     @Volatile private var hasSeenInstaPayActive = false
     @Volatile private var persistedSeenInstaActive = false
@@ -172,7 +176,11 @@ class InstaPayWatchdogService : Service() {
         super.onCreate()
         Log.w(TAG, "InstaPayWatchdog (:watchdog) onCreate")
         ensurePoller()
-        startForegroundNotification(hasUsageAccess = AccessibilityHelper.hasUsageStatsPermission(this))
+        if (!startForegroundNotification(hasUsageAccess = AccessibilityHelper.hasUsageStatsPermission(this))) {
+            Log.e(TAG, "Unable to enter foreground in onCreate; stopping cleanly")
+            stopSelf()
+            return
+        }
         registerWatchdogReceivers()
     }
 
@@ -180,8 +188,19 @@ class InstaPayWatchdogService : Service() {
         val action = intent?.action
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val hasUsage = AccessibilityHelper.hasUsageStatsPermission(this)
-        // Always satisfy startForegroundService() contract immediately before any branch can stopSelf()
-        startForegroundNotification(hasUsageAccess = hasUsage)
+        val hasSecureSettings = AccessibilityHelper.hasSecureSettingsPermission(this)
+        // Only invoke startForeground() if not already started (avoids duplicate cold-start call)
+        // or if notification text/intent needs updating due to permission changes.
+        if (!isForegroundStarted ||
+            lastForegroundHasUsage != hasUsage ||
+            lastForegroundHasSecureSettings != hasSecureSettings
+        ) {
+            if (!startForegroundNotification(hasUsageAccess = hasUsage)) {
+                Log.e(TAG, "Unable to enter foreground in onStartCommand; stopping cleanly")
+                cleanupAndStop()
+                return START_NOT_STICKY
+            }
+        }
 
         if (action == ACTION_CANCEL_WATCH) {
             AccessibilityHelper.setWatchdogActive(this, false)
@@ -192,7 +211,7 @@ class InstaPayWatchdogService : Service() {
         if (action == ACTION_FORCE_RESTORE) {
             Log.w(TAG, "User tapped notification -> forcing immediate restore")
             AccessibilityHelper.setWatchdogActive(this, false)
-            if (!AccessibilityHelper.hasSecureSettingsPermission(applicationContext)) {
+            if (!hasSecureSettings) {
                 try {
                     sendBroadcast(
                         Intent(AccessibilityHelper.ACTION_RESUME_FROM_INSTAPAY_DORMANT).apply {
@@ -202,13 +221,7 @@ class InstaPayWatchdogService : Service() {
                     )
                 } catch (_: Exception) {}
                 if (!AccessibilityHelper.isServiceBound(applicationContext)) {
-                    try {
-                        startActivity(
-                            Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                        )
-                    } catch (_: Exception) {}
+                    showManualResumeNotification()
                 }
                 cleanupAndStop()
                 return START_NOT_STICKY
@@ -368,8 +381,8 @@ class InstaPayWatchdogService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun startForegroundNotification(hasUsageAccess: Boolean) {
-        try {
+    private fun startForegroundNotification(hasUsageAccess: Boolean): Boolean {
+        return try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
@@ -386,21 +399,35 @@ class InstaPayWatchdogService : Service() {
                 nm.createNotificationChannel(channel)
             }
 
-            val restoreIntent = Intent(this, InstaPayWatchdogService::class.java).apply {
-                action = ACTION_FORCE_RESTORE
-            }
-            val restorePi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(
-                    this,
-                    7702,
-                    restoreIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
+            val hasSecureSettings = AccessibilityHelper.hasSecureSettingsPermission(this)
+            val contentPi = if (hasSecureSettings) {
+                val restoreIntent = Intent(this, InstaPayWatchdogService::class.java).apply {
+                    action = ACTION_FORCE_RESTORE
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    PendingIntent.getForegroundService(
+                        this,
+                        7702,
+                        restoreIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                } else {
+                    PendingIntent.getService(
+                        this,
+                        7702,
+                        restoreIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                }
             } else {
-                PendingIntent.getService(
+                // Direct Activity PendingIntent avoids Android 12-16 notification trampoline restrictions
+                val settingsIntent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                PendingIntent.getActivity(
                     this,
-                    7702,
-                    restoreIntent,
+                    7703,
+                    settingsIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             }
@@ -422,7 +449,7 @@ class InstaPayWatchdogService : Service() {
                 .setSmallIcon(R.drawable.ic_tile_screenshot)
                 .setContentTitle(getString(R.string.app_name))
                 .setContentText(text)
-                .setContentIntent(restorePi)
+                .setContentIntent(contentPi)
                 .setOngoing(true)
                 .build()
 
@@ -437,8 +464,13 @@ class InstaPayWatchdogService : Service() {
             } else {
                 startForeground(NOTIF_ID, notification)
             }
+            isForegroundStarted = true
+            lastForegroundHasUsage = hasUsageAccess
+            lastForegroundHasSecureSettings = hasSecureSettings
+            true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to startForeground watchdog notification", e)
+            false
         }
     }
 
@@ -447,11 +479,11 @@ class InstaPayWatchdogService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
-                    NOTIF_CHANNEL_ID,
-                    getString(R.string.notif_watchdog_channel),
+                    NOTIF_MANUAL_RESUME_CHANNEL_ID,
+                    getString(R.string.notif_watchdog_resume_title),
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = getString(R.string.notif_watchdog_desc)
+                    description = getString(R.string.notif_watchdog_resume_text)
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
@@ -466,7 +498,7 @@ class InstaPayWatchdogService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this, NOTIF_CHANNEL_ID)
+                Notification.Builder(this, NOTIF_MANUAL_RESUME_CHANNEL_ID)
             } else {
                 @Suppress("DEPRECATION")
                 Notification.Builder(this)
@@ -888,6 +920,7 @@ class InstaPayWatchdogService : Service() {
     private fun cleanupAndStop() {
         if (isCleaningUp) return
         isCleaningUp = true
+        isForegroundStarted = false
         cancelHeartbeat()
         AccessibilityHelper.setWatchdogActive(this, false)
         releaseLocalResources()

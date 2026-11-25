@@ -181,6 +181,27 @@ internal object OppoScreenshotAnimationMath {
         return IntRectBounds(left, top, right, bottom)
     }
 
+    internal class MutableOppoEffectFrameState {
+        var cardLeft: Float = 0f
+        var cardTop: Float = 0f
+        var cardRight: Float = 0f
+        var cardBottom: Float = 0f
+        var borderThicknessPx: Float = 0f
+        var outerRadiusPx: Float = 0f
+        var innerRadiusPx: Float = 0f
+        var scrimAlpha: Int = 0
+        var shadowAlpha: Int = 0
+        var shadowOffsetYPx: Float = 0f
+        var shadowSpreadPx: Float = 0f
+        var edgeFlashAlpha: Int = 0
+        var edgeFlashStrokePx: Float = 0f
+        var shutterFlashAlpha: Int = 0
+        var frameWhiteMix: Float = 0f
+        var sheenAlpha: Int = 0
+        var sheenSlide: Float = 0f
+        var srcCropProgress: Float = 0f
+    }
+
     fun evaluateFrame(
         progress: Float,
         screenW: Float,
@@ -188,6 +209,38 @@ internal object OppoScreenshotAnimationMath {
         density: Float,
         metrics: FloatingPreviewMetrics
     ): OppoEffectFrameState {
+        val out = MutableOppoEffectFrameState()
+        evaluateFrameInto(progress, screenW, screenH, density, metrics, out)
+        return OppoEffectFrameState(
+            cardLeft = out.cardLeft,
+            cardTop = out.cardTop,
+            cardRight = out.cardRight,
+            cardBottom = out.cardBottom,
+            borderThicknessPx = out.borderThicknessPx,
+            outerRadiusPx = out.outerRadiusPx,
+            innerRadiusPx = out.innerRadiusPx,
+            scrimAlpha = out.scrimAlpha,
+            shadowAlpha = out.shadowAlpha,
+            shadowOffsetYPx = out.shadowOffsetYPx,
+            shadowSpreadPx = out.shadowSpreadPx,
+            edgeFlashAlpha = out.edgeFlashAlpha,
+            edgeFlashStrokePx = out.edgeFlashStrokePx,
+            shutterFlashAlpha = out.shutterFlashAlpha,
+            frameWhiteMix = out.frameWhiteMix,
+            sheenAlpha = out.sheenAlpha,
+            sheenSlide = out.sheenSlide,
+            srcCropProgress = out.srcCropProgress
+        )
+    }
+
+    internal fun evaluateFrameInto(
+        progress: Float,
+        screenW: Float,
+        screenH: Float,
+        density: Float,
+        metrics: FloatingPreviewMetrics,
+        out: MutableOppoEffectFrameState
+    ) {
         val p = progress.coerceIn(0f, 1f)
         val w = screenW.coerceAtLeast(1f)
         val h = screenH.coerceAtLeast(1f)
@@ -310,26 +363,24 @@ internal object OppoScreenshotAnimationMath {
             0
         }
 
-        return OppoEffectFrameState(
-            cardLeft = cardLeft,
-            cardTop = cardTop,
-            cardRight = cardRight,
-            cardBottom = cardBottom,
-            borderThicknessPx = borderPx,
-            outerRadiusPx = outerRadius,
-            innerRadiusPx = innerRadius,
-            scrimAlpha = scrimAlpha,
-            shadowAlpha = shadowAlpha,
-            shadowOffsetYPx = shadowOffsetYPx,
-            shadowSpreadPx = shadowSpreadPx,
-            edgeFlashAlpha = edgeFlashAlpha,
-            edgeFlashStrokePx = edgeFlashStrokePx,
-            shutterFlashAlpha = shutterFlashAlpha,
-            frameWhiteMix = frameWhiteMix,
-            sheenAlpha = sheenAlpha,
-            sheenSlide = sheenU,
-            srcCropProgress = glideT
-        )
+        out.cardLeft = cardLeft
+        out.cardTop = cardTop
+        out.cardRight = cardRight
+        out.cardBottom = cardBottom
+        out.borderThicknessPx = borderPx
+        out.outerRadiusPx = outerRadius
+        out.innerRadiusPx = innerRadius
+        out.scrimAlpha = scrimAlpha
+        out.shadowAlpha = shadowAlpha
+        out.shadowOffsetYPx = shadowOffsetYPx
+        out.shadowSpreadPx = shadowSpreadPx
+        out.edgeFlashAlpha = edgeFlashAlpha
+        out.edgeFlashStrokePx = edgeFlashStrokePx
+        out.shutterFlashAlpha = shutterFlashAlpha
+        out.frameWhiteMix = frameWhiteMix
+        out.sheenAlpha = sheenAlpha
+        out.sheenSlide = sheenU
+        out.srcCropProgress = glideT
     }
 
     fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
@@ -452,6 +503,7 @@ internal class OppoScreenshotEffectView(
     private val shadowRect = RectF()
     private val edgeRect = RectF()
     private val innerClipPath = Path()
+    private val frameState = OppoScreenshotAnimationMath.MutableOppoEffectFrameState()
 
     // Exact match to bg_screenshot_frame (#F80B0E16) for zero-seam handoff
     private val obsidianFrameR = 0x0B
@@ -484,12 +536,14 @@ internal class OppoScreenshotEffectView(
         val w = width.toFloat()
         val h = height.toFloat()
 
-        val state = OppoScreenshotAnimationMath.evaluateFrame(
+        val state = frameState
+        OppoScreenshotAnimationMath.evaluateFrameInto(
             progress = progress,
             screenW = w,
             screenH = h,
             density = density,
-            metrics = previewMetrics
+            metrics = previewMetrics,
+            out = state
         )
 
         // 1. Soft dark backdrop scrim for 3D separation during lift & early flight
