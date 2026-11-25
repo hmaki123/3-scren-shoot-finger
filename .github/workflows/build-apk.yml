@@ -86,10 +86,14 @@ jobs:
           fi
 
       - name: Mirror APK to Public Releases Repo (if token configured)
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.RELEASES_PUSH_TOKEN != ''
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.RELEASES_PUSH_TOKEN }}
         run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "RELEASES_PUSH_TOKEN not set; skipping automatic public mirror."
+            exit 0
+          fi
           PUBLIC_REPO="hmaki123/3-scren-shoot-finger-releases"
           TAG="latest"
           COMMIT_SHORT="${GITHUB_SHA::7}"
