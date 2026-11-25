@@ -374,6 +374,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private var audioPlaybackCallback: AudioManager.AudioPlaybackCallback? = null
     private val rearmScreenOffRunnable = Runnable {
         if (isInstaPayPaused) return@Runnable
+        ThreeFingerPreferences.ensureLoaded(this)
+        if (!ThreeFingerPreferences.secretCameraEnabled && !isSecretCameraCurrentlyRecording()) return@Runnable
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
         val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
         if (pm?.isInteractive == false && am != null && !isExternalMusicPlaying(am)) {
@@ -638,7 +640,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     // ── MediaSession + VolumeProvider: ONLY active when screen is OFF ──
     // Deactivated immediately when screen is ON so it NEVER conflicts with smartwatches (Mi Fitness),
     // Bluetooth headsets, or Android system media controls.
-    private var mediaSession: android.media.session.MediaSession? = null
+    @Volatile private var mediaSession: android.media.session.MediaSession? = null
     private var lastObservedVolume = -1
     @Volatile private var lastMaxVolBroadcastUptime = 0L
     private var volumeChangedReceiver: BroadcastReceiver? = null
@@ -785,13 +787,13 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         }
                     } catch (_: Exception) {}
                 }
-                Intent.ACTION_SCREEN_ON -> {
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_DREAMING_STOPPED -> {
                     lastScreenOnTime = SystemClock.elapsedRealtime()
                     if (!isInstaPayPaused && !isTranMonitorAlive()) {
                         registerTranThreeFingerMonitor()
                     }
                     val pmImmediate = getSystemService(POWER_SERVICE) as? PowerManager
-                    Log.w(TAG, "Screen ON (interactive=${pmImmediate?.isInteractive}, tapCount=$volUpTripleCount, isRecording=${isSecretCameraCurrentlyRecording()})")
+                    Log.w(TAG, "Screen ON / Dream stopped (action=${intent.action}, interactive=${pmImmediate?.isInteractive}, tapCount=$volUpTripleCount, isRecording=${isSecretCameraCurrentlyRecording()})")
                     if (pmImmediate?.isInteractive != false) {
                         disableScreenOffVolumeCapture()
                     }
@@ -956,6 +958,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     addAction(Intent.ACTION_SCREEN_ON)
                     addAction(Intent.ACTION_USER_PRESENT)
                     addAction(Intent.ACTION_DREAMING_STARTED)
+                    addAction(Intent.ACTION_DREAMING_STOPPED)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     registerReceiver(screenStateReceiver, screenFilter, Context.RECEIVER_EXPORTED)
@@ -1303,6 +1306,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     private fun performSingleVolumeStep(keyCode: Int) {
         try {
+            if (mediaSession != null) {
+                val pm = getSystemService(POWER_SERVICE) as? PowerManager
+                if (pm?.isInteractive != false) {
+                    disableScreenOffVolumeCapture()
+                }
+            }
             val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it } ?: return
             val direction = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
                 AudioManager.ADJUST_RAISE
@@ -1429,6 +1438,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
         val isInteractive = pm?.isInteractive == true
+        if (isInteractive && mediaSession != null) {
+            disableScreenOffVolumeCapture()
+        }
         val km = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager
         val isLocked = km?.isKeyguardLocked == true || !isInteractive
         val passThroughForCamera = isInteractive && shouldPassThroughVolumeForCamera()
@@ -1633,8 +1645,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     // Routes hardware Volume Up presses directly to handleSecretVolumeUpSteps while screen is dark.
     // Immediately stopped when screen turns ON so the volume slider is 100% native when screen is on.
     private fun startMediaSessionVolumeControl() {
+        ThreeFingerPreferences.ensureLoaded(this)
+        if (!ThreeFingerPreferences.secretCameraEnabled && !isSecretCameraCurrentlyRecording()) return
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
-        if (pm?.isInteractive == true) return
+        if (pm?.isInteractive != false) return
         val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
         if (am != null && isExternalMusicPlaying(am) && !isSecretCameraCurrentlyRecording()) return
         mediaSession?.let { existing ->
@@ -1687,6 +1701,25 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     android.media.VolumeProvider.VOLUME_CONTROL_RELATIVE, 100, 50
                 ) {
                     override fun onAdjustVolume(direction: Int) {
+                        val pmNow = getSystemService(POWER_SERVICE) as? PowerManager
+                        if (pmNow?.isInteractive == true) {
+                            Log.w(TAG, "Stale screen-off MediaSession intercepted volume while screen ON -> releasing immediately")
+                            handler.postAtFrontOfQueue {
+                                disableScreenOffVolumeCapture()
+                                if (direction != 0) {
+                                    try {
+                                        val mgr = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
+                                        val step = if (direction > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                                        mgr?.adjustSuggestedStreamVolume(
+                                            step,
+                                            AudioManager.USE_DEFAULT_STREAM_TYPE,
+                                            AudioManager.FLAG_SHOW_UI
+                                        )
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                            return
+                        }
                         Log.w(TAG, "MediaSession VolumeProvider.onAdjustVolume: direction=$direction")
                         setCurrentVolume(50)
                         if (direction > 0) { // Volume UP
@@ -1715,11 +1748,33 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     private fun stopMediaSessionVolumeControl() {
-        try {
-            mediaSession?.isActive = false
-            mediaSession?.release()
-        } catch (_: Exception) {}
+        val session = mediaSession
         mediaSession = null
+        if (session == null) return
+        try {
+            val stoppedState = android.media.session.PlaybackState.Builder()
+                .setActions(0L)
+                .setState(
+                    android.media.session.PlaybackState.STATE_STOPPED,
+                    0L,
+                    0f,
+                    SystemClock.elapsedRealtime()
+                )
+                .build()
+            session.setPlaybackState(stoppedState)
+        } catch (_: Exception) {}
+        try {
+            session.setPlaybackToLocal(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+        } catch (_: Exception) {}
+        try {
+            session.isActive = false
+            session.release()
+        } catch (_: Exception) {}
     }
 
 
@@ -1822,6 +1877,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || isInstaPayPaused) return
+        if (mediaSession != null) {
+            val pm = getSystemService(POWER_SERVICE) as? PowerManager
+            if (pm?.isInteractive == true) {
+                disableScreenOffVolumeCapture()
+            }
+        }
         val pkg = event.packageName?.toString() ?: ""
         if (pkg == packageName) return
 
@@ -3550,11 +3611,13 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     cm.setPrimaryClip(clip)
                     val mime = if (clip.description.mimeTypeCount > 0) clip.description.getMimeType(0) else "unknown"
                     Log.w(TAG, "📋 Screenshot copied to clipboard: uri=$uri mime=$mime")
-                    showCopiedScreenshotPopup(
-                        previewBitmap = shotBitmaps.displayBitmap,
-                        messageResId = R.string.popup_screenshot_copied,
-                        isSuccess = true
-                    )
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        showCopiedScreenshotPopup(
+                            previewBitmap = shotBitmaps.displayBitmap,
+                            messageResId = R.string.popup_screenshot_copied,
+                            isSuccess = true
+                        )
+                    }
                 } catch (t: Throwable) {
                     Log.e(TAG, "ClipboardManager.setPrimaryClip failed", t)
                     showCopiedScreenshotPopup(null, R.string.popup_screenshot_copy_failed, isSuccess = false)

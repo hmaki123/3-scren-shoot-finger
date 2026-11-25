@@ -422,11 +422,13 @@ class CropScreenshotActivity : AppCompatActivity() {
                             Log.e(TAG, "ClipboardManager.setPrimaryClip failed in editor", e)
                         }
                     }
-                    Toast.makeText(
-                        appContext,
-                        appContext.getString(if (copiedOk) R.string.popup_screenshot_copied else R.string.popup_screenshot_copy_failed),
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    if (!copiedOk || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        Toast.makeText(
+                            appContext,
+                            appContext.getString(if (copiedOk) R.string.popup_screenshot_copied else R.string.popup_screenshot_copy_failed),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                     if (!isFinishing && !isDestroyed) {
                         if (copiedOk) fastExit() else setExportBusy(false)
                     }

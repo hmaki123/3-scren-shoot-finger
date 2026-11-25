@@ -712,7 +712,9 @@ class ScreenLensOverlayView(
         }
         callbacks.onCopyText(text, message)
         confirmHaptic()
-        showStatusPill("✓  $message", success = true)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            showStatusPill("✓  $message", success = true)
+        }
     }
 
     fun showScanningState() {
