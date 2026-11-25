@@ -1,6 +1,7 @@
 package com.fasha.threefingershot
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -15,6 +16,7 @@ import android.provider.Settings
 import android.view.View
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatButton
@@ -71,6 +73,24 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         promptedUsageThisSession = savedInstanceState?.getBoolean(KEY_PROMPTED_USAGE, false) == true
+
+        // Hide all app tasks from Recents (including any reused task across APK updates) so
+        // OEM Recents swipe / "Clear All" (e.g. XOS / HiOS) never force-stops the background service.
+        try {
+            (getSystemService(ACTIVITY_SERVICE) as? ActivityManager)?.appTasks?.forEach { task ->
+                try { task.setExcludeFromRecents(true) } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                try {
+                    finishAndRemoveTask()
+                } catch (_: Exception) {
+                    finish()
+                }
+            }
+        })
 
         // Edge-to-edge Obsidian Glass system bars
         WindowCompat.setDecorFitsSystemWindows(window, false)
