@@ -200,4 +200,13 @@
     <string name="lens_err_email">Could not open email app</string>
     <string name="lens_err_whatsapp">Could not open WhatsApp</string>
     <string name="lens_currency_egp">EGP</string>
+    <string name="section_lens_studio">SMART TRANSLATION STUDIO</string>
+    <string name="lens_studio_title">Smart Screen Lens</string>
+    <string name="lens_studio_pair">EN / Auto ➔ AR</string>
+    <string name="lens_studio_subtitle">Swipe 3 fingers up anywhere to translate screen text in-place at exact 1:1 font size while protecting Arabic text.</string>
+    <string name="lens_feat_fontsize">✦ Exact 1:1 Font Size</string>
+    <string name="lens_feat_arabic_guard">✦ Arabic Text Shield</string>
+    <string name="lens_feat_entities">✦ Phones &amp; EGP Prices</string>
+    <string name="lens_feat_offline">✦ Hybrid Online + Offline</string>
+    <string name="lens_btn_launch_now">Launch Smart Lens Now</string>
 </resources>

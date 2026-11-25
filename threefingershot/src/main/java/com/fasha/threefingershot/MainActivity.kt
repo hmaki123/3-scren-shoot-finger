@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rowCtrlLens: View
     private lateinit var badgeCtrlLens: TextView
+    private lateinit var btnLaunchSmartLens: AppCompatButton
     private lateinit var rowCtrlVolume: View
     private lateinit var badgeCtrlVolume: TextView
     private lateinit var rowCtrlSecretCam: View
@@ -112,6 +113,7 @@ class MainActivity : AppCompatActivity() {
 
         rowCtrlLens = findViewById(R.id.rowCtrlLens)
         badgeCtrlLens = findViewById(R.id.badgeCtrlLens)
+        btnLaunchSmartLens = findViewById(R.id.btnLaunchSmartLens)
         rowCtrlVolume = findViewById(R.id.rowCtrlVolume)
         badgeCtrlVolume = findViewById(R.id.badgeCtrlVolume)
         rowCtrlSecretCam = findViewById(R.id.rowCtrlSecretCam)
@@ -136,6 +138,21 @@ class MainActivity : AppCompatActivity() {
         rowCtrlLens.setOnClickListener {
             ThreeFingerPreferences.setSmartLensSwipeUpEnabled(this, !ThreeFingerPreferences.smartLensSwipeUpEnabled)
             updateControlsUi()
+        }
+        btnLaunchSmartLens.setOnClickListener {
+            val svc = ThreeFingerAccessibilityService.instance
+            if (svc == null || !AccessibilityHelper.isServiceBound(this)) {
+                enableAccessibilityService()
+            } else {
+                if (!ThreeFingerPreferences.smartLensSwipeUpEnabled) {
+                    ThreeFingerPreferences.setSmartLensSwipeUpEnabled(this, true)
+                    updateControlsUi()
+                }
+                moveTaskToBack(true)
+                uiHandler.postDelayed({
+                    ThreeFingerAccessibilityService.instance?.triggerSmartScreenLens("Studio Launch")
+                }, 420L)
+            }
         }
         rowCtrlVolume.setOnClickListener {
             ThreeFingerPreferences.setVolumeShortcutEnabled(this, !ThreeFingerPreferences.volumeShortcutEnabled)

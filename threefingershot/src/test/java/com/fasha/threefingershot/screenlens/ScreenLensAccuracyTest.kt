@@ -138,13 +138,30 @@ class ScreenLensAccuracyTest {
             )
         )
 
-        // 4. Arabic-as-Latin OCR gibberish detector splits noise off mixed lines while keeping real English
-        assertTrue(engine.isLikelyArabicAsLatinOcrNoiseToken("jtsl"))
-        assertTrue(engine.isLikelyArabicAsLatinOcrNoiseToken("oJl"))
-        assertFalse(engine.isLikelyArabicAsLatinOcrNoiseToken("Settings"))
-        assertFalse(engine.isLikelyArabicAsLatinOcrNoiseToken("PDF"))
+        // 4. Arabic-as-Latin OCR gibberish detector splits ALL calligraphy hallucinations (even vowel-bearing!)
+        //    off mixed lines while keeping 100% of real English words & camelCase brands
+        for (arHallucination in listOf(
+            "jtsl", "oJl", "aJl", "oJall", "aJall", "uall", "sall", "alall",
+            "Jlasil", "Lils", "cill", "dlJl", "Jli", "alll", "loli"
+        )) {
+            assertTrue("Expected Arabic hallucination '$arHallucination' flagged", engine.isLikelyArabicAsLatinOcrNoiseToken(arHallucination))
+        }
+        for (realWord in listOf(
+            "Settings", "PDF", "Call", "All", "Will", "Skill", "Full", "Scroll",
+            "Online", "File", "Time", "Offer", "Special", "YouTube", "WhatsApp", "iPhone", "PayPal", "InstaPay"
+        )) {
+            assertFalse("Expected real word '$realWord' NOT flagged", engine.isLikelyArabicAsLatinOcrNoiseToken(realWord))
+        }
 
-        // 5. Mixed Arabic + Latin run splitter preserves exact Arabic spans untouched
+        // Full Arabic sentence misread as vowel-containing Latin tokens must NEVER be considered translatable English
+        assertFalse(engine.isTranslatableText("bais lia Jlasil alall Lils oJall"))
+        assertFalse(engine.hasMultipleClearEnglishWords("bais lia Jlasil alall Lils oJall"))
+
+        // 5. Accessibility repair strips adjacent Arabic words so existing Arabic is NEVER duplicated into English blocks
+        assertEquals("John Smith", engine.stripArabicTokensForLatinRepair("من: John Smith"))
+        assertEquals("Limited Offer", engine.stripArabicTokensForLatinRepair("السعر النهائي: Limited Offer اليوم"))
+
+        // 6. Mixed Arabic + Latin run splitter preserves exact Arabic spans untouched
         val runs = ScreenTranslationEngine.splitMixedArabicAndLatinRuns("سعر الموبايل iPhone 15 ممتاز")
         assertTrue(runs.any { it.second && it.first.contains("سعر الموبايل") })
         assertTrue(runs.any { !it.second && it.first.contains("iPhone") })

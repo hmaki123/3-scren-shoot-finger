@@ -200,4 +200,13 @@
     <string name="lens_err_email">تعذّر فتح تطبيق البريد</string>
     <string name="lens_err_whatsapp">تعذّر فتح واتساب</string>
     <string name="lens_currency_egp">ج.م</string>
+    <string name="section_lens_studio">استوديو الترجمة الفورية</string>
+    <string name="lens_studio_title">العدسة الذكية للشاشة</string>
+    <string name="lens_studio_pair">EN ➔ عربي</string>
+    <string name="lens_studio_subtitle">اسحب بـ 3 أصابع للأعلى على أي شاشة لترجمة النصوص فوراً في مكانها بنفس مقاس الخط مع حماية تامة للنص العربي.</string>
+    <string name="lens_feat_fontsize">✦ مقاس خط مطابق 1:1</string>
+    <string name="lens_feat_arabic_guard">✦ حماية العربي المجاور</string>
+    <string name="lens_feat_entities">✦ أسعار ج.م وأرقام وواتساب</string>
+    <string name="lens_feat_offline">✦ أونلاين طلقة + أوفلاين</string>
+    <string name="lens_btn_launch_now">جرّب العدسة الذكية الآن</string>
 </resources>

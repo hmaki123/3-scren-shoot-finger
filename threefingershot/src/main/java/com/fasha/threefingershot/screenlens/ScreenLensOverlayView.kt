@@ -73,39 +73,49 @@ class ScreenLensOverlayView(
         fun onDismiss()
     }
 
-    // Unified Obsidian Glass & Outline-Only Palette (zero neon, zero box borders)
-    private val colSurfaceGlass = Color.parseColor("#F0111622")
-    private val colCardInner = Color.parseColor("#DD0C101A")
-    private val colActiveBorder = Color.parseColor("#D0D8E8")
-    private val colSubtleBorder = Color.parseColor("#2A344B")
+    // 2026 Aurora Sapphire & Cyber-Cyan Lens Palette
+    private val colAuroraTop = Color.parseColor("#F6080E1E")
+    private val colAuroraBot = Color.parseColor("#F60E1A32")
+    private val colSurfaceGlass = Color.parseColor("#F4091020")
+    private val colCardInner = Color.parseColor("#E60D1629")
+    private val colAuroraRim = Color.parseColor("#5238BDF8")
+    private val colActiveBorder = Color.parseColor("#7DD3FC")
+    private val colSubtleBorder = Color.parseColor("#293B59")
+    private val colCyanGlowStart = Color.parseColor("#0EA5E9")
+    private val colCyanGlowEnd = Color.parseColor("#2563EB")
+    private val colCyanAccent = Color.parseColor("#38BDF8")
     private val colTextPrimary = Color.parseColor("#F8FAFC")
     private val colTextSecondary = Color.parseColor("#CBD5E1")
     private val colTextMuted = Color.parseColor("#94A3B8")
-    private val colEmeraldBorder = Color.parseColor("#8810B981")
-    private val colEmeraldFill = Color.parseColor("#1810B981")
+    private val colEmeraldBorder = Color.parseColor("#7710B981")
+    private val colEmeraldFill = Color.parseColor("#2010B981")
     private val colEmeraldText = Color.parseColor("#6EE7B7")
-    private val colDangerFill = Color.parseColor("#1AEF4444")
-    private val colDangerBorder = Color.parseColor("#88EF4444")
-    private val colDangerText = Color.parseColor("#FCA5A5")
-    private val colSelectHighlight = Color.parseColor("#4460A5FA")
-    private val colSelectHandle = Color.parseColor("#FF60A5FA")
+    private val colDangerFill = Color.parseColor("#26F43F5E")
+    private val colDangerBorder = Color.parseColor("#77F43F5E")
+    private val colDangerText = Color.parseColor("#FDA4AF")
+    private val colSelectHighlight = Color.parseColor("#4238BDF8")
+    private val colSelectHandle = Color.parseColor("#FF06B6D4")
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
     private fun dpF(v: Float): Float = v * density
 
     private val lensCanvas: LensCanvasView
+    private val statusBannerCard: LinearLayout
+    private val statusPulseDot: View
     private val statusToastPill: TextView
 
-    // Native-style Floating Selection Context Menu (Copy | Original | All | Share | Search)
+    // Native-style Floating Aurora Selection Capsule (Copy | Original | All | Share | Search)
     private val selectionActionBar: LinearLayout
 
-    // Compact Draggable Floating Mini-Pill with ↑ / ↓ Scroll Controls
+    // Redesigned Aurora Stadium Capsule Dock
     private val floatingPill: LinearLayout
-    private val compareBtn: TextView
-    private val entitiesToggleBtn: TextView
+    private val segTabArabic: TextView
+    private val segTabOriginal: TextView
+    private val entitiesToggleBtn: LinearLayout
+    private val entitiesToggleLabel: TextView
 
-    // Expandable Smart Entities Popover (Phones / EGP Prices / Links / Emails / Codes)
+    // Expandable Smart Entities Sheet (Phones / EGP Prices / Links / Emails / Codes)
     private val entitiesPopoverCard: LinearLayout
     private val entitiesPopoverHeaderTv: TextView
     private val entitiesScrollView: ScrollView
@@ -123,7 +133,7 @@ class ScreenLensOverlayView(
         isFocusable = true
         isFocusableInTouchMode = true
         layoutDirection = LAYOUT_DIRECTION_LTR
-        setBackgroundColor(Color.parseColor("#FF07090F"))
+        setBackgroundColor(Color.parseColor("#FF060912"))
 
         // 1. Full-screen seamless native translated canvas with word/paragraph selection
         lensCanvas = LensCanvasView(context).apply {
@@ -131,32 +141,46 @@ class ScreenLensOverlayView(
         }
         addView(lensCanvas)
 
-        // 2. Quiet status pill (hidden during scan; only shows brief message on empty/error)
-        statusToastPill = TextView(context).apply {
-            text = ""
-            setTextColor(colTextPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
+        // 2. Top Aurora AI Lens Capsule (glowing dot + EN->AR badge + status message)
+        statusBannerCard = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            setPadding(dp(16), dp(7), dp(16), dp(7))
-            background = glassRoundedDrawable(colSurfaceGlass, colActiveBorder, dpF(999f), dpF(1.1f))
+            elevation = dpF(14f)
+            setPadding(dp(12), dp(7), dp(15), dp(7))
+            background = auroraGradientDrawable(colAuroraTop, colAuroraBot, colAuroraRim, dpF(999f), dpF(1.2f))
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 topMargin = topInsetPx + dp(10)
             }
         }
-        addView(statusToastPill)
+        statusPulseDot = View(context).apply {
+            background = solidPillDrawable(colCyanAccent, dpF(999f))
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                marginEnd = dp(8)
+            }
+        }
+        statusBannerCard.addView(statusPulseDot)
+        statusToastPill = TextView(context).apply {
+            text = ""
+            setTextColor(colTextPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 1
+        }
+        statusBannerCard.addView(statusToastPill)
+        addView(statusBannerCard)
 
-        // 3. Unified Obsidian Deck Selection Bar (Copy | Original | All | Share | Search)
+        // 3. Aurora Stadium Selection Capsule (Copy | Original | All | Share | Search)
         selectionActionBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = if (isArabicLocale()) LAYOUT_DIRECTION_RTL else LAYOUT_DIRECTION_LTR
             visibility = View.GONE
-            elevation = dpF(16f)
-            background = glassRoundedDrawable(Color.parseColor("#F50C111E"), Color.parseColor("#3B4B6B"), dpF(16f), dpF(1.2f))
-            setPadding(dp(7), dp(6), dp(7), dp(6))
+            elevation = dpF(18f)
+            background = auroraGradientDrawable(colAuroraTop, colAuroraBot, colAuroraRim, dpF(999f), dpF(1.25f))
+            setPadding(dp(6), dp(5), dp(6), dp(5))
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.TOP or Gravity.START
             }
@@ -182,27 +206,35 @@ class ScreenLensOverlayView(
             val txt = lensCanvas.getSelectedText(preferTranslated = showTranslated)
             if (txt.isNotEmpty()) callbacks.onShareText(txt)
         })
-        selectionActionBar.addView(makeSelectionMenuBtn(context.getString(R.string.lens_btn_search)) {
+        selectionActionBar.addView(makeSelectionMenuBtn(context.getString(R.string.lens_btn_search), isLast = true) {
             val txt = lensCanvas.getSelectedText(preferTranslated = showTranslated)
             if (txt.isNotEmpty()) callbacks.onSearchWeb(txt)
         })
         addView(selectionActionBar)
 
-        // 4. Expandable Smart Entities Card (Phones / EGP Prices / Links / Emails / Codes)
+        // 4. Redesigned Aurora Glass Extracted Data Sheet (Phones / EGP Prices / Links / Emails / Codes)
         entitiesPopoverCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = if (isArabicLocale()) LAYOUT_DIRECTION_RTL else LAYOUT_DIRECTION_LTR
             visibility = View.GONE
-            elevation = dpF(14f)
-            background = glassRoundedDrawable(Color.parseColor("#F50C111E"), Color.parseColor("#3B4B6B"), dpF(18f), dpF(1.2f))
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            elevation = dpF(18f)
+            background = auroraGradientDrawable(colAuroraTop, colAuroraBot, colAuroraRim, dpF(24f), dpF(1.25f))
+            setPadding(dp(15), dp(10), dp(15), dp(14))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM
-                bottomMargin = bottomInsetPx + dp(74)
+                bottomMargin = bottomInsetPx + dp(72)
                 marginStart = dp(12)
                 marginEnd = dp(12)
             }
         }
+        // Subtle top sheet handle accent
+        entitiesPopoverCard.addView(View(context).apply {
+            background = solidPillDrawable(Color.parseColor("#447DD3FC"), dpF(999f))
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(10)
+            }
+        })
         val entHeaderRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -210,7 +242,7 @@ class ScreenLensOverlayView(
         }
         entitiesPopoverHeaderTv = TextView(context).apply {
             text = context.getString(R.string.lens_extracted_data)
-            setTextColor(colTextSecondary)
+            setTextColor(colActiveBorder)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -222,11 +254,11 @@ class ScreenLensOverlayView(
         entHeaderRow.addView(entitiesPopoverHeaderTv)
         entHeaderRow.addView(TextView(context).apply {
             text = context.getString(R.string.lens_btn_hide)
-            setTextColor(colTextMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(colTextSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            background = solidPillDrawable(Color.parseColor("#18FFFFFF"), dpF(10f))
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = glassRoundedDrawable(Color.parseColor("#1A38BDF8"), colSubtleBorder, dpF(999f), dpF(1f))
             setOnClickListener {
                 isEntitiesPopoverOpen = false
                 updateEntitiesPopoverVisibility()
@@ -241,85 +273,116 @@ class ScreenLensOverlayView(
         entitiesScrollView = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
+                topMargin = dp(10)
             }
             addView(entitiesItemsContainer)
         }
         entitiesPopoverCard.addView(entitiesScrollView)
         addView(entitiesPopoverCard)
 
-        // 5. Unified Obsidian Deck Control Bar (exact same surface, border, radius & slate-glass button tones as Selection Bar)
+        // 5. Flagship Aurora Stadium Capsule Dock (999dp pill, dual segmented switch, vector scroll & actions)
         floatingPill = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = glassRoundedDrawable(Color.parseColor("#FA0D121D"), Color.parseColor("#3A4860"), dpF(16f), dpF(1.2f))
-            setPadding(dp(7), dp(6), dp(7), dp(6))
-            elevation = dpF(16f)
+            background = auroraGradientDrawable(colAuroraTop, colAuroraBot, colAuroraRim, dpF(999f), dpF(1.3f))
+            setPadding(dp(8), dp(6), dp(7), dp(6))
+            elevation = dpF(20f)
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 bottomMargin = bottomInsetPx + dp(12)
             }
         }
 
-        // Tactile drag grip
-        floatingPill.addView(TextView(context).apply {
-            text = "⋮⋮"
-            setTextColor(Color.parseColor("#64748B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            gravity = Gravity.CENTER
-            setPadding(dp(4), dp(4), dp(6), dp(4))
+        // Tactile 6-dot vector drag handle
+        floatingPill.addView(LensVectorIconView(context, LensIconKind.GRIP, Color.parseColor("#64748B")).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(34)).apply {
+                marginEnd = dp(4)
+            }
         })
 
-        // Grouped scroll controls (↑ ↓) matching exact button tone & 11dp radius
+        // Dual-State Segmented Mode Capsule: [ الترجمة | الأصل ]
+        val modeSegmentTrack = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = glassRoundedDrawable(Color.parseColor("#16FFFFFF"), Color.parseColor("#2B4162"), dpF(999f), dpF(1f))
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+                marginEnd = dp(6)
+            }
+        }
+        segTabArabic = makeSegmentTab(context.getString(R.string.lens_btn_arabic)) {
+            if (!showTranslated) {
+                lightTick()
+                showTranslated = true
+                updateCompareVisual()
+                lensCanvas.setShowTranslated(true)
+            }
+        }
+        segTabOriginal = makeSegmentTab(context.getString(R.string.lens_btn_original)) {
+            if (showTranslated) {
+                lightTick()
+                showTranslated = false
+                updateCompareVisual()
+                lensCanvas.setShowTranslated(false)
+            }
+        }
+        modeSegmentTrack.addView(segTabArabic)
+        modeSegmentTrack.addView(segTabOriginal)
+        floatingPill.addView(modeSegmentTrack)
+
+        // Crisp Vector Scroll Capsule (⌃ / ⌄)
         val scrollGroup = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = solidPillDrawable(Color.parseColor("#1BFFFFFF"), dpF(11f))
-            setPadding(dp(2), dp(1), dp(2), dp(1))
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
-                marginEnd = dp(5)
+            background = glassRoundedDrawable(Color.parseColor("#1638BDF8"), colSubtleBorder, dpF(999f), dpF(1f))
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+                marginEnd = dp(6)
             }
         }
-        scrollGroup.addView(makeRoundIconBtn("↑") {
+        scrollGroup.addView(makeVectorRoundBtn(LensIconKind.CHEVRON_UP, colTextPrimary) {
             callbacks.onScrollPage(scrollDown = false)
         })
-        scrollGroup.addView(makeHairlineDivider(18))
-        scrollGroup.addView(makeRoundIconBtn("↓") {
+        scrollGroup.addView(makeHairlineDivider(16))
+        scrollGroup.addView(makeVectorRoundBtn(LensIconKind.CHEVRON_DOWN, colTextPrimary) {
             callbacks.onScrollPage(scrollDown = true)
         })
         floatingPill.addView(scrollGroup)
 
-        compareBtn = makeMiniPillButton(context.getString(R.string.lens_btn_original), isActive = true).apply {
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
-                marginEnd = dp(5)
-            }
-            setOnClickListener {
-                lightTick()
-                showTranslated = !showTranslated
-                updateCompareVisual()
-                lensCanvas.setShowTranslated(showTranslated)
-            }
-        }
-        floatingPill.addView(compareBtn)
-
-        floatingPill.addView(makeMiniPillButton(context.getString(R.string.lens_btn_copy), isActive = false).apply {
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
-                marginEnd = dp(5)
+        // Copy Pill with crisp vector icon + label
+        val copyPill = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = glassRoundedDrawable(Color.parseColor("#1938BDF8"), Color.parseColor("#35527A"), dpF(999f), dpF(1f))
+            setPadding(dp(11), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+                marginEnd = dp(6)
             }
             setOnClickListener { copyAllVisibleText() }
+        }
+        copyPill.addView(LensVectorIconView(context, LensIconKind.COPY, colActiveBorder).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply {
+                marginEnd = dp(5)
+            }
         })
-
-        entitiesToggleBtn = TextView(context).apply {
-            text = ""
-            setTextColor(colEmeraldText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        copyPill.addView(TextView(context).apply {
+            text = context.getString(R.string.lens_btn_copy)
+            setTextColor(colTextPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+        })
+        floatingPill.addView(copyPill)
+
+        // Glowing Emerald-Teal Smart Entities Pill (auto-shown when phones / EGP prices / links exist)
+        entitiesToggleBtn = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             visibility = View.GONE
-            setPadding(dp(12), 0, dp(12), 0)
-            background = solidPillDrawable(Color.parseColor("#2210B981"), dpF(11f))
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
-                marginEnd = dp(5)
+            setPadding(dp(10), 0, dp(11), 0)
+            background = glassRoundedDrawable(colEmeraldFill, colEmeraldBorder, dpF(999f), dpF(1.1f))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+                marginEnd = dp(6)
             }
             setOnClickListener {
                 lightTick()
@@ -328,22 +391,36 @@ class ScreenLensOverlayView(
                 updateEntitiesPopoverVisibility()
             }
         }
+        entitiesToggleBtn.addView(LensVectorIconView(context, LensIconKind.LAYERS, colEmeraldText).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply {
+                marginEnd = dp(4)
+            }
+        })
+        entitiesToggleLabel = TextView(context).apply {
+            text = ""
+            setTextColor(colEmeraldText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+        }
+        entitiesToggleBtn.addView(entitiesToggleLabel)
         floatingPill.addView(entitiesToggleBtn)
 
-        floatingPill.addView(TextView(context).apply {
-            text = "✕"
-            setTextColor(colDangerText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            background = solidPillDrawable(Color.parseColor("#24EF4444"), dpF(11f))
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+        // Circular Frosted Coral-Rose Close Orb
+        val closeOrb = FrameLayout(context).apply {
+            background = glassRoundedDrawable(colDangerFill, colDangerBorder, dpF(999f), dpF(1.1f))
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
             setOnClickListener {
                 lightTick()
                 callbacks.onDismiss()
             }
+        }
+        closeOrb.addView(LensVectorIconView(context, LensIconKind.CLOSE, colDangerText).apply {
+            layoutParams = LayoutParams(dp(15), dp(15), Gravity.CENTER)
         })
+        floatingPill.addView(closeOrb)
 
+        updateCompareVisual()
         attachPillDragHandler(floatingPill)
         floatingPill.translationX = initialPillTx
         floatingPill.translationY = initialPillTy
@@ -360,20 +437,59 @@ class ScreenLensOverlayView(
                 @Suppress("DEPRECATION")
                 bottomInsetPx = max(insets.systemWindowInsetBottom, dp(16))
             }
-            (statusToastPill.layoutParams as LayoutParams).topMargin = topInsetPx + dp(10)
+            (statusBannerCard.layoutParams as LayoutParams).topMargin = topInsetPx + dp(10)
             (floatingPill.layoutParams as LayoutParams).bottomMargin = bottomInsetPx + dp(10)
-            (entitiesPopoverCard.layoutParams as LayoutParams).bottomMargin = bottomInsetPx + dp(62)
+            (entitiesPopoverCard.layoutParams as LayoutParams).bottomMargin = bottomInsetPx + dp(64)
             requestLayout()
             insets
         }
     }
 
+    private fun auroraGradientDrawable(
+        topColor: Int,
+        bottomColor: Int,
+        strokeColor: Int,
+        radius: Float,
+        strokeW: Float
+    ): GradientDrawable {
+        return GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(topColor, bottomColor)
+        ).apply {
+            cornerRadius = radius
+            setStroke(strokeW.toInt().coerceAtLeast(1), strokeColor)
+        }
+    }
+
+    private fun activeCyanPillDrawable(radius: Float): GradientDrawable {
+        return GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(colCyanGlowStart, colCyanGlowEnd)
+        ).apply {
+            cornerRadius = radius
+            setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#88BAE6FD"))
+        }
+    }
+
+    private fun makeSegmentTab(label: String, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setPadding(dp(11), 0, dp(11), 0)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+            setOnClickListener { onClick() }
+        }
+    }
+
     private fun makeHairlineDivider(heightDp: Int): View {
         return View(context).apply {
-            setBackgroundColor(Color.parseColor("#2A364F"))
+            setBackgroundColor(Color.parseColor("#307DD3FC"))
             layoutParams = LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), dp(heightDp)).apply {
-                marginStart = dp(2)
-                marginEnd = dp(2)
+                marginStart = dp(1)
+                marginEnd = dp(1)
             }
         }
     }
@@ -385,34 +501,36 @@ class ScreenLensOverlayView(
         }
     }
 
-    private fun makeRoundIconBtn(symbol: String, onClick: () -> Unit): TextView {
-        return TextView(context).apply {
-            text = symbol
-            setTextColor(colTextPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            background = null
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(38))
+    private fun makeVectorRoundBtn(kind: LensIconKind, tint: Int, onClick: () -> Unit): View {
+        return FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(33), dp(34))
+            addView(LensVectorIconView(context, kind, tint).apply {
+                layoutParams = LayoutParams(dp(15), dp(15), Gravity.CENTER)
+            })
             setOnClickListener { lightTick(); onClick() }
         }
     }
 
-    private fun makeSelectionMenuBtn(label: String, isPrimary: Boolean = false, onClick: () -> Unit): TextView {
+    private fun makeSelectionMenuBtn(
+        label: String,
+        isPrimary: Boolean = false,
+        isLast: Boolean = false,
+        onClick: () -> Unit
+    ): TextView {
         return TextView(context).apply {
             text = label
-            setTextColor(if (isPrimary) Color.parseColor("#FFFFFF") else colTextPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(if (isPrimary) Color.WHITE else colTextPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(dp(13), dp(9), dp(13), dp(9))
+            setPadding(dp(13), 0, dp(13), 0)
             background = if (isPrimary) {
-                glassRoundedDrawable(Color.parseColor("#2CFFFFFF"), Color.parseColor("#94A3B8"), dpF(11f), dpF(1f))
+                activeCyanPillDrawable(dpF(999f))
             } else {
-                solidPillDrawable(Color.parseColor("#1BFFFFFF"), dpF(11f))
+                solidPillDrawable(Color.parseColor("#1838BDF8"), dpF(999f))
             }
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
-                marginEnd = dp(5)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply {
+                if (!isLast) marginEnd = dp(4)
             }
             setOnClickListener { lightTick(); onClick() }
         }
@@ -488,8 +606,9 @@ class ScreenLensOverlayView(
     }
 
     override fun onDetachedFromWindow() {
-        statusToastPill.removeCallbacks(hideStatusRunnable)
-        statusToastPill.animate().cancel()
+        statusBannerCard.removeCallbacks(hideStatusRunnable)
+        statusBannerCard.animate().cancel()
+        statusPulseDot.animate().cancel()
         floatingPill.animate().cancel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
@@ -552,8 +671,9 @@ class ScreenLensOverlayView(
     }
     private var lastTickMs = 0L
     private val hideStatusRunnable = Runnable {
-        statusToastPill.animate().alpha(0f).setDuration(220L)
-            .withEndAction { statusToastPill.visibility = View.GONE }.start()
+        statusPulseDot.animate().cancel()
+        statusBannerCard.animate().alpha(0f).setDuration(220L)
+            .withEndAction { statusBannerCard.visibility = View.GONE }.start()
     }
 
     /** Very light, short vibration — used every time the marked text changes. */
@@ -596,38 +716,50 @@ class ScreenLensOverlayView(
     }
 
     fun showScanningState() {
-        statusToastPill.removeCallbacks(hideStatusRunnable)
-        statusToastPill.animate().cancel()
-        statusToastPill.text = context.getString(R.string.lens_scanning)
+        statusBannerCard.removeCallbacks(hideStatusRunnable)
+        statusBannerCard.animate().cancel()
+        statusPulseDot.animate().cancel()
+        statusPulseDot.background = solidPillDrawable(colCyanAccent, dpF(999f))
+        statusPulseDot.visibility = View.VISIBLE
+        statusPulseDot.alpha = 1f
+        statusToastPill.text = "EN ➔ عربي  •  ${context.getString(R.string.lens_scanning)}"
         statusToastPill.setTextColor(colTextPrimary)
-        statusToastPill.background = glassRoundedDrawable(
-            Color.parseColor("#F5111829"),
-            Color.parseColor("#5B8DEF"),
+        statusBannerCard.background = auroraGradientDrawable(
+            colAuroraTop,
+            colAuroraBot,
+            colAuroraRim,
             dpF(999f),
             dpF(1.3f)
         )
-        statusToastPill.alpha = 0.98f
-        statusToastPill.visibility = View.VISIBLE
-        statusToastPill.bringToFront()
+        statusBannerCard.alpha = 0.98f
+        statusBannerCard.visibility = View.VISIBLE
+        statusBannerCard.bringToFront()
     }
 
     fun showTransientError(message: String) = showStatusPill(message, success = false)
 
     private fun showStatusPill(message: String, success: Boolean) {
-        statusToastPill.removeCallbacks(hideStatusRunnable)
-        statusToastPill.animate().cancel()
+        statusBannerCard.removeCallbacks(hideStatusRunnable)
+        statusBannerCard.animate().cancel()
+        statusPulseDot.animate().cancel()
+        statusPulseDot.background = solidPillDrawable(
+            if (success) colEmeraldText else colDangerText,
+            dpF(999f)
+        )
+        statusPulseDot.visibility = View.VISIBLE
         statusToastPill.text = message
         statusToastPill.setTextColor(if (success) colEmeraldText else colTextPrimary)
-        statusToastPill.background = glassRoundedDrawable(
-            colSurfaceGlass,
-            if (success) colEmeraldBorder else colActiveBorder,
+        statusBannerCard.background = auroraGradientDrawable(
+            colAuroraTop,
+            colAuroraBot,
+            if (success) colEmeraldBorder else colAuroraRim,
             dpF(999f),
             dpF(1.2f)
         )
-        statusToastPill.alpha = 1f
-        statusToastPill.visibility = View.VISIBLE
-        statusToastPill.bringToFront()
-        statusToastPill.postDelayed(hideStatusRunnable, 1500L)
+        statusBannerCard.alpha = 1f
+        statusBannerCard.visibility = View.VISIBLE
+        statusBannerCard.bringToFront()
+        statusBannerCard.postDelayed(hideStatusRunnable, 1500L)
     }
 
     fun updateScanResults(
@@ -637,8 +769,9 @@ class ScreenLensOverlayView(
         prebuiltCleanedBitmap: Bitmap? = null,
         protectedArabicRects: List<Rect> = emptyList()
     ) {
-        statusToastPill.removeCallbacks(hideStatusRunnable)
-        statusToastPill.animate().cancel()
+        statusBannerCard.removeCallbacks(hideStatusRunnable)
+        statusBannerCard.animate().cancel()
+        statusPulseDot.animate().cancel()
         currentBlocks = blocks
         currentEntities = entities
         lensCanvas.setBlocks(blocks, prebuiltCleanedBitmap, protectedArabicRects)
@@ -655,7 +788,7 @@ class ScreenLensOverlayView(
                 showStatusPill(context.getString(R.string.lens_offline_badge), success = true)
             }
             else -> {
-                statusToastPill.visibility = View.GONE
+                statusBannerCard.visibility = View.GONE
             }
         }
         rebuildEntitiesPopover()
@@ -702,18 +835,16 @@ class ScreenLensOverlayView(
     }
 
     private fun updateCompareVisual() {
-        compareBtn.text = if (showTranslated) {
-            context.getString(R.string.lens_btn_original)
+        if (showTranslated) {
+            segTabArabic.setTextColor(Color.WHITE)
+            segTabArabic.background = activeCyanPillDrawable(dpF(999f))
+            segTabOriginal.setTextColor(colTextMuted)
+            segTabOriginal.background = null
         } else {
-            context.getString(R.string.lens_btn_arabic)
-        }
-        compareBtn.setTextColor(Color.parseColor("#FFFFFF"))
-        compareBtn.background = if (showTranslated) {
-            // Subtle glass pill when showing Arabic translation (tap to view Original)
-            glassRoundedDrawable(Color.parseColor("#1D263B"), Color.parseColor("#38496B"), dpF(11f), dpF(1.1f))
-        } else {
-            // Vivid Royal Indigo pill while Original mode is active
-            glassRoundedDrawable(Color.parseColor("#4F6BFF"), Color.parseColor("#8CA2FF"), dpF(11f), dpF(1.3f))
+            segTabOriginal.setTextColor(Color.WHITE)
+            segTabOriginal.background = activeCyanPillDrawable(dpF(999f))
+            segTabArabic.setTextColor(colTextMuted)
+            segTabArabic.background = null
         }
     }
 
@@ -755,11 +886,11 @@ class ScreenLensOverlayView(
         val egpLabel = context.getString(R.string.lens_currency_egp)
 
         entitiesToggleBtn.visibility = View.VISIBLE
-        entitiesToggleBtn.text = when {
-            phones.isNotEmpty() && currentEntities.size > phones.size -> "📞 ${phones.size} • +${currentEntities.size - phones.size}"
-            phones.isNotEmpty() -> "📞 ${phones.size}"
-            currencies.isNotEmpty() -> currencies[0].formattedEgp.replace("ج.م", egpLabel)
-            else -> context.getString(R.string.lens_data_count, currentEntities.size)
+        entitiesToggleLabel.text = when {
+            phones.isNotEmpty() && currentEntities.size > phones.size -> "${phones.size}+"
+            phones.isNotEmpty() -> "${phones.size}"
+            currencies.isNotEmpty() -> egpLabel
+            else -> "${currentEntities.size}"
         }
 
         val arUi = isArabicLocale()
@@ -1473,18 +1604,20 @@ class ScreenLensOverlayView(
             val protectR = if (mr != null) (mr.right + 2) else Int.MIN_VALUE
             val protectB = if (mr != null) (mr.bottom + 2) else Int.MIN_VALUE
 
-            // Precompute bitmap-local protected Arabic rects overlapping [x0..x1, y0..y1] so Path A/B NEVER erases Arabic ink!
+            // Precompute bitmap-local protected Arabic rects overlapping [x0..x1, y0..y1] so Path A/B NEVER erases Arabic ink,
+            // while ignoring any accidental container rect covering >= 50% of b.bounds (so English is ALWAYS cleanly erased!).
+            val boxArea = (rw * rh).coerceAtLeast(1)
             val localProtectRects = ArrayList<Rect>(2)
             for (ar in protectedArabicRects) {
                 if (ar.right > x0 && ar.left < x1 && ar.bottom > y0 && ar.top < y1) {
-                    localProtectRects.add(
-                        Rect(
-                            (ar.left - 2 - x0).coerceIn(0, rw - 1),
-                            (ar.top - 2 - y0).coerceIn(0, rh - 1),
-                            (ar.right + 2 - x0).coerceIn(0, rw - 1),
-                            (ar.bottom + 2 - y0).coerceIn(0, rh - 1)
-                        )
-                    )
+                    val pl = (ar.left - 2 - x0).coerceIn(0, rw - 1)
+                    val pt = (ar.top - 2 - y0).coerceIn(0, rh - 1)
+                    val pr = (ar.right + 2 - x0).coerceIn(0, rw - 1)
+                    val pb = (ar.bottom + 2 - y0).coerceIn(0, rh - 1)
+                    val interArea = (pr - pl + 1) * (pb - pt + 1)
+                    if (interArea * 100 < boxArea * 50) {
+                        localProtectRects.add(Rect(pl, pt, pr, pb))
+                    }
                 }
             }
 
@@ -1675,7 +1808,8 @@ class ScreenLensOverlayView(
             val syL = scaleYToView()
             val y0 = ((topV / syL).toInt() - 2).coerceIn(0, bh - 1)
             val y1 = ((bottomV / syL).toInt() + 2).coerceIn(y0, bh - 1)
-            val yStep = max(1, (y1 - y0) / 22)
+            // 1px-2px max vertical step so thin 2px horizontal Arabic strokes or diacritic dots are NEVER skipped!
+            val yStep = if (y1 - y0 <= 72) 1 else 2
             var x = (startV / sxL).toInt().coerceIn(0, bw - 1)
             val bound = (boundV / sxL).toInt().coerceIn(0, bw - 1)
             val minX = min(x, bound).coerceIn(0, bw - 1)
@@ -1917,7 +2051,10 @@ class ScreenLensOverlayView(
                 val forceLtr = b.leadingPrefix.isNotBlank() && hAlign == LensHAlign.LEFT
                 val desiredW = if (b.lineCount <= 2) Layout.getDesiredWidth(styledText, paint) + dpF(2f) else 0f
 
-                // Horizontal box: stays strictly anchored in its column and NEVER crosses neighbours or obstacles!
+                // Strict row barriers so eraseBox NEVER crosses adjacent Arabic words or neighbouring blocks by even 1px!
+                val nbLeftHard = min(origLeftV, rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origLeftV, true, sx, sy))
+                val nbRightHard = max(origRightV, rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy))
+
                 var boxLeft: Float
                 var boxRight: Float
                 when (hAlign) {
@@ -1925,41 +2062,40 @@ class ScreenLensOverlayView(
                         val cx = (origLeftV + origRightV) / 2f
                         val leftLim = max(
                             cleanLimitX(origLeftV, true, origTopV, origBotV, b.backdropColor, dpF(2f)),
-                            rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origLeftV, true, sx, sy)
+                            nbLeftHard
                         )
                         val rightLim = min(
                             cleanLimitX(origRightV, false, origTopV, origBotV, b.backdropColor, width - dpF(2f)),
-                            rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy)
+                            nbRightHard
                         )
                         val maxHalf = max(origW / 2f, min(cx - leftLim, rightLim - cx))
-                        val wantHalf = max(origW / 2f, (desiredW + textInsetH * 2f) / 2f)
+                        val wantHalf = max(origW / 2f, (desiredW + textInsetH * 2f) / 2f + erasePadH)
                         val half = min(wantHalf, maxHalf)
-                        boxLeft = cx - half - erasePadH
-                        boxRight = cx + half + erasePadH
+                        boxLeft = (cx - half).coerceAtLeast(nbLeftHard)
+                        boxRight = (cx + half).coerceAtMost(nbRightHard)
                     }
                     LensHAlign.RIGHT -> {
                         val leftLim = max(
                             cleanLimitX(origLeftV, true, origTopV, origBotV, b.backdropColor, dpF(2f)),
-                            rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origLeftV, true, sx, sy)
+                            nbLeftHard
                         )
                         val wantW = max(origW, desiredW + textInsetH * 2f + dpF(4f))
-                        boxRight = origRightV + dpF(2f)
-                        boxLeft = max(leftLim, origRightV - wantW)
+                        boxRight = (origRightV + dpF(2f)).coerceAtMost(nbRightHard)
+                        boxLeft = max(leftLim, boxRight - wantW)
                     }
                     LensHAlign.LEFT -> {
                         val safeRightV = max(b.bounds.right, b.safeColumnBounds.right) * sx
                         val pixelRightV = cleanLimitX(origRightV, false, origTopV, origBotV, b.backdropColor, width - dpF(2f))
-                        val nbRight = rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy)
-                        val availRight = max(origRightV, min(min(safeRightV, pixelRightV), nbRight))
+                        val availRight = max(origRightV, min(min(safeRightV, pixelRightV), nbRightHard))
                         val minAfterMarkerV = b.markerBounds?.let { (it.right * sx) + dpF(4f) } ?: dpF(2f)
-                        // Keep left edge locked at origLeftV so column alignment next to icons/bullets never drifts!
-                        boxLeft = max(minAfterMarkerV, origLeftV - dpF(1f))
+                        boxLeft = max(max(minAfterMarkerV, nbLeftHard), origLeftV - dpF(1f))
                         val neededW = max(origW, desiredW + textInsetH * 2f + dpF(4f))
                         boxRight = min(availRight, boxLeft + neededW)
                     }
                 }
-                boxLeft = boxLeft.coerceIn(dpF(2f), (width - dpF(26f)).coerceAtLeast(dpF(2f)))
-                boxRight = boxRight.coerceIn(boxLeft + dpF(24f), (width - dpF(2f)).coerceAtLeast(boxLeft + dpF(24f)))
+                boxLeft = boxLeft.coerceIn(dpF(2f), (width - dpF(16f)).coerceAtLeast(dpF(2f)))
+                val minBoxW = min(dpF(22f), (nbRightHard - boxLeft).coerceAtLeast(dpF(12f)))
+                boxRight = boxRight.coerceIn(boxLeft + minBoxW, (width - dpF(2f)).coerceAtLeast(boxLeft + minBoxW))
 
                 // Hard clamp against any already-placed RenderedBlock above or beside us (ZERO intersection invariant!)
                 for (prev in list) {
@@ -2029,7 +2165,7 @@ class ScreenLensOverlayView(
                         eraseBox.right = colRight
                     }
                 }
-                val finalInnerW = (eraseBox.width() - leftPad - textInsetH).toInt().coerceAtLeast(dp(20))
+                val finalInnerW = (eraseBox.width() - leftPad - textInsetH).toInt().coerceAtLeast(dp(12))
 
                 var layout: StaticLayout
                 if (b.lineCount <= 1) {
@@ -2281,9 +2417,12 @@ class ScreenLensOverlayView(
         }
 
         private fun drawHandle(canvas: Canvas, x: Float, bottomY: Float) {
-            val r = dpF(7f)
-            canvas.drawLine(x, bottomY - dpF(16f), x, bottomY + dpF(4f), handleStemPaint)
-            canvas.drawCircle(x, bottomY + r + dpF(1f), r, handlePaint)
+            val r = dpF(7.5f)
+            val cy = bottomY + r + dpF(1.5f)
+            canvas.drawLine(x, bottomY - dpF(16f), x, bottomY + dpF(3f), handleStemPaint)
+            canvas.drawCircle(x, cy, r, handlePaint)
+            val innerDotPaint = eraseBgPaint.apply { color = Color.WHITE }
+            canvas.drawCircle(x, cy, dpF(2.6f), innerDotPaint)
         }
 
         private fun recomputeSelectionOverlayAndBar() {
@@ -2495,3 +2634,106 @@ class ScreenLensOverlayView(
 }
 
 private enum class LensHAlign { LEFT, CENTER, RIGHT }
+
+private enum class LensIconKind {
+    GRIP,
+    CHEVRON_UP,
+    CHEVRON_DOWN,
+    COPY,
+    LAYERS,
+    CLOSE
+}
+
+/**
+ * Razor-sharp vector icon view drawn directly on Canvas (zero blurry ASCII glyphs or font-dependent arrows).
+ */
+private class LensVectorIconView(
+    context: Context,
+    private val kind: LensIconKind,
+    tintColor: Int
+) : View(context) {
+
+    private val density = resources.displayMetrics.density
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = tintColor
+        style = Paint.Style.STROKE
+        strokeWidth = 1.85f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = tintColor
+        style = Paint.Style.FILL
+    }
+    private val path = Path()
+    private val rect = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 2f || h <= 2f) return
+
+        when (kind) {
+            LensIconKind.GRIP -> {
+                val r = 1.35f * density
+                val cx1 = w * 0.34f
+                val cx2 = w * 0.68f
+                val cy1 = h * 0.32f
+                val cy2 = h * 0.50f
+                val cy3 = h * 0.68f
+                canvas.drawCircle(cx1, cy1, r, dotPaint)
+                canvas.drawCircle(cx2, cy1, r, dotPaint)
+                canvas.drawCircle(cx1, cy2, r, dotPaint)
+                canvas.drawCircle(cx2, cy2, r, dotPaint)
+                canvas.drawCircle(cx1, cy3, r, dotPaint)
+                canvas.drawCircle(cx2, cy3, r, dotPaint)
+            }
+            LensIconKind.CHEVRON_UP -> {
+                path.rewind()
+                path.moveTo(w * 0.20f, h * 0.64f)
+                path.lineTo(w * 0.50f, h * 0.32f)
+                path.lineTo(w * 0.80f, h * 0.64f)
+                canvas.drawPath(path, strokePaint)
+            }
+            LensIconKind.CHEVRON_DOWN -> {
+                path.rewind()
+                path.moveTo(w * 0.20f, h * 0.36f)
+                path.lineTo(w * 0.50f, h * 0.68f)
+                path.lineTo(w * 0.80f, h * 0.36f)
+                canvas.drawPath(path, strokePaint)
+            }
+            LensIconKind.COPY -> {
+                val r = 2.2f * density
+                rect.set(w * 0.30f, h * 0.28f, w * 0.86f, h * 0.88f)
+                canvas.drawRoundRect(rect, r, r, strokePaint)
+                path.rewind()
+                path.moveTo(w * 0.28f, h * 0.70f)
+                path.lineTo(w * 0.16f, h * 0.70f)
+                path.lineTo(w * 0.16f, h * 0.14f)
+                path.lineTo(w * 0.70f, h * 0.14f)
+                path.lineTo(w * 0.70f, h * 0.26f)
+                canvas.drawPath(path, strokePaint)
+            }
+            LensIconKind.LAYERS -> {
+                path.rewind()
+                path.moveTo(w * 0.50f, h * 0.16f)
+                path.lineTo(w * 0.88f, h * 0.38f)
+                path.lineTo(w * 0.50f, h * 0.58f)
+                path.lineTo(w * 0.12f, h * 0.38f)
+                path.close()
+                canvas.drawPath(path, strokePaint)
+                path.rewind()
+                path.moveTo(w * 0.16f, h * 0.62f)
+                path.lineTo(w * 0.50f, h * 0.82f)
+                path.lineTo(w * 0.84f, h * 0.62f)
+                canvas.drawPath(path, strokePaint)
+            }
+            LensIconKind.CLOSE -> {
+                val m = w * 0.22f
+                canvas.drawLine(m, m, w - m, h - m, strokePaint)
+                canvas.drawLine(w - m, m, m, h - m, strokePaint)
+            }
+        }
+    }
+}
