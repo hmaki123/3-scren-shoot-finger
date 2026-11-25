@@ -215,5 +215,137 @@ class ScreenOffAudioAndCameraPolicyTest {
             )
         )
     }
+
+    @Test
+    fun rearmPolicy_healsDeadAudioTrackEvenWhenMediaSessionObjectStillExists() {
+        // Dead AudioTrack while MediaSession is still active -> MUST rearm!
+        assertTrue(
+            ScreenOffAudioPolicy.shouldRearmScreenOffCapture(
+                screenInteractive = false,
+                externalMediaPlaying = false,
+                isRecording = false,
+                isInstaPayPaused = false,
+                silentTrackPlaying = false,
+                mediaSessionActive = true
+            )
+        )
+        // Inactive MediaSession while AudioTrack is alive -> MUST rearm!
+        assertTrue(
+            ScreenOffAudioPolicy.shouldRearmScreenOffCapture(
+                screenInteractive = false,
+                externalMediaPlaying = false,
+                isRecording = false,
+                isInstaPayPaused = false,
+                silentTrackPlaying = true,
+                mediaSessionActive = false
+            )
+        )
+        // Both healthy -> no unnecessary churn
+        assertFalse(
+            ScreenOffAudioPolicy.shouldRearmScreenOffCapture(
+                screenInteractive = false,
+                externalMediaPlaying = false,
+                isRecording = false,
+                isInstaPayPaused = false,
+                silentTrackPlaying = true,
+                mediaSessionActive = true
+            )
+        )
+        // External music playing & not recording -> yield, do NOT rearm
+        assertFalse(
+            ScreenOffAudioPolicy.shouldRearmScreenOffCapture(
+                screenInteractive = false,
+                externalMediaPlaying = true,
+                isRecording = false,
+                isInstaPayPaused = false,
+                silentTrackPlaying = false,
+                mediaSessionActive = false
+            )
+        )
+        // Screen ON -> NEVER arm screen-off listener
+        assertFalse(
+            ScreenOffAudioPolicy.shouldRearmScreenOffCapture(
+                screenInteractive = true,
+                externalMediaPlaying = false,
+                isRecording = false,
+                isInstaPayPaused = false,
+                silentTrackPlaying = false,
+                mediaSessionActive = false
+            )
+        )
+    }
+
+    @Test
+    fun lockscreenTriggerPolicy_ignoresFaceUnlockAndStaleCameraPackage() {
+        // Lockscreen with Face Unlock actively holding front camera -> MUST NOT block Secret Camera!
+        assertFalse(
+            SecretCameraTriggerPolicy.shouldBlockSecretTriggerForCameraApp(
+                isLocked = true,
+                isInteractive = true,
+                isCameraTopPackage = false,
+                lastTopPackageChangeElapsed = 1000L,
+                lastScreenOnElapsed = 2000L,
+                otherCameraHardwareInUse = true
+            )
+        )
+        // Lockscreen where Camera app was open BEFORE locking (stale package) -> MUST NOT block!
+        assertFalse(
+            SecretCameraTriggerPolicy.shouldBlockSecretTriggerForCameraApp(
+                isLocked = true,
+                isInteractive = true,
+                isCameraTopPackage = true,
+                lastTopPackageChangeElapsed = 1500L,
+                lastScreenOnElapsed = 2000L,
+                otherCameraHardwareInUse = false
+            )
+        )
+        // Lockscreen where user explicitly launched Camera shortcut AFTER waking -> SHOULD block!
+        assertTrue(
+            SecretCameraTriggerPolicy.shouldBlockSecretTriggerForCameraApp(
+                isLocked = true,
+                isInteractive = true,
+                isCameraTopPackage = true,
+                lastTopPackageChangeElapsed = 2500L,
+                lastScreenOnElapsed = 2000L,
+                otherCameraHardwareInUse = true
+            )
+        )
+        // Unlocked phone with Camera app open -> SHOULD pass volume through natively
+        assertTrue(
+            SecretCameraTriggerPolicy.shouldBlockSecretTriggerForCameraApp(
+                isLocked = false,
+                isInteractive = true,
+                isCameraTopPackage = true,
+                lastTopPackageChangeElapsed = 1000L,
+                lastScreenOnElapsed = 2000L,
+                otherCameraHardwareInUse = false
+            )
+        )
+    }
+
+    @Test
+    fun retryPolicy_sessionConfigureFailureRetriesUntilLimit() {
+        assertTrue(
+            SecretCameraRetryPolicy.shouldRetrySessionFailure(
+                attempt = 0,
+                sessionActive = true,
+                alreadyStarted = false
+            )
+        )
+        assertFalse(
+            SecretCameraRetryPolicy.shouldRetrySessionFailure(
+                attempt = SecretCameraRetryPolicy.MAX_OPEN_RETRIES,
+                sessionActive = true,
+                alreadyStarted = false
+            )
+        )
+        assertFalse(
+            SecretCameraRetryPolicy.shouldRetrySessionFailure(
+                attempt = 0,
+                sessionActive = true,
+                alreadyStarted = true
+            )
+        )
+    }
 }
 

@@ -65,6 +65,48 @@ object ScreenOffAudioPolicy {
         }
         return false
     }
+
+    /**
+     * Returns true when the screen-off secret-camera volume listener needs (re-)arming:
+     * heals whenever either the silent AudioTrack was stopped/suspended by AudioFlinger/Doze
+     * OR the MediaSession is missing/inactive while screen is off and no external media is playing.
+     */
+    fun shouldRearmScreenOffCapture(
+        screenInteractive: Boolean,
+        externalMediaPlaying: Boolean,
+        isRecording: Boolean,
+        isInstaPayPaused: Boolean,
+        silentTrackPlaying: Boolean,
+        mediaSessionActive: Boolean
+    ): Boolean {
+        if (screenInteractive || isInstaPayPaused) return false
+        if (externalMediaPlaying && !isRecording) return false
+        return !silentTrackPlaying || !mediaSessionActive
+    }
+}
+
+object SecretCameraTriggerPolicy {
+    /**
+     * Determines whether a Camera app should pass Volume Up through natively instead of triggering
+     * Secret Camera. On the lockscreen, Face Unlock frequently opens the front camera briefly and
+     * `currentTopPackage` may still hold a pre-lock Camera app; neither should block Secret Camera.
+     */
+    fun shouldBlockSecretTriggerForCameraApp(
+        isLocked: Boolean,
+        isInteractive: Boolean,
+        isCameraTopPackage: Boolean,
+        lastTopPackageChangeElapsed: Long,
+        lastScreenOnElapsed: Long,
+        otherCameraHardwareInUse: Boolean
+    ): Boolean {
+        if (!isInteractive) return false
+        if (isLocked) {
+            return isCameraTopPackage &&
+                lastScreenOnElapsed > 0L &&
+                lastTopPackageChangeElapsed >= lastScreenOnElapsed
+        }
+        return otherCameraHardwareInUse || isCameraTopPackage
+    }
 }
 
 object SecretCameraRetryPolicy {
@@ -97,6 +139,14 @@ object SecretCameraRetryPolicy {
             errorCode == CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE ||
             errorCode == CameraDevice.StateCallback.ERROR_CAMERA_DEVICE ||
             errorCode == CameraDevice.StateCallback.ERROR_CAMERA_SERVICE
+    }
+
+    fun shouldRetrySessionFailure(
+        attempt: Int,
+        sessionActive: Boolean,
+        alreadyStarted: Boolean
+    ): Boolean {
+        return sessionActive && !alreadyStarted && attempt < MAX_OPEN_RETRIES
     }
 }
 

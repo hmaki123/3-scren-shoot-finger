@@ -376,6 +376,9 @@ class SecretCameraService : Service() {
     private fun notifyRecordingState(active: Boolean) {
         isRecording = active
         try {
+            ThreeFingerAccessibilityService.instance?.onSecretCameraStateSync(active)
+        } catch (_: Exception) {}
+        try {
             getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_IS_RECORDING, active)
@@ -744,7 +747,13 @@ class SecretCameraService : Service() {
                     }
                     if (prepared == null) {
                         try { camera.close() } catch (_: Exception) {}
-                        if (sessionActive && activeSessionId == mySessionId) cleanupAndStopService(mySessionId)
+                        if (sessionActive && activeSessionId == mySessionId) {
+                            if (!SecretCameraRetryPolicy.shouldRetrySessionFailure(openAttempt, sessionActive, mediaRecorderStarted) ||
+                                !scheduleRetryAttempt(mySessionId, "prep_failed")
+                            ) {
+                                cleanupAndStopService(mySessionId)
+                            }
+                        }
                         return
                     }
 
@@ -1052,15 +1061,28 @@ class SecretCameraService : Service() {
                             Log.w(TAG, "🎥 SECRET VIDEO RECORDING STARTED in ${SystemClock.uptimeMillis() - sessionRequestStartMs}ms!")
                         } catch (e: Exception) {
                             Log.e(TAG, "Error starting mediaRecorder or capture request", e)
+                            if (sessionActive && activeSessionId == mySessionId &&
+                                SecretCameraRetryPolicy.shouldRetrySessionFailure(openAttempt, sessionActive, mediaRecorderStarted)
+                            ) {
+                                attemptGen.incrementAndGet()
+                                if (scheduleRetryAttempt(mySessionId, "start_request_failed")) {
+                                    return
+                                }
+                            }
                             cleanupAndStopService(mySessionId)
                         }
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        Log.e(TAG, "Camera session configuration failed")
+                        Log.e(TAG, "Camera session configuration failed (attempt=${openAttempt + 1})")
                         try { session.close() } catch (_: Exception) {}
                         if (sessionActive && activeSessionId == mySessionId && myGen == attemptGen.get()) {
-                            cleanupAndStopService(mySessionId)
+                            attemptGen.incrementAndGet()
+                            if (!SecretCameraRetryPolicy.shouldRetrySessionFailure(openAttempt, sessionActive, mediaRecorderStarted) ||
+                                !scheduleRetryAttempt(mySessionId, "configure_failed")
+                            ) {
+                                cleanupAndStopService(mySessionId)
+                            }
                         }
                     }
                 },
@@ -1068,6 +1090,14 @@ class SecretCameraService : Service() {
             )
         } catch (e: Exception) {
             Log.e(TAG, "Error creating camera capture session", e)
+            if (sessionActive && activeSessionId == mySessionId &&
+                SecretCameraRetryPolicy.shouldRetrySessionFailure(openAttempt, sessionActive, mediaRecorderStarted)
+            ) {
+                attemptGen.incrementAndGet()
+                if (scheduleRetryAttempt(mySessionId, "create_session_failed")) {
+                    return
+                }
+            }
             cleanupAndStopService(mySessionId)
         }
     }
