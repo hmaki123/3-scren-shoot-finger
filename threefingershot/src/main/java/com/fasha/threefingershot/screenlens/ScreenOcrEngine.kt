@@ -133,6 +133,7 @@ class ScreenOcrEngine {
         val interim = mutableListOf<InterimBlock>()
         val skippedObstacleRects = ArrayList<Rect>(64)
         val (pureArabicHintRects, mixedArabicHints) = partitionArabicAccessibilityHints(accessibilityHints, fullW, fullH)
+        val pureLatinHintRects = extractPureLatinAccessibilityHintRects(accessibilityHints, fullW, fullH)
         val mixedHintSpecs = buildMixedArabicHintSpecs(mixedArabicHints)
         skippedObstacleRects.addAll(pureArabicHintRects)
 
@@ -157,6 +158,7 @@ class ScreenOcrEngine {
                     trimmedObstaclesOut = skippedObstacleRects,
                     scaleRect = ::scaleRectToFull,
                     pureArabicRects = pureArabicHintRects,
+                    pureLatinRects = pureLatinHintRects,
                     mixedHintSpecs = mixedHintSpecs,
                     fullBitmap = fullBitmap
                 )) {
@@ -674,8 +676,16 @@ class ScreenOcrEngine {
      * 1) Detached diacritic dots BELOW the baseline body (ب، ي، ج) — which NO Latin letter ever has!
      * 2) Multiple diacritic dots ABOVE the baseline body (ت، ث، ش، ق، ن، ف، ة) far exceeding count of ('i' + 'j')!
      */
-    internal fun hasArabicScriptPixelDots(bmp: Bitmap?, box: Rect, ocrToken: String): Boolean {
+    internal fun hasArabicScriptPixelDots(bmp: Bitmap?, box: Rect, ocrToken: String, confidence: Float = 1.0f): Boolean {
         if (bmp == null || bmp.isRecycled || box.isEmpty) return false
+        val cleanLetters = ocrToken.filter { it in 'A'..'Z' || it in 'a'..'z' }
+        if (cleanLetters.length >= 4 &&
+            confidence >= 0.72f &&
+            !isLikelyArabicAsLatinOcrNoiseToken(ocrToken, confidence) &&
+            cleanLetters.any { it.lowercaseChar() in LATIN_VOWELS }
+        ) {
+            return false
+        }
         val w = bmp.width
         val h = bmp.height
         val x0 = (box.left - 1).coerceIn(0, w - 1)
@@ -687,8 +697,32 @@ class ScreenOcrEngine {
         if (rw !in 8..260 || rh !in 10..96) return false
 
         val backdrop = samplePureBackdropColor(bmp, box)
+        // Only run pixel-dot detection on clean uniform UI backdrops!
+        // On busy photo/gradient wallpapers (e.g. launcher home screens), random wallpaper texture & text shadows
+        // produce disconnected speckles that would otherwise falsely reject real English words like "Games" or "social".
         val px = IntArray(rw * rh)
         bmp.getPixels(px, 0, rw, x0, y0, rw, rh)
+        var perimTotal = 0
+        var perimClean = 0
+        val stepX = max(1, rw / 8)
+        var cProbe = 0
+        while (cProbe < rw) {
+            perimTotal += 2
+            if (colorDist(px[cProbe], backdrop) <= 34) perimClean++
+            if (colorDist(px[(rh - 1) * rw + cProbe], backdrop) <= 34) perimClean++
+            cProbe += stepX
+        }
+        val stepY = max(1, rh / 4)
+        var rProbe = 0
+        while (rProbe < rh) {
+            perimTotal += 2
+            if (colorDist(px[rProbe * rw], backdrop) <= 34) perimClean++
+            if (colorDist(px[rProbe * rw + (rw - 1)], backdrop) <= 34) perimClean++
+            rProbe += stepY
+        }
+        if (perimTotal > 0 && perimClean * 100 < perimTotal * 65) {
+            return false
+        }
         val ink = BooleanArray(rw * rh)
         var minInkY = rh
         var maxInkY = -1
@@ -774,6 +808,38 @@ class ScreenOcrEngine {
         if (dotsBelow >= expectedLatinBottomDots + 2) return true
         if (dotsAbove >= expectedLatinTopDots + 2) return true
         return false
+    }
+
+    /**
+     * Collects Accessibility nodes that contain ONLY Latin/English text (zero Arabic characters),
+     * acting as ground-truth confirmation so OCR elements inside real English labels (e.g. "my app",
+     * "Games", "social media" over busy photo wallpapers or stylized fonts) are NEVER dropped as Arabic noise.
+     */
+    private fun extractPureLatinAccessibilityHintRects(
+        hints: List<AccessibilityTextHint>,
+        fullW: Int,
+        fullH: Int
+    ): List<Rect> {
+        if (hints.isEmpty() || fullW <= 0 || fullH <= 0) return emptyList()
+        val maxNodeW = (fullW * 0.96f).toInt()
+        val maxNodeH = (fullH * 0.25f).toInt()
+        val out = ArrayList<Rect>(24)
+        for (hint in hints) {
+            val b = hint.bounds
+            if (b.isEmpty || b.width() < 8 || b.height() < 8 || b.width() > maxNodeW || b.height() > maxNodeH) continue
+            var arabicCount = 0
+            var latinCount = 0
+            for (ch in hint.text) {
+                when {
+                    ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F' -> arabicCount++
+                    ch in 'A'..'Z' || ch in 'a'..'z' -> latinCount++
+                }
+            }
+            if (arabicCount == 0 && latinCount >= 2) {
+                out.add(Rect(b))
+            }
+        }
+        return out
     }
 
     /**
@@ -1246,6 +1312,13 @@ class ScreenOcrEngine {
             repairSingleEnglishWordToken(m.value)
         }
 
+        // 5. Stylized font "mg <word>" -> "my <word>" (when not preceded by a digit like "500 mg tablet")
+        s = STYLIZED_MG_BEFORE_WORD_REGEX.replace(s) { m ->
+            val mgToken = m.groupValues[1]
+            val fixed = if (mgToken[0].isUpperCase()) "My" else "my"
+            fixed + m.groupValues[2]
+        }
+
         return s
     }
 
@@ -1308,8 +1381,9 @@ class ScreenOcrEngine {
 
         var bestCandidate: String? = null
         var bestScore = 0.0
+        var bestIsTightPureLatinLabel = false
 
-        fun evaluateCandidate(rawCandidate: String) {
+        fun evaluateCandidate(rawCandidate: String, isTightPureLatinLabel: Boolean = false) {
             // Strip any adjacent Arabic script from mixed Accessibility nodes (e.g. "من: John Smith" -> "John Smith")
             // so we NEVER duplicate or inject existing Arabic words into an English-only OcrTextBlock!
             val candidate = stripArabicTokensForLatinRepair(rawCandidate)
@@ -1322,13 +1396,15 @@ class ScreenOcrEngine {
             }
             val lenRatio = min(candidate.length, ocrText.length).toDouble() /
                 max(candidate.length, ocrText.length).coerceAtLeast(1)
-            if (lenRatio < 0.58) return
+            val minLenRatio = if (isTightPureLatinLabel) 0.44 else 0.58
+            if (lenRatio < minLenRatio) return
             val candNorm = normalizeForMatch(candidate)
             if (candNorm.length < 3) return
             val score = bigramDiceSimilarity(ocrNorm, candNorm) * (0.75 + 0.25 * lenRatio)
             if (score > bestScore) {
                 bestScore = score
                 bestCandidate = candidate
+                bestIsTightPureLatinLabel = isTightPureLatinLabel
             }
         }
 
@@ -1341,6 +1417,11 @@ class ScreenOcrEngine {
                 .filter { it.isNotEmpty() }
 
             if (cleanLines.isEmpty()) continue
+            val isTightPureLatin = cleanLines.size == 1 &&
+                !hint.text.any { it in '\u0600'..'\u06FF' || it in '\u0750'..'\u077F' } &&
+                cleanLines[0].length in 3..36 &&
+                hint.bounds.height() <= (blockBounds.height() * 3.0f).toInt().coerceAtLeast(48) &&
+                hint.bounds.width() <= (blockBounds.width() * 2.4f).toInt().coerceAtLeast(96)
             val maxWindow = min(8, cleanLines.size)
             for (start in cleanLines.indices) {
                 val sb = StringBuilder()
@@ -1349,7 +1430,7 @@ class ScreenOcrEngine {
                     if (endIdx >= cleanLines.size) break
                     if (sb.isNotEmpty()) sb.append(' ')
                     sb.append(cleanLines[endIdx])
-                    evaluateCandidate(sb.toString())
+                    evaluateCandidate(sb.toString(), isTightPureLatin && winLen == 1)
                 }
             }
 
@@ -1368,7 +1449,8 @@ class ScreenOcrEngine {
                 }
             }
         }
-        return if (bestCandidate != null && bestScore >= 0.66) bestCandidate!! else ocrText
+        val minScore = if (bestIsTightPureLatinLabel) 0.50 else 0.66
+        return if (bestCandidate != null && bestScore >= minScore) bestCandidate!! else ocrText
     }
 
     private fun normalizeForMatch(s: String): String {
@@ -1590,6 +1672,7 @@ class ScreenOcrEngine {
         trimmedObstaclesOut: MutableList<Rect>? = null,
         scaleRect: ((Rect) -> Rect)? = null,
         pureArabicRects: List<Rect> = emptyList(),
+        pureLatinRects: List<Rect> = emptyList(),
         mixedHintSpecs: List<MixedArabicHintSpec> = emptyList(),
         fullBitmap: Bitmap? = null
     ): List<LineSegment> {
@@ -1599,9 +1682,14 @@ class ScreenOcrEngine {
 
         fun isArabicOrNoiseElement(el: Text.Element, scaledBox: Rect): Boolean {
             if (overlapsPureArabicRect(scaledBox, pureArabicRects)) return true
+            // Ground-truth pure-Latin Accessibility node confirms this box is genuine English/Latin
+            // (e.g. "my app", "Games", "social media" over busy photo wallpapers or stylized fonts)
+            if (pureLatinRects.isNotEmpty() && overlapsPureArabicRect(scaledBox, pureLatinRects)) {
+                return false
+            }
             if (isRejectedByMixedHintGroundTruth(scaledBox, el.text, mixedHintSpecs)) return true
             if (isLikelyArabicAsLatinOcrNoiseToken(el.text, el.confidence)) return true
-            if (hasArabicScriptPixelDots(fullBitmap, scaledBox, el.text)) return true
+            if (hasArabicScriptPixelDots(fullBitmap, scaledBox, el.text, el.confidence)) return true
             return false
         }
 
@@ -2108,8 +2196,31 @@ class ScreenOcrEngine {
         private val KEG_HEADING_REGEX = Regex("""\b([kK]eg)\s+(Responsibilities|responsibilities|Skills|skills|Duties|duties|Features|features|Points|points|Requirements|requirements|Role|role|Account|account|Benefits|benefits|Highlights|highlights|Objectives|objectives|Metrics|metrics|Areas|areas|Tasks|tasks)\b""")
         private val LL_INIT_VOWEL_REGEX = Regex("""\bll([aeiouAEIOU][a-zA-Z]{2,})\b""")
         private val ENGLISH_WORD_TOKEN_REGEX = Regex("""\b[A-Za-z]{3,24}\b""")
+        private val STYLIZED_MG_BEFORE_WORD_REGEX = Regex("""(?<!\d\s?)\b([mM]g)(\s+[A-Za-z]{2,})""")
 
         private val STYLIZED_FONT_EXACT_WORD_MAP: Map<String, String> = mapOf(
+            "copg" to "copy",
+            "gallerg" to "gallery",
+            "batterg" to "battery",
+            "privacg" to "privacy",
+            "securitg" to "security",
+            "memorg" to "memory",
+            "activitg" to "activity",
+            "librarg" to "library",
+            "summarg" to "summary",
+            "moneg" to "money",
+            "storg" to "story",
+            "bodg" to "body",
+            "studg" to "study",
+            "readg" to "ready",
+            "easg" to "easy",
+            "busg" to "busy",
+            "happg" to "happy",
+            "sorrg" to "sorry",
+            "everg" to "every",
+            "verg" to "very",
+            "whg" to "why",
+            "trg" to "try",
             "salarg" to "salary",
             "compang" to "company",
             "ggmnastics" to "gymnastics",

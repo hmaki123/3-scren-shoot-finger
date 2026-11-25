@@ -27,13 +27,11 @@ import java.util.concurrent.TimeUnit
 object AppUpdateHelper {
 
     private const val TAG = "AppUpdateHelper"
-    private const val REPO = "hmaki123/3-scren-shoot-finger"
-    private const val VERSION_JSON_URL =
-        "https://github.com/$REPO/releases/download/latest/version.json"
-    private const val RELEASE_API_URL =
-        "https://api.github.com/repos/$REPO/releases/tags/latest"
-    private const val DEFAULT_APK_URL =
-        "https://github.com/$REPO/releases/download/latest/ThreeFingerShot-debug.apk"
+    // Public releases-only mirror (contains ONLY APK + version.json, zero source code) so
+    // unauthenticated mobile devices can fetch updates while the source repo remains 100% private.
+    private const val PUBLIC_RELEASES_REPO = "hmaki123/3-scren-shoot-finger-releases"
+    private const val SOURCE_REPO = "hmaki123/3-scren-shoot-finger"
+    private val RELEASE_REPOS = listOf(PUBLIC_RELEASES_REPO, SOURCE_REPO)
 
     private val COMMIT_REGEX = Regex("""commit\s+`([0-9a-fA-F]{7,40})`""")
 
@@ -42,6 +40,12 @@ object AppUpdateHelper {
         val builtAt: String,
         val apkUrl: String
     )
+
+    sealed class CheckOutcome {
+        data class UpdateAvailable(val info: UpdateInfo) : CheckOutcome()
+        object UpToDate : CheckOutcome()
+        object Failed : CheckOutcome()
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -71,94 +75,114 @@ object AppUpdateHelper {
         force: Boolean = false,
         onResult: (UpdateInfo?) -> Unit
     ) {
+        checkForUpdateDetailed(context, force) { outcome ->
+            onResult((outcome as? CheckOutcome.UpdateAvailable)?.info)
+        }
+    }
+
+    fun checkForUpdateDetailed(
+        context: Context,
+        force: Boolean = false,
+        onResult: (CheckOutcome) -> Unit
+    ) {
         val localSha = getLocalCommitSha(context)
         val now = android.os.SystemClock.elapsedRealtime()
         if (!force && lastCheckElapsedMs > 0L && now - lastCheckElapsedMs < 15_000L) {
-            val existing = cachedUpdate?.takeIf { it.remoteSha != localSha }
-            onResult(existing)
+            val existing = cachedUpdate?.takeIf { !it.remoteSha.equals(localSha, ignoreCase = true) }
+            onResult(if (existing != null) CheckOutcome.UpdateAvailable(existing) else CheckOutcome.UpToDate)
             return
         }
 
         worker.execute {
             val remote = fetchRemoteVersionInfo()
-            lastCheckElapsedMs = android.os.SystemClock.elapsedRealtime()
-            val update = if (remote != null &&
-                remote.remoteSha.isNotEmpty() &&
-                localSha.isNotEmpty() &&
-                localSha != "local" &&
-                !remote.remoteSha.equals(localSha, ignoreCase = true)
-            ) {
-                remote
-            } else {
-                null
+            if (remote == null) {
+                mainHandler.post { onResult(CheckOutcome.Failed) }
+                return@execute
             }
-            cachedUpdate = update
-            mainHandler.post { onResult(update) }
+            lastCheckElapsedMs = android.os.SystemClock.elapsedRealtime()
+            val isNewer = remote.remoteSha.isNotEmpty() &&
+                !remote.remoteSha.equals(localSha, ignoreCase = true)
+            val outcome = if (isNewer) {
+                cachedUpdate = remote
+                CheckOutcome.UpdateAvailable(remote)
+            } else {
+                cachedUpdate = null
+                CheckOutcome.UpToDate
+            }
+            mainHandler.post { onResult(outcome) }
         }
     }
 
     private fun fetchRemoteVersionInfo(): UpdateInfo? {
-        // 1. Primary CDN endpoint (version.json in release assets — no 60/hr IP rate limit!)
-        try {
-            val req = Request.Builder()
-                .url("$VERSION_JSON_URL?t=${System.currentTimeMillis()}")
-                .cacheControl(CacheControl.FORCE_NETWORK)
-                .header("Accept", "application/json")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val bodyStr = resp.body?.string().orEmpty()
-                    if (bodyStr.isNotBlank()) {
-                        val json = JSONObject(bodyStr)
-                        val sha = json.optString("sha").trim().lowercase().take(7)
-                        val builtAt = json.optString("built_at").trim()
-                        val apkUrl = json.optString("apk_url").trim().ifEmpty { DEFAULT_APK_URL }
-                        if (sha.length == 7) {
-                            return UpdateInfo(sha, builtAt, apkUrl)
+        for (repo in RELEASE_REPOS) {
+            val defaultApkUrl = "https://github.com/$repo/releases/download/latest/ThreeFingerShot-debug.apk"
+            val versionJsonUrl = "https://github.com/$repo/releases/download/latest/version.json"
+            val releaseApiUrl = "https://api.github.com/repos/$repo/releases/tags/latest"
+
+            // 1. Primary CDN endpoint (version.json in release assets — zero GitHub API rate limit!)
+            try {
+                val req = Request.Builder()
+                    .url("$versionJsonUrl?t=${System.currentTimeMillis()}")
+                    .cacheControl(CacheControl.FORCE_NETWORK)
+                    .header("Accept", "application/json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bodyStr = resp.body?.string().orEmpty()
+                        if (bodyStr.isNotBlank()) {
+                            val json = JSONObject(bodyStr)
+                            val sha = json.optString("sha").trim().lowercase().take(7)
+                            val builtAt = json.optString("built_at").trim()
+                            val apkUrl = json.optString("apk_url").trim().ifEmpty { defaultApkUrl }
+                            if (sha.length == 7) {
+                                return UpdateInfo(sha, builtAt, apkUrl)
+                            }
                         }
                     }
                 }
+            } catch (t: Throwable) {
+                Log.w(TAG, "version.json fetch fallback ($repo): ${t.message}")
             }
-        } catch (t: Throwable) {
-            Log.w(TAG, "version.json fetch fallback: ${t.message}")
-        }
 
-        // 2. Fallback to GitHub Releases REST API
-        return try {
-            val req = Request.Builder()
-                .url(RELEASE_API_URL)
-                .cacheControl(CacheControl.FORCE_NETWORK)
-                .header("Accept", "application/vnd.github+json")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val bodyStr = resp.body?.string().orEmpty()
-                if (bodyStr.isBlank()) return null
-                val json = JSONObject(bodyStr)
-                val releaseNotes = json.optString("body")
-                val sha = COMMIT_REGEX.find(releaseNotes)?.groupValues?.getOrNull(1)
-                    ?.trim()?.lowercase()?.take(7).orEmpty()
-                if (sha.length != 7) return null
-
-                var apkUrl = DEFAULT_APK_URL
-                val assets = json.optJSONArray("assets")
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.optJSONObject(i) ?: continue
-                        val name = asset.optString("name")
-                        val state = asset.optString("state")
-                        if (name.endsWith(".apk", ignoreCase = true) && state == "uploaded") {
-                            apkUrl = asset.optString("browser_download_url").ifEmpty { DEFAULT_APK_URL }
-                            break
+            // 2. Fallback to GitHub Releases REST API
+            try {
+                val req = Request.Builder()
+                    .url(releaseApiUrl)
+                    .cacheControl(CacheControl.FORCE_NETWORK)
+                    .header("Accept", "application/vnd.github+json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bodyStr = resp.body?.string().orEmpty()
+                        if (bodyStr.isNotBlank()) {
+                            val json = JSONObject(bodyStr)
+                            val releaseNotes = json.optString("body")
+                            val sha = COMMIT_REGEX.find(releaseNotes)?.groupValues?.getOrNull(1)
+                                ?.trim()?.lowercase()?.take(7).orEmpty()
+                            if (sha.length == 7) {
+                                var apkUrl = defaultApkUrl
+                                val assets = json.optJSONArray("assets")
+                                if (assets != null) {
+                                    for (i in 0 until assets.length()) {
+                                        val asset = assets.optJSONObject(i) ?: continue
+                                        val name = asset.optString("name")
+                                        val state = asset.optString("state")
+                                        if (name.endsWith(".apk", ignoreCase = true) && state == "uploaded") {
+                                            apkUrl = asset.optString("browser_download_url").ifEmpty { defaultApkUrl }
+                                            break
+                                        }
+                                    }
+                                }
+                                return UpdateInfo(sha, "", apkUrl)
+                            }
                         }
                     }
                 }
-                UpdateInfo(sha, "", apkUrl)
+            } catch (t: Throwable) {
+                Log.w(TAG, "GitHub API update check failed ($repo): ${t.message}")
             }
-        } catch (t: Throwable) {
-            Log.w(TAG, "GitHub API update check failed: ${t.message}")
-            null
         }
+        return null
     }
 
     fun downloadAndInstall(
