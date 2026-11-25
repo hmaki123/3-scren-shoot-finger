@@ -56,13 +56,16 @@ class DeviceCompatHelperTest {
     }
 
     @Test
-    fun incallRecordButtonIds_coverAllMajorOemsAndGenericFallbacks() {
+    fun incallRecordButtonIds_coverAllMajorOemsAndKeepGenericSlotsLabelVerified() {
         val ids = DeviceCompatHelper.INCALL_RECORD_BUTTON_IDS
+        assertTrue(ids.all { it.contains(":id/") })
         assertTrue(ids.any { it.startsWith("com.sh.smart.caller:") })
         assertTrue(ids.any { it.startsWith("com.google.android.dialer:") })
         assertTrue(ids.any { it.startsWith("com.samsung.android.incallui:") })
         assertTrue(ids.any { it.startsWith("com.android.incallui:") })
         assertTrue(ids.any { it.startsWith("com.oplus.dialer:") })
-        assertTrue(ids.contains("record_button"))
+        // Generic slot buttons must live in the label-verified slot list, never clicked blindly
+        assertFalse(ids.contains("com.google.android.dialer:id/incall_fourth_button"))
+        assertTrue(DeviceCompatHelper.INCALL_LABEL_VERIFIED_SLOT_IDS.contains("com.google.android.dialer:id/incall_fourth_button"))
     }
 }

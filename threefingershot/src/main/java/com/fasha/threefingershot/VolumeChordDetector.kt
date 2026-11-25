@@ -12,9 +12,9 @@ import android.view.KeyEvent
  *   press or starts a runaway key-repeat timer.
  */
 internal class VolumeChordDetector(
-    private val comboWaitMs: Long = 120L,
+    private val comboWaitMs: Long = 155L,
     private val holdRepeatIntervalMs: Long = 85L,
-    private val maxHoldRepeatSteps: Int = 140,
+    private val maxHoldRepeatSteps: Int = 25,
     private val scheduleTask: (delayMs: Long, task: Runnable) -> Unit = { _, _ -> },
     private val cancelTask: (task: Runnable) -> Unit = {},
     private val onSingleVolumeStep: (keyCode: Int) -> Unit = {},

@@ -1437,7 +1437,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     // together while preserving single-key tap & continuous hold volume steps cleanly.
     private val volumeChordDetector by lazy(LazyThreadSafetyMode.NONE) {
         VolumeChordDetector(
-            comboWaitMs = 120L,
+            comboWaitMs = 155L,
             holdRepeatIntervalMs = 85L,
             scheduleTask = { delayMs, task -> handler.postDelayed(task, delayMs) },
             cancelTask = { task -> handler.removeCallbacks(task) },
@@ -3634,6 +3634,27 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Builds an overlay inflation Context honoring the user's selected in-app theme
+     * (Auto / Light / Dark) so service-inflated floating pills always match the app theme.
+     */
+    private fun createOverlayThemedContext(): Context {
+        ThreeFingerPreferences.ensureLoaded(this)
+        val nightBit = when (ThreeFingerPreferences.themeMode) {
+            ThreeFingerPreferences.THEME_LIGHT -> Configuration.UI_MODE_NIGHT_NO
+            ThreeFingerPreferences.THEME_DARK -> Configuration.UI_MODE_NIGHT_YES
+            else -> null
+        }
+        val base = if (nightBit != null) {
+            val cfg = Configuration(resources.configuration)
+            cfg.uiMode = (cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightBit
+            createConfigurationContext(cfg)
+        } else {
+            this
+        }
+        return ContextThemeWrapper(base, R.style.Theme_ThreeFingerShot)
+    }
+
     private fun showCopiedScreenshotPopup(
         previewBitmap: Bitmap?,
         messageResId: Int = R.string.popup_screenshot_copied,
@@ -3645,7 +3666,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         windowManager = wm
 
         try {
-            val popupView = LayoutInflater.from(this).inflate(R.layout.floating_copied_popup, null)
+            val popupView = LayoutInflater.from(createOverlayThemedContext()).inflate(R.layout.floating_copied_popup, null)
             val ivThumb = popupView.findViewById<ImageView>(R.id.ivCopiedThumb)
             val ivBadge = popupView.findViewById<ImageView>(R.id.ivCopiedBadge)
             val tvMessage = popupView.findViewById<TextView>(R.id.tvCopiedMessage)
@@ -3974,7 +3995,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 .coerceIn((screenH * 0.42f).toInt(), screenH)
 
             // Floating action bar positioned at bottom center above nav bar (ZERO full-screen touch-blocker windows!)
-            val themedContext = ContextThemeWrapper(this, R.style.Theme_ThreeFingerShot)
+            val themedContext = createOverlayThemedContext()
             val inflater = LayoutInflater.from(themedContext)
             val bottomBar = inflater.inflate(R.layout.layout_scroll_capture_bar, null)
             val btnScrollStop = bottomBar.findViewById<View>(R.id.btnScrollStop)
@@ -5845,6 +5866,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private var userRequestedRecordTime = 0L
 
     private fun handleCallRecordAction() {
+        // Immediately stop any pending/repeating volume steps so the volume bar never sticks open during call record
+        volumeChordDetector.cancelPendingWithoutClearingConsumed()
         val now = SystemClock.uptimeMillis()
         // If SmartCaller's confirmation card is already on screen, confirm it instead of opening a second card.
         if (isSmartCallerDialogPresent()) {
@@ -5892,6 +5915,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     private fun onNativeSmartCallerRecordClicked(wasAlreadyRecording: Boolean, token: Long) {
+        volumeChordDetector.cancelPendingWithoutClearingConsumed()
         callRecordRetryRunnable?.let { handler.removeCallbacks(it) }
         callRecordRetryRunnable = null
         isCallRecordingActive = !wasAlreadyRecording
@@ -5942,7 +5966,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         handler.postDelayed(watcher, 45L)
     }
 
-    private fun scheduleRecordRetry(attempt: Int, token: Long, expandedMore: Boolean, delayMs: Long = 45L) {
+    private fun scheduleRecordRetry(attempt: Int, token: Long, expandedMore: Boolean, delayMs: Long = 60L) {
         callRecordRetryRunnable?.let { handler.removeCallbacks(it) }
         val r = Runnable {
             if (callRecordAttemptToken == token) {
@@ -6019,7 +6043,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             val inCallRoots = collectSmartCallerCandidateRoots(strictInCallOnly = true)
 
             if (inCallRoots.isEmpty()) {
-                if (attempt >= 5) {
+                if (attempt >= 10) {
                     userRequestedRecordTime = 0L
                     recomputeInteractiveWindowsState()
                     Log.w(TAG, "InCall UI did not surface after $attempt attempts — aborting cleanly")
@@ -6033,11 +6057,16 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 return true
             }
 
-            // 1. Direct primary IDs across Transsion, Google Dialer, Samsung, Xiaomi, Oppo/OnePlus & AOSP
-            val primaryRecordIds = DeviceCompatHelper.INCALL_RECORD_BUTTON_IDS
-
             for (root in inCallRoots) {
-                for (id in primaryRecordIds) {
+                val rootPkgPrefix = root.packageName?.toString()?.takeIf { it.isNotEmpty() }?.let { "$it:" }
+
+                // 1. Direct primary IDs filtered to this dialer's package (eliminates cross-OEM Binder IPC waste)
+                val matchingPrimaryIds = if (rootPkgPrefix != null) {
+                    DeviceCompatHelper.INCALL_RECORD_BUTTON_IDS.filter { it.startsWith(rootPkgPrefix) }
+                } else {
+                    DeviceCompatHelper.INCALL_RECORD_BUTTON_IDS
+                }
+                for (id in matchingPrimaryIds) {
                     val nodes = root.findAccessibilityNodeInfosByViewId(id)
                     for (node in nodes) {
                         if (!node.isVisibleToUser) continue
@@ -6052,25 +6081,20 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // 2. Slot IDs (including SmartCaller OSCheckableLabeledButton grid slots) only when clearly labeled Record / Stop / Timer
-                val slotIds = listOf(
-                    "com.sh.smart.caller:id/incall_sixth_button",
-                    "com.sh.smart.caller:id/incall_fifth_button",
-                    "com.sh.smart.caller:id/incall_fourth_button",
-                    "com.sh.smart.caller:id/incall_third_button",
-                    "com.sh.smart.caller:id/incall_first_button",
-                    "com.sh.smart.caller:id/one_button",
-                    "com.sh.smart.caller:id/four_a_button",
-                    "com.sh.smart.caller:id/eight_button"
-                )
-                for (id in slotIds) {
+                // 2. Label-verified grid slot IDs (only clicked when clearly labeled Record / Stop / Timer)
+                val matchingSlotIds = if (rootPkgPrefix != null) {
+                    DeviceCompatHelper.INCALL_LABEL_VERIFIED_SLOT_IDS.filter { it.startsWith(rootPkgPrefix) }
+                } else {
+                    DeviceCompatHelper.INCALL_LABEL_VERIFIED_SLOT_IDS
+                }
+                for (id in matchingSlotIds) {
                     val nodes = root.findAccessibilityNodeInfosByViewId(id)
                     for (node in nodes) {
                         if (!node.isVisibleToUser) continue
                         val text = node.text?.toString() ?: ""
                         val desc = node.contentDescription?.toString() ?: ""
                         val combined = "$text $desc".lowercase()
-                        val isTimer = isCallRecordingActive && Regex("""^\d{1,2}:\d{2}$""").matches(text.trim())
+                        val isTimer = isCallRecordingActive && callTimerRegex.matches(text.trim())
                         if (!isTimer &&
                             !combined.contains("record") &&
                             !combined.contains("تسجيل") &&
@@ -6088,19 +6112,19 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // 3. Concise visible-node search inside SmartCaller only
+                // 3. Concise visible-node search inside the active dialer window
                 if (findAndClickRecordNode(root, attempt, token, expandedMore)) {
                     return true
                 }
             }
 
-            if (attempt < 5) {
+            if (attempt < 10) {
                 scheduleRecordRetry(attempt + 1, token, expandedMore)
                 return true
             }
             userRequestedRecordTime = 0L
             recomputeInteractiveWindowsState()
-            Log.w(TAG, "SmartCaller record button not found after retries")
+            Log.w(TAG, "Dialer record button not found after retries")
         } catch (t: Throwable) {
             Log.e(TAG, "Error clicking native record button", t)
             userRequestedRecordTime = 0L
@@ -6511,7 +6535,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             screenRecordRegionParams = regionParams
 
             // 2. Floating Start / Full / Cancel Pill Bar
-            val themedContext = ContextThemeWrapper(this, R.style.Theme_ThreeFingerShot)
+            val themedContext = createOverlayThemedContext()
             val barView = LayoutInflater.from(themedContext).inflate(R.layout.layout_screen_record_bar, null)
             val btnStart = barView.findViewById<View>(R.id.btnRecordStart)
             val btnFull = barView.findViewById<View>(R.id.btnRecordFull)

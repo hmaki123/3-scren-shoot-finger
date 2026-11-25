@@ -227,7 +227,7 @@ class VolumeChordDetectorTest {
     }
 
     @Test
-    fun `default comboWaitMs is reduced to 120ms for snappier volume feel`() {
+    fun `default comboWaitMs is 155ms balancing snappy taps with reliable one-handed call chords`() {
         val scheduler = FakeScheduler()
         val singleSteps = mutableListOf<Int>()
         val detector = VolumeChordDetector(
@@ -238,9 +238,9 @@ class VolumeChordDetectorTest {
         )
 
         assertTrue(detector.onVolumeKeyEvent(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN, 0, scheduler.nowMs))
-        scheduler.advanceBy(119L)
-        assertTrue("Should still wait for second key at 119ms", singleSteps.isEmpty())
+        scheduler.advanceBy(154L)
+        assertTrue("Should still wait for second key at 154ms", singleSteps.isEmpty())
         scheduler.advanceBy(1L)
-        assertEquals("Should fire single volume step right at 120ms", listOf(KeyEvent.KEYCODE_VOLUME_UP), singleSteps)
+        assertEquals("Should fire single volume step right at 155ms", listOf(KeyEvent.KEYCODE_VOLUME_UP), singleSteps)
     }
 }

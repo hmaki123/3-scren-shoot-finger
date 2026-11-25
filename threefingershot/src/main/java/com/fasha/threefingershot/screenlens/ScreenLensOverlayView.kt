@@ -119,8 +119,14 @@ class ScreenLensOverlayView(
 
     // Unified Stadium Capsule Dock
     private val floatingPill: LinearLayout
+    private val pillScroll: HorizontalScrollView
     private val segTabArabic: TextView
     private val segTabOriginal: TextView
+    private val scrollUpBtn: View
+    private val scrollDownBtn: View
+    private val copyPill: LinearLayout
+    private val copyIcon: View
+    private val copyLabelTv: TextView
     private val entitiesToggleBtn: LinearLayout
     private val entitiesToggleLabel: TextView
 
@@ -293,12 +299,13 @@ class ScreenLensOverlayView(
         entitiesPopoverCard.addView(entitiesScrollView)
         addView(entitiesPopoverCard)
 
-        // 5. Unified Stadium Capsule Dock (with HorizontalScrollView so buttons never clip on narrow screens / large fonts)
+        // 5. Unified Stadium Capsule Dock: grip (left) & closeOrb (right) stay pinned outside the scroll container
+        // so buttons NEVER clip at the pill edges even when Entities badge appears or large/custom fonts are used!
         floatingPill = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = auroraGradientDrawable(colSurfaceTop, colSurfaceBot, colRim, dpF(999f), dpF(1.3f))
-            setPadding(dp(8), dp(6), dp(7), dp(6))
+            setPadding(dp(7), dp(5), dp(7), dp(5))
             elevation = dpF(20f)
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
@@ -308,9 +315,9 @@ class ScreenLensOverlayView(
             }
         }
 
-        // Tactile 6-dot vector drag handle
+        // Tactile 6-dot vector drag handle (pinned left)
         val gripHandle = LensVectorIconView(context, LensIconKind.GRIP, colGripTint).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(38)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(36)).apply {
                 marginEnd = dp(4)
             }
         }
@@ -327,8 +334,8 @@ class ScreenLensOverlayView(
             gravity = Gravity.CENTER_VERTICAL
             background = glassRoundedDrawable(colTrackFill, colSubtleBorder, dpF(999f), dpF(1f))
             setPadding(dp(3), dp(3), dp(3), dp(3))
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
-                marginEnd = dp(6)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+                marginEnd = dp(5)
             }
         }
         segTabArabic = makeSegmentTab(context.getString(R.string.lens_btn_arabic)) {
@@ -357,51 +364,49 @@ class ScreenLensOverlayView(
             gravity = Gravity.CENTER_VERTICAL
             background = glassRoundedDrawable(colTintFill, colSubtleBorder, dpF(999f), dpF(1f))
             setPadding(dp(2), dp(2), dp(2), dp(2))
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
-                marginEnd = dp(6)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+                marginEnd = dp(5)
             }
         }
-        scrollGroup.addView(
-            makeVectorRoundBtn(
-                LensIconKind.CHEVRON_UP,
-                colTextPrimary,
-                context.getString(R.string.lens_cd_scroll_up)
-            ) { callbacks.onScrollPage(scrollDown = false) }
-        )
+        scrollUpBtn = makeVectorRoundBtn(
+            LensIconKind.CHEVRON_UP,
+            colTextPrimary,
+            context.getString(R.string.lens_cd_scroll_up)
+        ) { callbacks.onScrollPage(scrollDown = false) }
+        scrollDownBtn = makeVectorRoundBtn(
+            LensIconKind.CHEVRON_DOWN,
+            colTextPrimary,
+            context.getString(R.string.lens_cd_scroll_down)
+        ) { callbacks.onScrollPage(scrollDown = true) }
+        scrollGroup.addView(scrollUpBtn)
         scrollGroup.addView(makeHairlineDivider(16))
-        scrollGroup.addView(
-            makeVectorRoundBtn(
-                LensIconKind.CHEVRON_DOWN,
-                colTextPrimary,
-                context.getString(R.string.lens_cd_scroll_down)
-            ) { callbacks.onScrollPage(scrollDown = true) }
-        )
+        scrollGroup.addView(scrollDownBtn)
         pillContentRow.addView(scrollGroup)
 
-        // Copy Pill with crisp vector icon + label
-        val copyPill = LinearLayout(context).apply {
+        // Copy Pill (automatically compacts into a clean circular icon orb when Entities appear on narrow screens)
+        copyPill = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             contentDescription = context.getString(R.string.lens_cd_copy_all)
             background = glassRoundedDrawable(colTintFill, colSubtleBorder, dpF(999f), dpF(1f))
-            setPadding(dp(11), 0, dp(12), 0)
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
-                marginEnd = dp(6)
-            }
+            setPadding(dp(10), 0, dp(11), 0)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(38))
             setOnClickListener { copyAllVisibleText() }
         }
-        copyPill.addView(LensVectorIconView(context, LensIconKind.COPY, colActiveBorder).apply {
+        copyIcon = LensVectorIconView(context, LensIconKind.COPY, colActiveBorder).apply {
             layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply {
                 marginEnd = dp(5)
             }
-        })
-        copyPill.addView(TextView(context).apply {
+        }
+        copyPill.addView(copyIcon)
+        copyLabelTv = TextView(context).apply {
             text = context.getString(R.string.lens_btn_copy)
             setTextColor(colTextPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
-        })
+        }
+        copyPill.addView(copyLabelTv)
         pillContentRow.addView(copyPill)
 
         // Glowing Emerald Smart Entities Pill (auto-shown when phones / EGP prices / links exist)
@@ -410,10 +415,10 @@ class ScreenLensOverlayView(
             gravity = Gravity.CENTER
             visibility = View.GONE
             contentDescription = context.getString(R.string.lens_cd_entities)
-            setPadding(dp(10), 0, dp(11), 0)
+            setPadding(dp(9), 0, dp(10), 0)
             background = glassRoundedDrawable(colEmeraldFill, colEmeraldBorder, dpF(999f), dpF(1.1f))
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
-                marginEnd = dp(6)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+                marginStart = dp(5)
             }
             setOnClickListener {
                 lightTick()
@@ -437,11 +442,23 @@ class ScreenLensOverlayView(
         entitiesToggleBtn.addView(entitiesToggleLabel)
         pillContentRow.addView(entitiesToggleBtn)
 
-        // Circular Frosted Rose Close Orb
+        pillScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(10))
+            overScrollMode = View.OVER_SCROLL_NEVER
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 1f)
+            addView(pillContentRow)
+        }
+        floatingPill.addView(pillScroll)
+
+        // Circular Frosted Rose Close Orb (pinned right — NEVER clipped!)
         val closeOrb = FrameLayout(context).apply {
             contentDescription = context.getString(R.string.lens_cd_close)
             background = glassRoundedDrawable(colDangerFill, colDangerBorder, dpF(999f), dpF(1.1f))
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+                marginStart = dp(5)
+            }
             setOnClickListener {
                 lightTick()
                 callbacks.onDismiss()
@@ -450,14 +467,7 @@ class ScreenLensOverlayView(
         closeOrb.addView(LensVectorIconView(context, LensIconKind.CLOSE, colDangerText).apply {
             layoutParams = LayoutParams(dp(15), dp(15), Gravity.CENTER)
         })
-        pillContentRow.addView(closeOrb)
-
-        val pillScroll = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
-            addView(pillContentRow)
-        }
-        floatingPill.addView(pillScroll)
+        floatingPill.addView(closeOrb)
 
         updateCompareVisual()
         attachPillDragHandler(floatingPill, floatingPill)
@@ -465,6 +475,7 @@ class ScreenLensOverlayView(
         floatingPill.translationX = initialPillTx
         floatingPill.translationY = initialPillTy
         addView(floatingPill)
+        adaptFloatingPillToWidth()
 
         setOnApplyWindowInsetsListener { _, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -483,6 +494,74 @@ class ScreenLensOverlayView(
             requestLayout()
             insets
         }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && w != oldw) {
+            adaptFloatingPillToWidth(w)
+        }
+    }
+
+    /**
+     * Automatically adapts the bottom dock so all buttons (including the green Entities pill and red Close orb)
+     * fit cleanly inside the stadium capsule with zero cut-off edges on any screen width or custom system font.
+     */
+    private fun adaptFloatingPillToWidth(containerWidthPx: Int = width) {
+        val availW = (if (containerWidthPx > 0) containerWidthPx else resources.displayMetrics.widthPixels) - dp(16)
+        if (availW <= 0) return
+
+        fun applyTier(compactCopy: Boolean, tight: Boolean) {
+            val tabPad = dp(if (tight) 7 else if (compactCopy) 9 else 10)
+            val tabTextSp = if (tight) 11.5f else 12f
+            segTabArabic.setPadding(tabPad, 0, tabPad, 0)
+            segTabOriginal.setPadding(tabPad, 0, tabPad, 0)
+            segTabArabic.setTextSize(TypedValue.COMPLEX_UNIT_SP, tabTextSp)
+            segTabOriginal.setTextSize(TypedValue.COMPLEX_UNIT_SP, tabTextSp)
+
+            val scrollBtnW = dp(if (tight) 29 else 33)
+            (scrollUpBtn.layoutParams as? LinearLayout.LayoutParams)?.width = scrollBtnW
+            (scrollDownBtn.layoutParams as? LinearLayout.LayoutParams)?.width = scrollBtnW
+
+            if (compactCopy) {
+                copyLabelTv.visibility = View.GONE
+                copyPill.setPadding(0, 0, 0, 0)
+                (copyPill.layoutParams as? LinearLayout.LayoutParams)?.width = dp(38)
+                (copyIcon.layoutParams as? LinearLayout.LayoutParams)?.marginEnd = 0
+            } else {
+                copyLabelTv.visibility = View.VISIBLE
+                copyPill.setPadding(dp(10), 0, dp(11), 0)
+                (copyPill.layoutParams as? LinearLayout.LayoutParams)?.width = LayoutParams.WRAP_CONTENT
+                (copyIcon.layoutParams as? LinearLayout.LayoutParams)?.marginEnd = dp(5)
+            }
+            val entPad = dp(if (tight) 8 else 9)
+            entitiesToggleBtn.setPadding(entPad, 0, entPad + dp(1), 0)
+        }
+
+        fun measureUnconstrainedPillWidth(): Int {
+            floatingPill.measure(
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            )
+            return floatingPill.measuredWidth
+        }
+
+        // Tier 0: Full spacious dock with "Copy" text
+        applyTier(compactCopy = false, tight = false)
+        if (measureUnconstrainedPillWidth() > availW) {
+            // Tier 1: Compact circular Copy icon orb (saves ~46dp so Entities + all controls fit cleanly!)
+            applyTier(compactCopy = true, tight = false)
+            if (measureUnconstrainedPillWidth() > availW) {
+                // Tier 2: Extra-tight tabs & chevrons for narrow 320-360dp screens or wide custom fonts
+                applyTier(compactCopy = true, tight = true)
+            }
+        }
+
+        pillScroll.scrollTo(0, 0)
+        val finalW = measureUnconstrainedPillWidth().coerceAtMost(availW)
+        val maxTx = ((availW + dp(16) - finalW) * 0.5f - dpF(6f)).coerceAtLeast(0f)
+        floatingPill.translationX = floatingPill.translationX.coerceIn(-maxTx, maxTx)
+        floatingPill.requestLayout()
     }
 
     private fun auroraGradientDrawable(
@@ -514,11 +593,11 @@ class ScreenLensOverlayView(
     private fun makeSegmentTab(label: String, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             maxLines = 1
-            setPadding(dp(11), 0, dp(11), 0)
+            setPadding(dp(10), 0, dp(10), 0)
             layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
             setOnClickListener { onClick() }
         }
@@ -544,7 +623,7 @@ class ScreenLensOverlayView(
     private fun makeVectorRoundBtn(kind: LensIconKind, tint: Int, cd: String, onClick: () -> Unit): View {
         return FrameLayout(context).apply {
             contentDescription = cd
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            layoutParams = LinearLayout.LayoutParams(dp(33), dp(34))
             addView(LensVectorIconView(context, kind, tint).apply {
                 layoutParams = LayoutParams(dp(15), dp(15), Gravity.CENTER)
             })
@@ -934,6 +1013,7 @@ class ScreenLensOverlayView(
             entitiesToggleBtn.visibility = View.GONE
             isEntitiesPopoverOpen = false
             entitiesPopoverCard.visibility = View.GONE
+            adaptFloatingPillToWidth()
             return
         }
 
@@ -951,6 +1031,7 @@ class ScreenLensOverlayView(
             currencies.isNotEmpty() -> egpLabel
             else -> "${currentEntities.size}"
         }
+        adaptFloatingPillToWidth()
 
         val summaryParts = mutableListOf<String>()
         if (phones.isNotEmpty()) summaryParts.add(context.getString(R.string.lens_unit_phones, phones.size))

@@ -1,12 +1,11 @@
-<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Outer ring -->
+    <!-- Outer ring adapts to DayNight text_primary so it stays crisp in Light & Dark Mode -->
     <path
-        android:strokeColor="#FFFFFF"
+        android:strokeColor="@color/text_primary"
         android:strokeWidth="1.8"
         android:pathData="M12,12 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
     <!-- Inner red record circle -->
@@ -14,4 +13,3 @@
         android:fillColor="#FF4D4D"
         android:pathData="M12,12 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
 </vector>
-

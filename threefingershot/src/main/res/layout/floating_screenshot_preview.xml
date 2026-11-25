@@ -44,7 +44,7 @@
             android:clickable="false"
             android:focusable="false">
 
-            <ImageView
+            <androidx.appcompat.widget.AppCompatImageView
                 android:layout_width="12dp"
                 android:layout_height="12dp"
                 android:layout_gravity="center"

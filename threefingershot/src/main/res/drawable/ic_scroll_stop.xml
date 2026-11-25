@@ -4,8 +4,8 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Clean, elegant rounded stop icon -->
+    <!-- High-contrast DayNight rounded stop icon (crisp emerald in both Light & Dark Mode) -->
     <path
-        android:fillColor="#FFFFFFFF"
+        android:fillColor="@color/accent_save"
         android:pathData="M7,6h10c0.55,0 1,0.45 1,1v10c0,0.55 -0.45,1 -1,1H7c-0.55,0 -1,-0.45 -1,-1V7c0,-0.55 0.45,-1 1,-1z" />
 </vector>

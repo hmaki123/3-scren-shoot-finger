@@ -34,7 +34,7 @@ object DeviceCompatHelper {
         "com.android.server.telecom"       // Android Telecom fallback
     )
 
-    /** Primary view-ID suffixes / full IDs for native in-call Record buttons across OEM dialers. */
+    /** Dedicated view IDs for native in-call Record buttons across major OEM dialers. */
     val INCALL_RECORD_BUTTON_IDS: List<String> = listOf(
         // Transsion (Infinix / Tecno / Itel)
         "com.sh.smart.caller:id/record_button",
@@ -43,7 +43,6 @@ object DeviceCompatHelper {
         "com.sh.smart.caller:id/tv_recorder",
         "com.sh.smart.caller:id/record_icon",
         // Google Dialer
-        "com.google.android.dialer:id/incall_fourth_button",
         "com.google.android.dialer:id/call_recording_button",
         // Samsung One UI
         "com.samsung.android.incallui:id/record_button",
@@ -51,14 +50,20 @@ object DeviceCompatHelper {
         // Xiaomi / AOSP / ColorOS / OPlus
         "com.android.incallui:id/recordButton",
         "com.android.incallui:id/record_button",
-        "com.oplus.dialer:id/record_button",
-        // Generic suffixes across OEM dialers
-        "record_button",
-        "recordButton",
-        "voice_recording_button",
-        "call_recording_button",
-        "tv_recorder",
-        "record_icon"
+        "com.oplus.dialer:id/record_button"
+    )
+
+    /** Generic slot IDs that must ALSO match a visible Record/Stop/Timer label before clicking. */
+    val INCALL_LABEL_VERIFIED_SLOT_IDS: List<String> = listOf(
+        "com.sh.smart.caller:id/incall_sixth_button",
+        "com.sh.smart.caller:id/incall_fifth_button",
+        "com.sh.smart.caller:id/incall_fourth_button",
+        "com.sh.smart.caller:id/incall_third_button",
+        "com.sh.smart.caller:id/incall_first_button",
+        "com.sh.smart.caller:id/one_button",
+        "com.sh.smart.caller:id/four_a_button",
+        "com.sh.smart.caller:id/eight_button",
+        "com.google.android.dialer:id/incall_fourth_button"
     )
 
     /** Returns true if the current device reports a Transsion OEM brand/manufacturer. */
