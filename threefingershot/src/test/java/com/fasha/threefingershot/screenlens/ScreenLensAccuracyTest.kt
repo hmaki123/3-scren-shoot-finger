@@ -198,5 +198,10 @@ class ScreenLensAccuracyTest {
         assertTrue(runs.any { it.second && it.first.contains("سعر الموبايل") })
         assertTrue(runs.any { !it.second && it.first.contains("iPhone") })
         assertTrue(runs.any { it.second && it.first.contains("ممتاز") })
+
+        // 8. Stylized font "mg app" -> "my app" and "Copg" -> "Copy" while keeping "500 mg tablet" untouched
+        assertEquals("my app", engine.repairStylizedFontOcrGlyphs("mg app"))
+        assertEquals("Copy", engine.repairStylizedFontOcrGlyphs("Copg"))
+        assertEquals("500 mg tablet", engine.repairStylizedFontOcrGlyphs("500 mg tablet"))
     }
 }

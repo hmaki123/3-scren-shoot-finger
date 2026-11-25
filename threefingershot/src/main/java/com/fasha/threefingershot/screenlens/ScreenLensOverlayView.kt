@@ -1548,10 +1548,22 @@ class ScreenLensOverlayView(
             val bh = out.height
             val bd = b.backdropColor
             val inkCol = b.inkColor
-            // Adaptive padding scaled to line height catches ML Kit tight descenders (g, y, p, q) & ascenders cleanly
-            // without punching past tight button/pill/chat-bubble borders!
-            val padH = (b.avgLineHeightPx * 0.16f).toInt().coerceIn(3, 6)
-            val padV = (b.avgLineHeightPx * 0.18f).toInt().coerceIn(3, 7)
+            // Adaptive padding scaled to line height catches ML Kit tight descenders (g, y, p, q), ascenders,
+            // stylized font overhangs, and launcher drop shadows cleanly without crossing protected Arabic or barriers!
+            val padH = (b.avgLineHeightPx * 0.22f).toInt().coerceIn(5, 10)
+            val padV = (b.avgLineHeightPx * 0.22f).toInt().coerceIn(4, 9)
+
+            // Check whether a protected Arabic / untranslated neighbor sits right beside each horizontal edge
+            var hasNearLeftBarrier = (b.markerBounds != null && b.markerBounds.right >= b.bounds.left - padH - 6)
+            var hasNearRightBarrier = false
+            fun checkNearSideBarrier(nr: Rect) {
+                val vOverlap = min(b.bounds.bottom + padV, nr.bottom) - max(b.bounds.top - padV, nr.top) > 0
+                if (!vOverlap) return
+                if (nr.right <= b.bounds.left + 4 && nr.right >= b.bounds.left - padH - 8) hasNearLeftBarrier = true
+                if (nr.left >= b.bounds.right - 4 && nr.left <= b.bounds.right + padH + 8) hasNearRightBarrier = true
+            }
+            for (nb in untranslatedBlocks) checkNearSideBarrier(nb.bounds)
+            for (ar in protectedArabicRects) checkNearSideBarrier(ar)
 
             // Bulk-read the probe neighborhood ONCE (eliminates hundreds of per-pixel JNI getPixel calls!)
             val probeX0 = (b.bounds.left - padH).coerceIn(0, bw - 1)
@@ -1586,7 +1598,8 @@ class ScreenLensOverlayView(
                 return total > 0 && ok * 2 >= total
             }
 
-            // Left/right horizontal pad ONLY expands through 100% pure backdrop (NEVER inkCol, which would shave adjacent Arabic letters!)
+            // When a protected Arabic node sits nearby, ONLY expand through 100% pure backdrop (NEVER shaving adjacent Arabic!).
+            // When the side is open (e.g. photo wallpaper or isolated label), allow full padH so outer strokes/shadows never stick out.
             fun colMatchesBackdrop(xPos: Int, yStart: Int, yEnd: Int): Boolean {
                 val x = xPos.coerceIn(0, bw - 1)
                 val sy = yStart.coerceIn(0, bh - 1)
@@ -1600,22 +1613,28 @@ class ScreenLensOverlayView(
                 return true
             }
 
-            var actualPadL = 0
-            for (p in 1..padH) {
-                if (colMatchesBackdrop(b.bounds.left - p, b.bounds.top, b.bounds.bottom)) actualPadL = p else break
+            var actualPadL = if (!hasNearLeftBarrier) padH else 0
+            if (hasNearLeftBarrier) {
+                for (p in 1..padH) {
+                    if (colMatchesBackdrop(b.bounds.left - p, b.bounds.top, b.bounds.bottom)) actualPadL = p else break
+                }
             }
-            var actualPadR = 0
-            for (p in 1..padH) {
-                if (colMatchesBackdrop(b.bounds.right + p, b.bounds.top, b.bounds.bottom)) actualPadR = p else break
+            var actualPadR = if (!hasNearRightBarrier) padH else 0
+            if (hasNearRightBarrier) {
+                for (p in 1..padH) {
+                    if (colMatchesBackdrop(b.bounds.right + p, b.bounds.top, b.bounds.bottom)) actualPadR = p else break
+                }
             }
             var actualPadT = 0
             for (p in 1..padV) {
                 if (edgeMatchesBackdrop(b.bounds.left, b.bounds.right, b.bounds.top - p)) actualPadT = p else break
             }
+            if (actualPadT < 3) actualPadT = min(3, padV)
             var actualPadB = 0
             for (p in 1..padV) {
                 if (edgeMatchesBackdrop(b.bounds.left, b.bounds.right, b.bounds.bottom + p)) actualPadB = p else break
             }
+            if (actualPadB < 3) actualPadB = min(3, padV)
 
             var x0 = (b.bounds.left - actualPadL).coerceIn(0, bw - 1)
             var x1 = (b.bounds.right + actualPadR).coerceIn(x0 + 1, bw)
@@ -1802,14 +1821,15 @@ class ScreenLensOverlayView(
                 }
             }
 
-            // 1-D Separable Dilation (±2px H, ±2px V) eliminates 100% of AA / subpixel halos
+            // 1-D Separable Dilation (±2..3px H/V) eliminates 100% of AA / subpixel & launcher drop-shadow halos
+            val dilRadius = if (rh >= 18) 3 else 2
             val dilH = BooleanArray(rw * rh)
             for (r in 0 until rh) {
                 val base = r * rw
                 for (c in 0 until rw) {
                     if (inkMask[base + c]) {
-                        val cMin = (c - 2).coerceAtLeast(0)
-                        val cMax = (c + 2).coerceAtMost(rw - 1)
+                        val cMin = (c - dilRadius).coerceAtLeast(0)
+                        val cMax = (c + dilRadius).coerceAtMost(rw - 1)
                         for (nc in cMin..cMax) dilH[base + nc] = true
                     }
                 }
@@ -1818,8 +1838,8 @@ class ScreenLensOverlayView(
             for (c in 0 until rw) {
                 for (r in 0 until rh) {
                     if (dilH[r * rw + c]) {
-                        val rMin = (r - 2).coerceAtLeast(0)
-                        val rMax = (r + 2).coerceAtMost(rh - 1)
+                        val rMin = (r - dilRadius).coerceAtLeast(0)
+                        val rMax = (r + dilRadius).coerceAtMost(rh - 1)
                         for (nr in rMin..rMax) dil[nr * rw + c] = true
                     }
                 }
@@ -2124,7 +2144,7 @@ class ScreenLensOverlayView(
                 if (b.lineCount >= 2 && targetPitchV > 0f) {
                     exactSize = min(exactSize, (targetPitchV * 0.80f).coerceAtLeast(dpF(8.5f)))
                 }
-                val minSingleLineSize = (exactSize * 0.68f).coerceAtLeast(dpF(8.2f))
+                val minSingleLineSize = (exactSize * 0.56f).coerceAtLeast(dpF(8.0f))
                 val minMultiLineSize = (exactSize * 0.74f).coerceAtLeast(dpF(8.5f))
                 paint.textSize = exactSize
 
@@ -2136,17 +2156,31 @@ class ScreenLensOverlayView(
                 val nbLeftHard = min(origLeftV, rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origLeftV, true, sx, sy))
                 val nbRightHard = max(origRightV, rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy))
 
+                val rawCleanLeft = resolvedCleanLimitX(b, origLeftV, true, sx)
+                val rawCleanRight = resolvedCleanLimitX(b, origRightV, false, sx)
+                // Detect busy photo/gradient backdrop where uniform-color scan stopped immediately at both edges
+                val isPhotoLikeBackdrop = b.lineCount <= 1 &&
+                    rawCleanLeft >= origLeftV - dpF(3f) &&
+                    rawCleanRight <= origRightV + dpF(3f)
+                if (isPhotoLikeBackdrop) {
+                    val inkLum = 0.299 * Color.red(b.inkColor) + 0.587 * Color.green(b.inkColor) + 0.114 * Color.blue(b.inkColor)
+                    if (inkLum >= 165.0) {
+                        paint.setShadowLayer(dpF(2.5f), 0f, dpF(1f), 0xCC000000.toInt())
+                    }
+                }
+
                 var boxLeft: Float
                 var boxRight: Float
                 when (hAlign) {
                     LensHAlign.CENTER -> {
                         val cx = (origLeftV + origRightV) / 2f
+                        val photoSlack = if (isPhotoLikeBackdrop) dpF(24f) else 0f
                         val leftLim = max(
-                            resolvedCleanLimitX(b, origLeftV, true, sx),
+                            if (photoSlack > 0f) min(rawCleanLeft, origLeftV - photoSlack) else rawCleanLeft,
                             nbLeftHard
                         )
                         val rightLim = min(
-                            resolvedCleanLimitX(b, origRightV, false, sx),
+                            if (photoSlack > 0f) max(rawCleanRight, origRightV + photoSlack) else rawCleanRight,
                             nbRightHard
                         )
                         val maxHalf = max(origW / 2f, min(cx - leftLim, rightLim - cx))
@@ -2156,8 +2190,9 @@ class ScreenLensOverlayView(
                         boxRight = (cx + half).coerceAtMost(nbRightHard)
                     }
                     LensHAlign.RIGHT -> {
+                        val photoSlack = if (isPhotoLikeBackdrop) dpF(20f) else 0f
                         val leftLim = max(
-                            resolvedCleanLimitX(b, origLeftV, true, sx),
+                            if (photoSlack > 0f) min(rawCleanLeft, origLeftV - photoSlack) else rawCleanLeft,
                             nbLeftHard
                         )
                         val wantW = max(origW, desiredW + textInsetH * 2f + dpF(4f))
@@ -2166,8 +2201,9 @@ class ScreenLensOverlayView(
                     }
                     LensHAlign.LEFT -> {
                         val safeRightV = max(b.bounds.right, b.safeColumnBounds.right) * sx
-                        val pixelRightV = resolvedCleanLimitX(b, origRightV, false, sx)
-                        val availRight = max(origRightV, min(min(safeRightV, pixelRightV), nbRightHard))
+                        val photoSlack = if (isPhotoLikeBackdrop) dpF(20f) else 0f
+                        val pixelRightV = if (photoSlack > 0f) max(rawCleanRight, origRightV + photoSlack) else rawCleanRight
+                        val availRight = max(origRightV, min(max(safeRightV, pixelRightV), nbRightHard))
                         val minAfterMarkerV = b.markerBounds?.let { (it.right * sx) + dpF(4f) } ?: dpF(2f)
                         boxLeft = max(max(minAfterMarkerV, nbLeftHard), origLeftV - dpF(1f))
                         val neededW = max(origW, desiredW + textInsetH * 2f + dpF(4f))

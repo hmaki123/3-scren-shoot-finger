@@ -588,31 +588,48 @@ class MainActivity : AppCompatActivity() {
         if (force) {
             tvSetupUpdateDesc.setText(R.string.setup_update_desc_checking)
         }
-        AppUpdateHelper.checkForUpdate(this, force = force) { info ->
-            if (isFinishing || isDestroyed || AppUpdateHelper.isDownloading) return@checkForUpdate
-            pendingUpdateInfo = info
+        AppUpdateHelper.checkForUpdateDetailed(this, force = force) { outcome ->
+            if (isFinishing || isDestroyed || AppUpdateHelper.isDownloading) return@checkForUpdateDetailed
             val localSha = AppUpdateHelper.getLocalCommitSha(this)
-            if (info != null) {
-                cardUpdateBanner.visibility = View.VISIBLE
-                tvUpdateTitle.setText(R.string.update_banner_title)
-                tvUpdateSubtitle.text = getString(R.string.update_banner_subtitle_sha, info.remoteSha)
-                btnUpdateNow.setText(R.string.action_update_now)
-                tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_available, info.remoteSha)
-                badgeUpdate.setText(R.string.badge_update_available)
-                badgeUpdate.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-                badgeUpdate.setBackgroundResource(R.drawable.bg_badge_setup)
-            } else {
-                cardUpdateBanner.visibility = View.GONE
-                tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_current, localSha)
-                badgeUpdate.setText(R.string.badge_up_to_date)
-                badgeUpdate.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
-                badgeUpdate.setBackgroundResource(R.drawable.bg_badge_ready)
-                if (showUpToDateToast) {
-                    Toast.makeText(
-                        this,
-                        getString(R.string.toast_update_latest, localSha),
-                        Toast.LENGTH_SHORT
-                    ).show()
+            when (outcome) {
+                is AppUpdateHelper.CheckOutcome.UpdateAvailable -> {
+                    val info = outcome.info
+                    pendingUpdateInfo = info
+                    cardUpdateBanner.visibility = View.VISIBLE
+                    tvUpdateTitle.setText(R.string.update_banner_title)
+                    tvUpdateSubtitle.text = getString(R.string.update_banner_subtitle_sha, info.remoteSha)
+                    btnUpdateNow.setText(R.string.action_update_now)
+                    tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_available, info.remoteSha)
+                    badgeUpdate.setText(R.string.badge_update_available)
+                    badgeUpdate.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+                    badgeUpdate.setBackgroundResource(R.drawable.bg_badge_setup)
+                }
+                AppUpdateHelper.CheckOutcome.UpToDate -> {
+                    pendingUpdateInfo = null
+                    cardUpdateBanner.visibility = View.GONE
+                    tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_current, localSha)
+                    badgeUpdate.setText(R.string.badge_up_to_date)
+                    badgeUpdate.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+                    badgeUpdate.setBackgroundResource(R.drawable.bg_badge_ready)
+                    if (showUpToDateToast) {
+                        Toast.makeText(
+                            this,
+                            getString(R.string.toast_update_latest, localSha),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                AppUpdateHelper.CheckOutcome.Failed -> {
+                    pendingUpdateInfo = null
+                    cardUpdateBanner.visibility = View.GONE
+                    tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_current, localSha)
+                    if (showUpToDateToast) {
+                        Toast.makeText(
+                            this,
+                            getString(R.string.toast_update_failed),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
         }

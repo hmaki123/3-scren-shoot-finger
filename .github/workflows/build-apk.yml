@@ -84,3 +84,32 @@ jobs:
               --title "Latest APK Build" \
               --notes "$NOTES"
           fi
+
+      - name: Mirror APK to Public Releases Repo (if token configured)
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.RELEASES_PUSH_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_PUSH_TOKEN }}
+        run: |
+          PUBLIC_REPO="hmaki123/3-scren-shoot-finger-releases"
+          TAG="latest"
+          COMMIT_SHORT="${GITHUB_SHA::7}"
+          BUILD_TIME="$(date -u +"%Y-%m-%d %H:%M UTC")"
+          PUBLIC_APK_URL="https://github.com/${PUBLIC_REPO}/releases/download/${TAG}/ThreeFingerShot-debug.apk"
+          cat <<EOF > version-public.json
+          {
+            "sha": "${COMMIT_SHORT}",
+            "built_at": "${BUILD_TIME}",
+            "apk_url": "${PUBLIC_APK_URL}"
+          }
+          EOF
+          cp version-public.json version.json
+          NOTES="Automatic debug APK build from commit \`${COMMIT_SHORT}\` (${BUILD_TIME})."
+          if gh release view "$TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" ThreeFingerShot-debug.apk version.json --repo "$PUBLIC_REPO" --clobber
+            gh release edit "$TAG" --repo "$PUBLIC_REPO" --notes "$NOTES"
+          else
+            gh release create "$TAG" ThreeFingerShot-debug.apk version.json \
+              --repo "$PUBLIC_REPO" \
+              --title "Latest APK Build" \
+              --notes "$NOTES"
+          fi
