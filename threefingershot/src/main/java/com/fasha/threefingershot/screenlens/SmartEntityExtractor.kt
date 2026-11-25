@@ -641,31 +641,33 @@ object SmartEntityExtractor {
 
     private data class CompiledCountryMatcher(
         val profile: CountryPhoneProfile,
-        val ccTldRegexes: List<Regex>,
-        val enKeywordMatchers: List<Pair<Regex, Int>>
+        val ccTldMatchers: List<Pair<String, Regex>>,
+        val enKeywordMatchers: List<Triple<String, Regex, Int>>
     )
 
     // Short ccTLDs that collide with common English words when OCR drops a space after a period (e.g. "End.In", "Done.It", "Yes.No", "Look.At")
     private val AMBIGUOUS_CCTLD_CODES = setOf("in", "it", "no", "at", "be", "us", "al", "es", "fi", "si", "ma", "om", "de")
 
     private val EXPLICIT_INTL_CONTEXT_REGEX = Regex("""(?:\+|(?<!\d)00)\s*(\d{1,3})[\s\-()]?\d{5,}""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
 
     private val COMPILED_COUNTRY_MATCHERS: List<CompiledCountryMatcher> by lazy {
         COUNTRY_PROFILES.map { profile ->
-            val tldRegexes = profile.ccTlds.map { tld ->
+            val tldMatchers = profile.ccTlds.map { tld ->
                 val esc = Regex.escape(tld)
-                if (tld in AMBIGUOUS_CCTLD_CODES) {
+                val re = if (tld in AMBIGUOUS_CCTLD_CODES) {
                     // Require an explicit domain/URL/email boundary so "Done.It" or "End.In" never false-matches
                     Regex("""(?:(?:\bhttps?://|\bwww\.|@)[a-z0-9.-]+|\b[a-z0-9-]+\.(?:com|co|org|net|gov|edu|ac))\.$esc(?![a-z0-9-])|\b[a-z0-9-]{2,}\.$esc/""")
                 } else {
                     Regex("""(?<=[a-z0-9-]{2})\.$esc(?![a-z0-9-])""")
                 }
+                ".$tld" to re
             }
             val enMatchers = profile.enKeywords.map { kw ->
                 val weight = if (kw.length <= 3) 3 else 4
-                Regex("""(?<![a-z0-9])${Regex.escape(kw)}(?![a-z0-9])""") to weight
+                Triple(kw.lowercase(Locale.ROOT), Regex("""(?<![a-z0-9])${Regex.escape(kw)}(?![a-z0-9])"""), weight)
             }
-            CompiledCountryMatcher(profile, tldRegexes, enMatchers)
+            CompiledCountryMatcher(profile, tldMatchers, enMatchers)
         }
     }
 
@@ -838,14 +840,11 @@ object SmartEntityExtractor {
             }
         }
 
-        // 3. Detect page country context from FULL page text (including .kw/.sa/.ae/.uk URLs & emails!)
+        // 3. Mask IBANs before scanning phones so 25-digit IBANs never produce phone sub-matches
         val textWithoutUrls = workingForUrlsAndPhones.toString()
-        val detectedCountries = detectPageCountryContext(text)
-
-        // Mask IBANs before scanning phones so 25-digit IBANs never produce phone sub-matches
         val textForPhones = StringBuilder(textWithoutUrls)
         for (m in IBAN_REGEX.findAll(textWithoutUrls)) {
-            val compact = m.value.replace(Regex("\\s+"), "").uppercase(Locale.ROOT)
+            val compact = m.value.replace(WHITESPACE_REGEX, "").uppercase(Locale.ROOT)
             if (isValidIban(compact)) {
                 if (seenCodes.add("iban:$compact")) {
                     codes.add(SmartEntity.SmartCode(label = "IBAN", value = compact))
@@ -856,13 +855,17 @@ object SmartEntityExtractor {
             }
         }
 
-        // 4. Worldwide Context-Aware Phone Extraction (resolves local numbers WITHOUT country codes!)
+        // 4. Worldwide Context-Aware Phone Extraction — run country context scan LAZILY only when phone candidates exist!
         val phoneScanText = textForPhones.toString()
+        var detectedCountriesCache: List<CountryPhoneProfile>? = null
         for (m in PHONE_CANDIDATE_REGEX.findAll(phoneScanText)) {
             val rawCandidate = m.groupValues[1].trim()
             val prefixWindowStart = (m.range.first - 28).coerceAtLeast(0)
             val prefixWindow = phoneScanText.substring(prefixWindowStart, m.range.first)
             val hasPhoneLabelBefore = PHONE_CONTEXT_LABEL_REGEX.containsMatchIn(prefixWindow)
+            val detectedCountries = detectedCountriesCache ?: detectPageCountryContext(text).also {
+                detectedCountriesCache = it
+            }
 
             val phone = parsePhoneCandidate(rawCandidate, detectedCountries, hasPhoneLabelBefore, defaultProfile) ?: continue
             if (seenPhones.add(phone.whatsAppDigits)) {
@@ -927,7 +930,7 @@ object SmartEntityExtractor {
      * expand A..Z -> 10..35, remainder modulo 97 must equal 1) so random 15-34 char SKUs never false-match.
      */
     internal fun isValidIban(raw: String): Boolean {
-        val compact = raw.replace(Regex("\\s+"), "").uppercase(Locale.ROOT)
+        val compact = raw.replace(WHITESPACE_REGEX, "").uppercase(Locale.ROOT)
         if (compact.length !in 15..34) return false
         if (compact[0] !in 'A'..'Z' || compact[1] !in 'A'..'Z') return false
         if (compact[2] !in '0'..'9' || compact[3] !in '0'..'9') return false
@@ -967,16 +970,17 @@ object SmartEntityExtractor {
         }
 
         // Signal 2: Precompiled Country / City / Currency keywords + ccTLD domains (.kw, .sa, .ae, .qa, .uk, etc.)
+        // Pre-filter with cheap literal String.contains() before running word-boundary regexes (~10-20x faster).
         for (matcher in COMPILED_COUNTRY_MATCHERS) {
             val profile = matcher.profile
             var score = 0
-            for (exactTldRe in matcher.ccTldRegexes) {
-                if (exactTldRe.containsMatchIn(lower)) {
+            for ((dotTld, exactTldRe) in matcher.ccTldMatchers) {
+                if (lower.contains(dotTld) && exactTldRe.containsMatchIn(lower)) {
                     score += 5
                 }
             }
-            for ((re, weight) in matcher.enKeywordMatchers) {
-                if (re.containsMatchIn(lower)) {
+            for ((kwLower, re, weight) in matcher.enKeywordMatchers) {
+                if (lower.contains(kwLower) && re.containsMatchIn(lower)) {
                     score += weight
                 }
             }

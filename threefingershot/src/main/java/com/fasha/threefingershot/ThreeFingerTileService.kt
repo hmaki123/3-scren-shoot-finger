@@ -1,5 +1,6 @@
 package com.fasha.threefingershot
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -9,38 +10,45 @@ import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
-import androidx.annotation.RequiresApi
+import java.util.concurrent.Executors
 
-@RequiresApi(Build.VERSION_CODES.N)
 class ThreeFingerTileService : TileService() {
 
     private val handler = Handler(Looper.getMainLooper())
+    private val bgExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ThreeFingerTileWorker").apply { isDaemon = true }
+    }
 
     override fun onStartListening() {
         super.onStartListening()
-        val watchActive = AccessibilityHelper.isWatchdogActive(this)
-        val bound = AccessibilityHelper.isServiceBound(this)
-        if (!bound) {
-            if (watchActive) {
-                try {
-                    val intent = Intent(this, InstaPayWatchdogService::class.java).apply {
-                        action = InstaPayWatchdogService.ACTION_HEARTBEAT_TICK
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(intent)
-                    } else {
-                        startService(intent)
-                    }
-                } catch (_: Exception) {}
-            } else if (!AccessibilityHelper.isUserManuallyDisabled(this) &&
-                !AccessibilityHelper.isInstaPayRecentlyInForeground(this) &&
-                AccessibilityHelper.hasSecureSettingsPermission(this) &&
-                !AccessibilityHelper.isServiceInSecureSettings(this)
-            ) {
-                AccessibilityHelper.setServiceEnabled(this, true, openSettingsFallback = false)
-            }
-        }
+        // Update UI immediately on main thread without blocking Quick Settings pull-down
         updateTileState()
+
+        // Run UsageStats / auto-restore check strictly off the Main Thread
+        val appCtx = applicationContext
+        bgExecutor.execute {
+            try {
+                val watchActive = AccessibilityHelper.isWatchdogActive(appCtx)
+                val bound = AccessibilityHelper.isServiceBound(appCtx)
+                if (!bound) {
+                    if (watchActive) {
+                        val intent = Intent(appCtx, InstaPayWatchdogService::class.java).apply {
+                            action = InstaPayWatchdogService.ACTION_HEARTBEAT_TICK
+                        }
+                        try {
+                            appCtx.startForegroundService(intent)
+                        } catch (_: Exception) {}
+                    } else if (!AccessibilityHelper.isUserManuallyDisabled(appCtx) &&
+                        !AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx) &&
+                        AccessibilityHelper.hasSecureSettingsPermission(appCtx) &&
+                        !AccessibilityHelper.isServiceInSecureSettings(appCtx)
+                    ) {
+                        AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
+                        handler.post { updateTileState() }
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
     override fun onStopListening() {
@@ -50,6 +58,7 @@ class ThreeFingerTileService : TileService() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        bgExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -115,12 +124,17 @@ class ThreeFingerTileService : TileService() {
                 )
                 startActivityAndCollapse(pi)
             } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(settingsIntent)
+                startActivityAndCollapseLegacy(settingsIntent)
             }
         } catch (_: Exception) {
             try { startActivity(settingsIntent) } catch (_: Exception) {}
         }
+    }
+
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    @Suppress("DEPRECATION")
+    private fun startActivityAndCollapseLegacy(intent: Intent) {
+        startActivityAndCollapse(intent)
     }
 
     private fun updateTileState() {

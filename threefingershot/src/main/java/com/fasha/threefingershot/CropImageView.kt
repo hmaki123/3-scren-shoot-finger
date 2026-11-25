@@ -403,7 +403,7 @@ class CropImageView @JvmOverloads constructor(
         panX = 0f
         panY = 0f
         cropRectBmp.set(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat())
-        getOrCreateMosaicBitmap(bitmap)
+        // Mosaic privacy-blur bitmap is generated lazily on first BLUR stroke/export to keep launch instant
         calculateBaseFitBounds()
         onStateChanged?.invoke()
         requestLayout()
@@ -908,6 +908,11 @@ class CropImageView @JvmOverloads constructor(
                 return true
             }
         }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
         return true
     }
 

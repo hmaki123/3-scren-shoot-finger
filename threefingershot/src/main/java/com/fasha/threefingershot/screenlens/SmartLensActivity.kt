@@ -79,7 +79,9 @@ class SmartLensActivity : AppCompatActivity() {
 
         // Shared within `:lens` process so scroll steps hit 0ms LRU translation cache & warm HTTP/2!
         private var sharedOcrEngine: ScreenOcrEngine? = null
+        @android.annotation.SuppressLint("StaticFieldLeak")
         private var sharedTranslationEngine: ScreenTranslationEngine? = null
+        private val processBgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         private fun ensureMlKitInitialized(appContext: Context) {
             if (mlKitInitialized) return
@@ -113,7 +115,7 @@ class SmartLensActivity : AppCompatActivity() {
                     sharedOcrEngine = null
                     try { sharedTranslationEngine?.close() } catch (_: Throwable) {}
                     sharedTranslationEngine = null
-                    Log.w(TAG, "SmartLens (:lens) idle 10s -> exiting process to return 100% RAM & threads to OS")
+                    Log.w(TAG, "SmartLens (:lens) idle 90s -> exiting process to return 100% RAM & threads to OS")
                     Process.killProcess(Process.myPid())
                 }
             }
@@ -142,6 +144,8 @@ class SmartLensActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         cancelProcessKill()
         disableTransitions()
+        com.fasha.threefingershot.ThreeFingerPreferences.ensureLoaded(this)
+        com.fasha.threefingershot.ThreeFingerPreferences.applyThemeMode()
         super.onCreate(savedInstanceState)
         activeActivityCount++
         isCountedActive = true
@@ -188,13 +192,12 @@ class SmartLensActivity : AppCompatActivity() {
         window.navigationBarColor = Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
+            @Suppress("DEPRECATION")
             window.isStatusBarContrastEnforced = false
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val lp = window.attributes
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            window.attributes = lp
-        }
+        val lp = window.attributes
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        window.attributes = lp
     }
 
     private fun disableTransitions() {
@@ -231,27 +234,12 @@ class SmartLensActivity : AppCompatActivity() {
         for (i in 0 until minOf(hintTexts.size, hintRects.size)) {
             val txt = hintTexts[i]
             val r = hintRects[i]
-            if (!txt.isNullOrEmpty() && r != null) {
+            if (!txt.isNullOrEmpty()) {
                 hints.add(AccessibilityTextHint(txt, r))
             }
         }
 
-        // Warm TLS/HTTP2 socket & ML Kit BEFORE decoding the raw frame so network handshake runs in parallel!
-        ensureMlKitInitialized(applicationContext)
-        val ocr = sharedOcrEngine ?: ScreenOcrEngine().also { sharedOcrEngine = it }
-        val translator = sharedTranslationEngine ?: ScreenTranslationEngine(applicationContext).also {
-            sharedTranslationEngine = it
-        }
-        translator.preconnectAsync()
-
-        val bmp = loadRawFrameAndDelete(framePath, w, h)
-        if (bmp == null) {
-            Log.e(TAG, "Failed loading raw frame from $framePath (${w}x$h)")
-            closeCleanly()
-            return
-        }
-
-        // Lock orientation to the captured screenshot so tilting the phone NEVER stretches/misaligns translated text!
+        // Lock orientation to the captured screenshot immediately
         try {
             requestedOrientation = if (w > h) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -260,158 +248,174 @@ class SmartLensActivity : AppCompatActivity() {
             }
         } catch (_: Throwable) {}
 
+        // Warm TLS/HTTP2 socket & ML Kit BEFORE decoding the raw frame off the Main Thread!
+        ensureMlKitInitialized(applicationContext)
+        val ocr = sharedOcrEngine ?: ScreenOcrEngine().also { sharedOcrEngine = it }
+        val translator = sharedTranslationEngine ?: ScreenTranslationEngine(applicationContext).also {
+            sharedTranslationEngine = it
+        }
+        translator.preconnectAsync()
+
         scanJob?.cancel()
-        scanJob = null
-        overlayView?.cleanupBitmaps()
-        recycleCapturedBitmap()
-        capturedBitmap = bmp
+        scanJob = scope.launch {
+            // Decode 10MB raw frame on Dispatchers.IO so Activity launch never drops frames on Main Thread
+            val bmp = withContext(Dispatchers.IO) { loadRawFrameAndDelete(framePath, w, h) }
+            if (isFinishing || isDestroyed) {
+                if (bmp != null && !bmp.isRecycled) try { bmp.recycle() } catch (_: Throwable) {}
+                return@launch
+            }
+            if (bmp == null) {
+                Log.e(TAG, "Failed loading raw frame from $framePath (${w}x$h)")
+                closeCleanly()
+                return@launch
+            }
 
-        val view = ScreenLensOverlayView(
-            context = this,
-            capturedBitmap = bmp,
-            callbacks = object : ScreenLensOverlayView.Callbacks {
-                override fun onScrollPage(scrollDown: Boolean) {
-                    requestScrollStepAndFinish(scrollDown)
-                }
+            overlayView?.cleanupBitmaps()
+            recycleCapturedBitmap()
+            capturedBitmap = bmp
 
-                override fun onCopyText(text: String, toastMessage: String) {
-                    if (text.isNotEmpty()) copyToClipboard(text)
-                }
-
-                override fun onShareText(text: String) {
-                    if (text.isBlank()) return
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, text)
+            val view = ScreenLensOverlayView(
+                context = this@SmartLensActivity,
+                capturedBitmap = bmp,
+                callbacks = object : ScreenLensOverlayView.Callbacks {
+                    override fun onScrollPage(scrollDown: Boolean) {
+                        requestScrollStepAndFinish(scrollDown)
                     }
-                    launchIntentSafely(
-                        Intent.createChooser(shareIntent, getString(R.string.lens_share_title)),
-                        getString(R.string.lens_err_share)
-                    )
-                    closeCleanly()
-                }
 
-                override fun onSearchWeb(query: String) {
-                    if (query.isBlank()) return
-                    val url = "https://www.google.com/search?q=${Uri.encode(query)}"
-                    launchIntentSafely(Intent(Intent.ACTION_VIEW, Uri.parse(url)), getString(R.string.lens_err_search))
-                    closeCleanly()
-                }
-
-                override fun onCallPhone(dialNumber: String) {
-                    launchIntentSafely(
-                        Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(dialNumber)}")),
-                        getString(R.string.lens_err_dialer)
-                    )
-                    closeCleanly()
-                }
-
-                override fun onOpenWhatsApp(whatsAppDigits: String, packageName: String?) {
-                    openWhatsAppDirectly(whatsAppDigits, packageName)
-                    closeCleanly()
-                }
-
-                override fun availableWhatsAppPackages(): List<String> = installedWhatsAppPackages()
-
-                override fun onSaveContact(dialNumber: String) {
-                    val insertIntent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
-                        type = ContactsContract.RawContacts.CONTENT_TYPE
-                        putExtra(ContactsContract.Intents.Insert.PHONE, dialNumber)
+                    override fun onCopyText(text: String, toastMessage: String) {
+                        if (text.isNotEmpty()) copyToClipboard(text)
                     }
-                    launchIntentSafely(insertIntent, getString(R.string.lens_err_contacts))
-                    closeCleanly()
-                }
 
-                override fun onOpenUrl(url: String) {
-                    launchIntentSafely(Intent(Intent.ACTION_VIEW, Uri.parse(url)), getString(R.string.lens_err_link))
-                    closeCleanly()
-                }
+                    override fun onShareText(text: String) {
+                        if (text.isBlank()) return
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        launchIntentSafely(
+                            Intent.createChooser(shareIntent, getString(R.string.lens_share_title)),
+                            getString(R.string.lens_err_share)
+                        )
+                        closeCleanly()
+                    }
 
-                override fun onSendEmail(email: String) {
-                    launchIntentSafely(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$email")), getString(R.string.lens_err_email))
-                    closeCleanly()
-                }
+                    override fun onSearchWeb(query: String) {
+                        if (query.isBlank()) return
+                        val url = "https://www.google.com/search?q=${Uri.encode(query)}"
+                        launchIntentSafely(Intent(Intent.ACTION_VIEW, Uri.parse(url)), getString(R.string.lens_err_search))
+                        closeCleanly()
+                    }
 
-                override fun onDismiss() {
-                    closeCleanly()
-                }
-            },
-            initialPillTx = pillTx,
-            initialPillTy = pillTy
-        )
-        overlayView = view
-        setContentView(view)
-        view.requestFocus()
+                    override fun onCallPhone(dialNumber: String) {
+                        launchIntentSafely(
+                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(dialNumber)}")),
+                            getString(R.string.lens_err_dialer)
+                        )
+                        closeCleanly()
+                    }
 
-        runScanAndTranslate(bmp, view, hints, ocr, translator)
+                    override fun onOpenWhatsApp(whatsAppDigits: String, packageName: String?) {
+                        openWhatsAppDirectly(whatsAppDigits, packageName)
+                        closeCleanly()
+                    }
+
+                    override fun availableWhatsAppPackages(): List<String> = installedWhatsAppPackages()
+
+                    override fun onSaveContact(dialNumber: String) {
+                        val insertIntent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+                            type = ContactsContract.RawContacts.CONTENT_TYPE
+                            putExtra(ContactsContract.Intents.Insert.PHONE, dialNumber)
+                        }
+                        launchIntentSafely(insertIntent, getString(R.string.lens_err_contacts))
+                        closeCleanly()
+                    }
+
+                    override fun onOpenUrl(url: String) {
+                        launchIntentSafely(Intent(Intent.ACTION_VIEW, Uri.parse(url)), getString(R.string.lens_err_link))
+                        closeCleanly()
+                    }
+
+                    override fun onSendEmail(email: String) {
+                        launchIntentSafely(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$email")), getString(R.string.lens_err_email))
+                        closeCleanly()
+                    }
+
+                    override fun onDismiss() {
+                        closeCleanly()
+                    }
+                },
+                initialPillTx = pillTx,
+                initialPillTy = pillTy
+            )
+            overlayView = view
+            setContentView(view)
+            view.requestFocus()
+
+            runScanAndTranslate(bmp, view, hints, ocr, translator)
+        }
     }
 
-    private fun runScanAndTranslate(
+    private suspend fun runScanAndTranslate(
         bmp: Bitmap,
         view: ScreenLensOverlayView,
         hints: List<AccessibilityTextHint>,
         ocrEngine: ScreenOcrEngine,
         translationEngine: ScreenTranslationEngine
     ) {
-        scanJob?.cancel()
         view.showScanningState()
-        scanJob = scope.launch {
-            launch(Dispatchers.IO) {
-                try {
-                    CurrencyRateProvider.refreshIfStale(applicationContext)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {}
-            }
+        processBgScope.launch {
             try {
-                val scanResult = ocrEngine.scanFullScreen(bmp, hints)
-                val rates = CurrencyRateProvider.getRates(applicationContext)
-                val entities = withContext(Dispatchers.Default) {
-                    SmartEntityExtractor.extractAll(scanResult.allRawText, rates, deviceRegionIso())
-                }
-                if (isFinishing || isDestroyed || overlayView !== view) return@launch
+                CurrencyRateProvider.refreshIfStale(applicationContext)
+            } catch (_: Throwable) {}
+        }
+        try {
+            val scanResult = ocrEngine.scanFullScreen(bmp, hints)
+            val rates = CurrencyRateProvider.getRates(applicationContext)
+            val entities = withContext(Dispatchers.Default) {
+                SmartEntityExtractor.extractAll(scanResult.allRawText, rates, deviceRegionIso())
+            }
+            if (isFinishing || isDestroyed || overlayView !== view) return
 
-                if (scanResult.blocks.isEmpty()) {
-                    view.updateScanResults(emptyList(), entities, null, null, null)
-                    return@launch
-                }
+            if (scanResult.blocks.isEmpty()) {
+                view.updateScanResults(emptyList(), entities, null, null, null)
+                return
+            }
 
-                val batchResult = translationEngine.translateBlocksToArabic(scanResult.blocks)
-                if (isFinishing || isDestroyed || overlayView !== view) return@launch
+            val batchResult = translationEngine.translateBlocksToArabic(scanResult.blocks)
+            if (isFinishing || isDestroyed || overlayView !== view) return
 
-                if (batchResult.mode == TranslationEngineMode.ONLINE && batchResult.translations.isNotEmpty()) {
-                    // Warm the offline EN->AR model once in the background so future offline scans work seamlessly!
-                    launch(Dispatchers.IO) {
-                        try { translationEngine.warmOfflineModelInBackground() } catch (_: Throwable) {}
-                    }
+            if (batchResult.mode == TranslationEngineMode.ONLINE && batchResult.translations.isNotEmpty()) {
+                // Use process-scoped coroutine so closing SmartLens doesn't abort the offline ML Kit model download!
+                processBgScope.launch {
+                    try { translationEngine.warmOfflineModelInBackground() } catch (_: Throwable) {}
                 }
+            }
 
-                val translatedBlocks = scanResult.blocks.map { block ->
-                    val tr = batchResult.translations[block.id]
-                    if (!tr.isNullOrBlank()) block.copy(translatedText = tr) else block
-                }
-                val preparedRender = withContext(Dispatchers.Default) {
-                    view.prepareRenderDataOffThread(translatedBlocks, scanResult.protectedArabicRects)
-                }
-                if (isFinishing || isDestroyed || overlayView !== view) {
-                    preparedRender.cleanedBitmap?.let { if (!it.isRecycled) try { it.recycle() } catch (_: Throwable) {} }
-                    return@launch
-                }
-                view.updateScanResults(
-                    translatedBlocks,
-                    entities,
-                    batchResult.mode,
-                    preparedRender.cleanedBitmap,
-                    preparedRender.cleanXLimitsByBlockId,
-                    scanResult.protectedArabicRects
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                Log.e(TAG, "SmartLens scan/translate error", t)
-                if (!isFinishing && !isDestroyed && overlayView === view) {
-                    view.showTransientError(getString(R.string.lens_error_translate))
-                }
+            val translatedBlocks = scanResult.blocks.map { block ->
+                val tr = batchResult.translations[block.id]
+                if (!tr.isNullOrBlank()) block.copy(translatedText = tr) else block
+            }
+            val preparedRender = withContext(Dispatchers.Default) {
+                view.prepareRenderDataOffThread(translatedBlocks, scanResult.protectedArabicRects)
+            }
+            if (isFinishing || isDestroyed || overlayView !== view) {
+                preparedRender.cleanedBitmap?.let { if (!it.isRecycled) try { it.recycle() } catch (_: Throwable) {} }
+                return
+            }
+            view.updateScanResults(
+                translatedBlocks,
+                entities,
+                batchResult.mode,
+                preparedRender.cleanedBitmap,
+                preparedRender.cleanXLimitsByBlockId,
+                scanResult.protectedArabicRects
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "SmartLens scan/translate error", t)
+            if (!isFinishing && !isDestroyed && overlayView === view) {
+                view.showTransientError(getString(R.string.lens_error_translate))
             }
         }
     }
@@ -526,22 +530,14 @@ class SmartLensActivity : AppCompatActivity() {
         if (dismissReceiverRegistered) return
         try {
             val filter = IntentFilter(ACTION_DISMISS_LENS)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(
-                    dismissReceiver,
-                    filter,
-                    AccessibilityHelper.PERMISSION_INTERNAL_CONTROL,
-                    null,
-                    Context.RECEIVER_NOT_EXPORTED
-                )
-            } else {
-                registerReceiver(
-                    dismissReceiver,
-                    filter,
-                    AccessibilityHelper.PERMISSION_INTERNAL_CONTROL,
-                    null
-                )
-            }
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                dismissReceiver,
+                filter,
+                AccessibilityHelper.PERMISSION_INTERNAL_CONTROL,
+                null,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             dismissReceiverRegistered = true
         } catch (_: Throwable) {}
     }

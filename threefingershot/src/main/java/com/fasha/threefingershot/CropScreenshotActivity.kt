@@ -24,6 +24,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -135,6 +136,8 @@ class CropScreenshotActivity : AppCompatActivity() {
     private var discardDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        ThreeFingerPreferences.ensureLoaded(this)
+        ThreeFingerPreferences.applyThemeMode()
         super.onCreate(savedInstanceState)
 
         if (Build.VERSION.SDK_INT >= 34) {
@@ -187,10 +190,41 @@ class CropScreenshotActivity : AppCompatActivity() {
 
         // Apply real DisplayCutout & SystemBar safe insets dynamically so toolbars never collide with notches or gesture bars
         val density = resources.displayMetrics.density
+        var latestBarsTop = 0
+        var latestBarsBottom = 0
+        var latestBarsLeft = 0
+        var latestBarsRight = 0
+
+        fun updateCropSafeInsets() {
+            val topMargin = latestBarsTop + (12 * density).toInt()
+            val bottomMargin = latestBarsBottom + (16 * density).toInt()
+            val topBarH = layoutTopBar.height.takeIf { it > 0 } ?: (52 * density).toInt()
+            val activeBottomView = if (layoutEditTools.visibility == View.VISIBLE) layoutEditTools else layoutBottomBar
+            val bottomBarH = activeBottomView.height.takeIf { it > 0 }
+                ?: if (layoutEditTools.visibility == View.VISIBLE) (124 * density).toInt() else (64 * density).toInt()
+            cropImageView.setSafeInsets(
+                topPx = topMargin + topBarH + (10 * density).toInt(),
+                bottomPx = bottomMargin + bottomBarH + (12 * density).toInt(),
+                leftPx = latestBarsLeft + (14 * density).toInt(),
+                rightPx = latestBarsRight + (14 * density).toInt()
+            )
+        }
+
+        val insetRelayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateCropSafeInsets()
+        }
+        layoutTopBar.addOnLayoutChangeListener(insetRelayoutListener)
+        layoutBottomBar.addOnLayoutChangeListener(insetRelayoutListener)
+        layoutEditTools.addOnLayoutChangeListener(insetRelayoutListener)
+
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
             val bars = insets.getInsetsIgnoringVisibility(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            latestBarsTop = bars.top
+            latestBarsBottom = bars.bottom
+            latestBarsLeft = bars.left
+            latestBarsRight = bars.right
             val topMargin = bars.top + (12 * density).toInt()
             val bottomMargin = bars.bottom + (16 * density).toInt()
             (layoutTopBar.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = topMargin
@@ -200,12 +234,7 @@ class CropScreenshotActivity : AppCompatActivity() {
             layoutBottomBar.requestLayout()
             layoutEditTools.requestLayout()
 
-            cropImageView.setSafeInsets(
-                topPx = topMargin + (62 * density).toInt(),
-                bottomPx = bottomMargin + (116 * density).toInt(),
-                leftPx = bars.left + (14 * density).toInt(),
-                rightPx = bars.right + (14 * density).toInt()
-            )
+            updateCropSafeInsets()
             insets
         }
 
@@ -248,7 +277,9 @@ class CropScreenshotActivity : AppCompatActivity() {
             btnToolPan.isSelected = isPanMode
             btnToolPan.isEnabled = canPan
             btnToolPan.alpha = if (canPan) 1f else 0.32f
-            btnToolPan.setColorFilter(if (isPanMode) Color.parseColor("#FF38BDF8") else Color.WHITE)
+            val activePanTint = ContextCompat.getColor(this, R.color.accent_indigo)
+            val defaultTint = ContextCompat.getColor(this, R.color.text_primary)
+            btnToolPan.setColorFilter(if (isPanMode) activePanTint else defaultTint)
 
             btnResetCrop.isEnabled = canReset
             btnResetCrop.alpha = if (canReset) 1f else 0.38f
@@ -297,8 +328,8 @@ class CropScreenshotActivity : AppCompatActivity() {
             btnToolHighlighter.isSelected = (selected == CropImageView.EditMode.HIGHLIGHTER)
             btnToolBlur.isSelected = (selected == CropImageView.EditMode.BLUR)
 
-            val activeTint = Color.WHITE
-            val inactiveTint = Color.parseColor("#B0CBD5E1")
+            val activeTint = ContextCompat.getColor(this, R.color.accent_indigo)
+            val inactiveTint = ContextCompat.getColor(this, R.color.text_secondary)
             btnToolPen.setColorFilter(if (btnToolPen.isSelected) activeTint else inactiveTint)
             btnToolHighlighter.setColorFilter(if (btnToolHighlighter.isSelected) activeTint else inactiveTint)
             btnToolBlur.setColorFilter(if (btnToolBlur.isSelected) activeTint else inactiveTint)
@@ -419,11 +450,14 @@ class CropScreenshotActivity : AppCompatActivity() {
                     if (cropped != null) {
                         clipUri = writeClipboardCachePng(appContext, cropped)
                         if (clipUri != null && hadEdits) {
-                            // If user blurred/cropped an auto-saved scroll shot, remove the unblurred original from Gallery
-                            if (uriToDelete != null) {
-                                try { appContext.contentResolver.delete(uriToDelete, null, null) } catch (_: Exception) {}
-                            } else if (tokenToSupersede > 0L) {
-                                markTokenSuperseded(tokenToSupersede)
+                            // If user blurred/cropped an auto-saved scroll shot, delete any completed or in-flight unblurred original from Gallery
+                            val bgUri = if (tokenToSupersede > 0L) supersedeOrTakeBackgroundUri(tokenToSupersede) else null
+                            val resolvedDeleteUri = uriToDelete ?: bgUri
+                            if (resolvedDeleteUri != null) {
+                                try { appContext.contentResolver.delete(resolvedDeleteUri, null, null) } catch (_: Exception) {}
+                            }
+                            if (bgUri != null && bgUri != resolvedDeleteUri) {
+                                try { appContext.contentResolver.delete(bgUri, null, null) } catch (_: Exception) {}
                             }
                         }
                     }
@@ -648,6 +682,10 @@ class CropScreenshotActivity : AppCompatActivity() {
     }
 
     private fun saveBitmapToGallery(context: Context, bitmap: Bitmap): Uri? {
+        if (!DeviceCompatHelper.hasMediaStoreWritePermission(context)) {
+            Log.w(TAG, "Missing WRITE_EXTERNAL_STORAGE on API 28; cannot insert into MediaStore")
+            return null
+        }
         ThreeFingerAccessibilityService.markOwnScreenshotSave()
         val filename = "Screenshot_${System.currentTimeMillis()}.jpg"
         val values = ContentValues().apply {

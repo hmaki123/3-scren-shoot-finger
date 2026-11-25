@@ -4,5 +4,5 @@
     <solid android:color="@android:color/transparent" />
     <stroke
         android:width="2dp"
-        android:color="#FFFFFFFF" />
+        android:color="@color/accent_indigo" />
 </shape>

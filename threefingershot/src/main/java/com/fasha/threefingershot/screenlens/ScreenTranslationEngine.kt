@@ -668,6 +668,8 @@ class ScreenTranslationEngine(private val context: Context) {
         private val SHORT_SEC_AGO_REGEX = Regex("""\b(\d+)\s*s\s+ago\b""", RegexOption.IGNORE_CASE)
         private val SEEN_SHORT_MIN_REGEX = Regex("""\bSeen\s+(\d+)\s*m\b""", RegexOption.IGNORE_CASE)
 
+        private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
+
         /** Cleans minor machine-translation punctuation artifacts while preserving all arrows, colons, brackets, and marks. */
         internal fun polishArabicTranslation(raw: String): String {
             return raw.trim()
@@ -679,7 +681,7 @@ class ScreenTranslationEngine(private val context: Context) {
                 .replace(" !", "!")
                 .replace("( ", "(")
                 .replace(" )", ")")
-                .replace(Regex("\\s{2,}"), " ")
+                .replace(MULTI_SPACE_REGEX, " ")
         }
 
         internal fun containsArabicScript(text: String): Boolean {
@@ -783,9 +785,9 @@ class ScreenTranslationEngine(private val context: Context) {
             return s
         }
 
-        // Singleton HTTP/2 client with persistent connection pool for instant repeat & scroll translations
+        // Shared HTTP/2 client derived from HttpClients pool for instant repeat & scroll translations
         private val sharedHttpClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            com.fasha.threefingershot.HttpClients.shared.newBuilder()
                 .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
                 .connectTimeout(2500, TimeUnit.MILLISECONDS)
                 .readTimeout(3000, TimeUnit.MILLISECONDS)

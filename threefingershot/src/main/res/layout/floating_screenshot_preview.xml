@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/previewRoot"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
@@ -48,6 +49,7 @@
                 android:layout_height="12dp"
                 android:layout_gravity="center"
                 android:src="@drawable/ic_fullscreen"
+                app:tint="#FFFFFF"
                 android:alpha="0.92"
                 android:clickable="false"
                 android:focusable="false"

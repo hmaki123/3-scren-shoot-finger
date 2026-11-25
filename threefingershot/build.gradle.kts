@@ -14,6 +14,11 @@ val gitCommitSha: String = (project.findProperty("gitCommitSha") as? String)
         proc.inputStream.bufferedReader().readText().trim().take(7).ifEmpty { "local" }
     }.getOrDefault("local")
 
+val computedVersionCode: Int = (project.findProperty("appVersionCode") as? String)
+    ?.trim()
+    ?.toIntOrNull()
+    ?: (System.currentTimeMillis() / 60000L).toInt()
+
 android {
     namespace = "com.fasha.threefingershot"
     compileSdk = 35
@@ -22,7 +27,7 @@ android {
         applicationId = "com.fasha.threefingershot"
         minSdk = 28
         targetSdk = 35
-        versionCode = (System.currentTimeMillis() / 60000L).toInt()
+        versionCode = computedVersionCode
         versionName = "1.1.0 ($gitCommitSha)"
         resValue("string", "build_git_sha", gitCommitSha)
 
@@ -42,12 +47,33 @@ android {
                 keyPassword = "android"
             }
         }
+        create("release") {
+            val envKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")?.trim().orEmpty()
+            val envKeystore = if (envKeystorePath.isNotEmpty()) file(envKeystorePath) else null
+            if (envKeystore != null && envKeystore.exists()) {
+                storeFile = envKeystore
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: ""
+            } else {
+                // Seamless in-place upgrade fallback using the repo's shared signing keystore
+                val sharedKeystore = file("signing/debug.keystore")
+                if (sharedKeystore.exists()) {
+                    storeFile = sharedKeystore
+                    storePassword = "android"
+                    keyAlias = "androiddebugkey"
+                    keyPassword = "android"
+                }
+            }
+        }
     }
 
     buildTypes {
         release {
+            isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

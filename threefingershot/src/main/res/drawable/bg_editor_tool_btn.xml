@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
-    android:color="#40FFFFFF">
+    android:color="@color/ripple_surface">
     <item android:id="@android:id/mask">
         <shape android:shape="oval">
             <solid android:color="#FFFFFFFF" />
@@ -10,10 +10,10 @@
         <selector>
             <item android:state_selected="true">
                 <shape android:shape="oval">
-                    <solid android:color="#3838BDF8" />
+                    <solid android:color="@color/editor_tool_selected_bg" />
                     <stroke
                         android:width="1.2dp"
-                        android:color="#8038BDF8" />
+                        android:color="@color/editor_tool_selected_stroke" />
                 </shape>
             </item>
             <item>

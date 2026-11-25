@@ -551,7 +551,7 @@ class ScreenOcrEngine {
         val t = text.trim()
         if (!hadVisualMarker) return t
         // When ML Kit misreads a bullet dot as a standalone "o", "•", "-", or "*" at the start of the line
-        return t.replace(Regex("""^(?:[•●▪▫◦▸►➤✓✔✗✘★☆❖◆◇→⇒\-–—*]|\b[oO]\b)\s+"""), "").trim()
+        return t.replace(BULLET_STRIP_REGEX, "").trim()
     }
 
     /**
@@ -572,7 +572,7 @@ class ScreenOcrEngine {
         val before = text.substring(0, colonIdx).trim()
         val after = text.substring(colonIdx + 1).trim()
         if (after.length < 2) return false
-        val wordsBefore = before.split(Regex("\\s+"))
+        val wordsBefore = before.split(WHITESPACE_REGEX)
         return wordsBefore.size in 1..3 && before[0].isLetter()
     }
 
@@ -1271,7 +1271,7 @@ class ScreenOcrEngine {
 
         // 0. Fix OCR vertical bar "|" misread for pronoun "I" and split "GYM NASTICS" -> "GYMNASTICS"
         s = PIPE_AS_I_REGEX.replace(s, "I ")
-        s = s.replace(Regex("""\bGYM\s+NASTICS\b""", RegexOption.IGNORE_CASE), "Gymnastics")
+        s = GYM_NASTICS_REGEX.replace(s, "Gymnastics")
 
         // 1. Time expressions where M is misread as I / IM / ll (e.g. "2 PI - 9 PIM" -> "2 PM - 9 PM")
         s = TIME_PM_OCR_REGEX.replace(s) { m -> "${m.groupValues[1]} PM" }
@@ -1413,7 +1413,7 @@ class ScreenOcrEngine {
         for (hint in overlappingHints) {
             val cleanLines = hint.text
                 .split('\n', '\r')
-                .map { it.trim().replace(Regex("\\s{2,}"), " ") }
+                .map { it.trim().replace(MULTI_SPACE_REGEX, " ") }
                 .filter { it.isNotEmpty() }
 
             if (cleanLines.isEmpty()) continue
@@ -1435,7 +1435,7 @@ class ScreenOcrEngine {
             }
 
             // Word-sequence sliding window for large Accessibility nodes containing an entire multi-paragraph post
-            val allWords = hint.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val allWords = hint.text.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
             if (allWords.size in (ocrWordCount + 1)..220) {
                 val minW = (ocrWordCount - 1).coerceAtLeast(1)
                 val maxW = (ocrWordCount + 1).coerceAtMost(allWords.size)
@@ -1548,7 +1548,7 @@ class ScreenOcrEngine {
         }
         if (!hasAr) return text.trim()
         val kept = ArrayList<String>()
-        for (tok in text.split(Regex("\\s+"))) {
+        for (tok in text.split(WHITESPACE_REGEX)) {
             if (tok.isEmpty()) continue
             val tokHasAr = tok.any { it in '\u0600'..'\u06FF' || it in '\u0750'..'\u077F' || it in setOf('،', '؛', '؟') }
             if (!tokHasAr) {
@@ -1894,7 +1894,7 @@ class ScreenOcrEngine {
             }
             sb.append(line)
         }
-        return sb.toString().replace(Regex("\\s{2,}"), " ").trim()
+        return sb.toString().replace(MULTI_SPACE_REGEX, " ").trim()
     }
 
     /**
@@ -1975,19 +1975,6 @@ class ScreenOcrEngine {
         return false
     }
 
-    private fun computeExactLineSpacingMult(
-        group: List<Text.Line>,
-        avgLineH: Float,
-        invScaleY: Float
-    ): Float {
-        if (group.size < 2 || avgLineH < 8f) return 1.20f
-        val tops = group.mapNotNull { it.boundingBox?.top?.times(invScaleY) }.sorted()
-        if (tops.size < 2) return 1.20f
-        val avgPitch = (tops.last() - tops.first()) / (tops.size - 1).coerceAtLeast(1)
-        // Arabic glyphs occupy slightly more vertical ascent/descent than Latin -> map pitch directly to StaticLayout mult
-        return (avgPitch / (avgLineH * 1.05f)).coerceIn(1.12f, 1.36f)
-    }
-
     internal fun isTranslatableText(text: String): Boolean {
         if (text.length < 2) return false
         val trimmed = text.trim()
@@ -2016,7 +2003,7 @@ class ScreenOcrEngine {
         if (upper in SKIP_SHORT_TOKENS) return false
 
         // Reject single-token or multi-token Arabic-as-Latin OCR hallucinations ("jtsl", "oJall", "bais lia Jlasil alall")
-        val wordTokens = trimmed.split(Regex("\\s+")).filter { it.any { c -> c.isLetter() } }
+        val wordTokens = trimmed.split(WHITESPACE_REGEX).filter { it.any { c -> c.isLetter() } }
         if (wordTokens.size == 1 && isLikelyArabicAsLatinOcrNoiseToken(wordTokens[0])) {
             return false
         }
@@ -2031,19 +2018,44 @@ class ScreenOcrEngine {
 
     /**
      * Samples a tight ring (2px & 4px) and an outer ring (7px) around `box` to find the true backdrop color.
-     * Trusts the tight ring whenever it has strong consensus and disagrees with the outer ring — this prevents
-     * tight buttons, pills, tabs, and chat bubbles from sampling the outside page color!
+     * Uses ONE batched JNI `getPixels()` call covering the padded region (instead of 72 per-pixel JNI calls!).
      */
     private fun samplePureBackdropColor(bmp: Bitmap, box: Rect): Int {
         val w = bmp.width
         val h = bmp.height
         if (w <= 4 || h <= 4) return Color.parseColor("#111622")
 
+        val maxPad = 7
+        val regL = (box.left - maxPad).coerceIn(0, w - 1)
+        val regT = (box.top - maxPad).coerceIn(0, h - 1)
+        val regR = (box.right + maxPad).coerceIn(regL, w - 1)
+        val regB = (box.bottom + maxPad).coerceIn(regT, h - 1)
+        val regW = (regR - regL + 1).coerceAtLeast(1)
+        val regH = (regB - regT + 1).coerceAtLeast(1)
+
+        // Single bulk JNI read for small/normal blocks; only fall back to 4 edge strips for huge blocks (> 300k px)
+        val useSingleBulk = regW.toLong() * regH.toLong() <= 300_000L
+        val bulkPixels = if (useSingleBulk) {
+            IntArray(regW * regH).also { bmp.getPixels(it, 0, regW, regL, regT, regW, regH) }
+        } else {
+            null
+        }
+
+        fun sampleAt(x: Int, y: Int): Int {
+            val cx = x.coerceIn(0, w - 1)
+            val cy = y.coerceIn(0, h - 1)
+            return if (bulkPixels != null) {
+                bulkPixels[(cy - regT).coerceIn(0, regH - 1) * regW + (cx - regL).coerceIn(0, regW - 1)]
+            } else {
+                bmp.getPixel(cx, cy)
+            }
+        }
+
         fun collectRing(pads: IntArray, out: IntArray): Int {
             var count = 0
             fun add(x: Int, y: Int) {
                 if (count < out.size) {
-                    out[count++] = bmp.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
+                    out[count++] = sampleAt(x, y)
                 }
             }
             for (pad in pads) {
@@ -2138,6 +2150,10 @@ class ScreenOcrEngine {
             "•", "·", "▪", "▫", "◦", "●", "○", "■", "□", "▸", "▹", "►", "➤", "❖", "◆", "◇",
             "✓", "✔", "→", "⇒", "-", "–", "—", "*"
         )
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+        private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
+        private val BULLET_STRIP_REGEX = Regex("""^(?:[•●▪▫◦▸►➤✓✔✗✘★☆❖◆◇→⇒\-–—*]|\b[oO]\b)\s+""")
+        private val GYM_NASTICS_REGEX = Regex("""\bGYM\s+NASTICS\b""", RegexOption.IGNORE_CASE)
         private val LIST_ITEM_START_REGEX = Regex("""^(?:\d{1,2}[.):\-]\s*|\d{1,2}\s+[A-Z]|[•●▪▫◦▸►➤✓✔*]\s?|[-–—]\s)""")
         private val LATIN_TOKEN_EXTRACT_REGEX = Regex("""[A-Za-zÀ-ÖØ-öø-ÿ]{1,32}""")
         private const val SENTENCE_END_CHARS = ".!?:;…؟→)"
@@ -2268,9 +2284,7 @@ class ScreenOcrEngine {
             "universitg" to "university",
             "opportunitg" to "opportunity",
             "responsibilitg" to "responsibility",
-            "activitg" to "activity",
             "communitg" to "community",
-            "securitg" to "security",
             "policg" to "policy",
             "agencg" to "agency",
             "currencg" to "currency",
@@ -2280,7 +2294,6 @@ class ScreenOcrEngine {
             "secondarg" to "secondary",
             "secretarg" to "secretary",
             "necessarg" to "necessary",
-            "summarg" to "summary",
             "januarg" to "january",
             "februarg" to "february",
             "julg" to "july",
@@ -2300,13 +2313,8 @@ class ScreenOcrEngine {
             "holidag" to "holiday",
             "displag" to "display",
             "delag" to "delay",
-            "readg" to "ready",
-            "studg" to "study",
-            "bodg" to "body",
             "citg" to "city",
             "countrg" to "country",
-            "everg" to "every",
-            "verg" to "very",
             "mang" to "many",
             "llonitor" to "monitor",
             "llonitoring" to "monitoring",

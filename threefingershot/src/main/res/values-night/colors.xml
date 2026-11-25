@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Unified Obsidian & Indigo Design Tokens (Dark Mode) -->
+    <color name="obsidian_bg">#07090F</color>
+    <color name="obsidian_surface">#111622</color>
+    <color name="obsidian_icon_box">#182032</color>
+    <color name="obsidian_stroke">#24FFFFFF</color>
+    <color name="divider_subtle">#1EFFFFFF</color>
+    <color name="secondary_btn_bg">#171E2E</color>
+    <color name="secondary_btn_stroke">#2EFFFFFF</color>
+
+    <!-- Floating Pills, Editor Bars & Ripple -->
+    <color name="pill_surface">#F2111622</color>
+    <color name="pill_stroke">#30FFFFFF</color>
+    <color name="pill_divider">#2EFFFFFF</color>
+    <color name="pill_outer_shadow">#40000000</color>
+    <color name="copied_pill_start">#F5182232</color>
+    <color name="copied_pill_center">#F2101724</color>
+    <color name="copied_pill_end">#F50B111C</color>
+    <color name="editor_tool_selected_bg">#386366F1</color>
+    <color name="editor_tool_selected_stroke">#80818CF8</color>
+    <color name="ripple_surface">#30FFFFFF</color>
+
+    <!-- Primary & Semantic Accents -->
+    <color name="accent_indigo">#6366F1</color>
+    <color name="accent_blue">#3B82F6</color>
+    <color name="accent_cyan">#A5B4FC</color>
+    <color name="accent_emerald">#10B981</color>
+    <color name="accent_crimson">#F43F5E</color>
+    <color name="accent_save">#34D399</color>
+    <color name="accent_copy">#5EEAD4</color>
+    <color name="accent_share">#60A5FA</color>
+    <color name="accent_pen">#A78BFA</color>
+
+    <!-- Status Badges & Setup Pills -->
+    <color name="badge_ready_bg">#2210B981</color>
+    <color name="badge_ready_stroke">#4410B981</color>
+    <color name="badge_setup_bg">#246366F1</color>
+    <color name="badge_setup_stroke">#55818CF8</color>
+    <color name="status_active_bg">#0B251C</color>
+    <color name="status_inactive_bg">#240B0B</color>
+
+    <!-- Smart Lens Studio Card (Unified Obsidian-Indigo Identity) -->
+    <color name="lens_section_header">#A5B4FC</color>
+    <color name="lens_card_start">#0E1326</color>
+    <color name="lens_card_center">#131A34</color>
+    <color name="lens_card_end">#182246</color>
+    <color name="lens_card_stroke">#596366F1</color>
+    <color name="lens_orb_start">#336366F1</color>
+    <color name="lens_orb_end">#332563EB</color>
+    <color name="lens_orb_stroke">#66818CF8</color>
+    <color name="lens_chip_bg">#1F6366F1</color>
+    <color name="lens_chip_stroke">#42818CF8</color>
+    <color name="lens_chip_text">#E0E7FF</color>
+
+    <!-- High-Contrast Typography on Dark (WCAG AA+) -->
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#CBD5E1</color>
+    <color name="text_muted">#94A3B8</color>
+    <color name="text_on_accent">#FFFFFF</color>
+</resources>

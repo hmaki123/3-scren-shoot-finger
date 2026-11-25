@@ -282,8 +282,17 @@ class SecretCameraService : Service() {
                     Companion.isRecorderRunning = false
                     openAttempt = 0
                     startFastGravityOrientationSample()
-                    // 3-hour safety WakeLock so long screen-off recordings never suspend at 30 minutes
-                    try { wakeLock?.acquire(3L * 60L * 60L * 1000L) } catch (_: Exception) {}
+                    // Safety cap: 45-minute WakeLock & automatic clean stop so accidental pocket triggers never fill storage
+                    val maxDurationMs = 45L * 60L * 1000L
+                    try { wakeLock?.acquire(maxDurationMs + 60_000L) } catch (_: Exception) {}
+                    backgroundHandler?.postDelayed({
+                        if (sessionActive && activeSessionId == mySessionId) {
+                            Log.w(TAG, "Max safety recording duration (45 min) reached -> stopping cleanly")
+                            sessionActive = false
+                            Companion.isSessionActive = false
+                            stopRecording(mySessionId, startId)
+                        }
+                    }, maxDurationMs)
                     notifyRecordingState(true)
                     startRecording(mySessionId)
                 }
@@ -1017,12 +1026,29 @@ class SecretCameraService : Service() {
                         }
                         captureSession = session
                         try {
+                            val camCfg = cachedCameraConfig
                             val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                                 addTarget(recorderSurface)
                                 addTarget(previewSurface)
                                 set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
                                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                                if (camCfg != null) {
+                                    if (camCfg.supportsOis) {
+                                        set(
+                                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                                            CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                                        )
+                                    } else if (camCfg.supportsVideoStabilization) {
+                                        set(
+                                            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                        )
+                                    }
+                                    camCfg.optimalFpsRange?.let { fpsRange ->
+                                        set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+                                    }
+                                }
                             }
 
                             session.setRepeatingRequest(builder.build(), null, backgroundHandler)
@@ -1213,24 +1239,31 @@ class SecretCameraService : Service() {
                 t.start()
             }
         } else if (fileToExport != null) {
-            // Always export in background thread so service stop & camera release complete in <15ms!
             val appCtx = applicationContext
             val targetFile = fileToExport
-            val t = Thread({
+            val exportTask = Runnable {
+                exportVideoToGalleryStatic(appCtx, targetFile)
                 try {
-                    exportVideoToGalleryStatic(appCtx, targetFile)
+                    val dir = targetFile.parentFile
+                    if (dir != null) cleanupOrphanedTempFiles(dir)
+                } catch (_: Exception) {}
+            }
+            if (exportSynchronously) {
+                // Service stays alive in foreground until MediaStore export finishes (never truncates large videos!)
+                exportTask.run()
+            } else {
+                val t = Thread({
                     try {
-                        val dir = targetFile.parentFile
-                        if (dir != null) cleanupOrphanedTempFiles(dir)
-                    } catch (_: Exception) {}
-                } finally {
-                    if (activeExportThread === Thread.currentThread()) {
-                        activeExportThread = null
+                        exportTask.run()
+                    } finally {
+                        if (activeExportThread === Thread.currentThread()) {
+                            activeExportThread = null
+                        }
                     }
-                }
-            }, "SecretCameraExport")
-            activeExportThread = t
-            t.start()
+                }, "SecretCameraExport")
+                activeExportThread = t
+                t.start()
+            }
         }
     }
 
@@ -1253,11 +1286,11 @@ class SecretCameraService : Service() {
         }
     }
 
-    private fun exportVideoToGallery(file: File) {
-        exportVideoToGalleryStatic(applicationContext, file)
-    }
-
     private fun exportVideoToGalleryStatic(context: Context, file: File) {
+        if (!DeviceCompatHelper.hasMediaStoreWritePermission(context)) {
+            Log.w(TAG, "Missing WRITE_EXTERNAL_STORAGE on API 28; kept local backup at ${file.name}")
+            return
+        }
         var pendingUri: android.net.Uri? = null
         var exported = false
         try {

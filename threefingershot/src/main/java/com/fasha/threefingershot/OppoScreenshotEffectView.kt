@@ -84,8 +84,10 @@ internal object OppoScreenshotAnimationMath {
     private const val WINDOW_OFFSET_Y_DP = -90f
     private const val ROOT_PADDING_START_DP = 10f
     private const val ROOT_PADDING_VERTICAL_DP = 14f
-    private const val THUMB_WIDTH_DP = 102f
-    private const val THUMB_HEIGHT_DP = 210f
+    private const val THUMB_WIDTH_PORTRAIT_DP = 102f
+    private const val THUMB_HEIGHT_PORTRAIT_DP = 210f
+    private const val THUMB_WIDTH_LANDSCAPE_DP = 172f
+    private const val THUMB_HEIGHT_LANDSCAPE_DP = 106f
     private const val THUMB_PADDING_DP = 2f
     private const val THUMB_OUTER_RADIUS_DP = 17f
     private const val THUMB_INNER_RADIUS_DP = 15f
@@ -100,13 +102,14 @@ internal object OppoScreenshotAnimationMath {
     ): FloatingPreviewMetrics {
         val safeW = screenW.coerceAtLeast(1)
         val safeH = screenH.coerceAtLeast(1)
+        val isLandscape = safeW > safeH
         val windowX = (WINDOW_MARGIN_START_DP * density).toInt()
         val rawDefaultY = (WINDOW_OFFSET_Y_DP * density).toInt()
 
         val padStart = dpToPxInt(ROOT_PADDING_START_DP, density)
         val padVertical = dpToPxInt(ROOT_PADDING_VERTICAL_DP, density)
-        val thumbW = dpToPxInt(THUMB_WIDTH_DP, density)
-        val thumbH = dpToPxInt(THUMB_HEIGHT_DP, density)
+        val thumbW = dpToPxInt(if (isLandscape) THUMB_WIDTH_LANDSCAPE_DP else THUMB_WIDTH_PORTRAIT_DP, density)
+        val thumbH = dpToPxInt(if (isLandscape) THUMB_HEIGHT_LANDSCAPE_DP else THUMB_HEIGHT_PORTRAIT_DP, density)
         val rootH = thumbH + (padVertical * 2)
 
         val maxUpShift = minOf(safeH / 4, ((safeH - rootH) / 2).coerceAtLeast(0))
@@ -444,17 +447,6 @@ internal class OppoScreenshotEffectView(
     private var progress: Float = 0.01f
     private var firstDrawNotified: Boolean = false
     var onFirstDraw: (() -> Unit)? = null
-
-    private val targetInnerW = (previewMetrics.thumbnailRight - previewMetrics.thumbnailLeft - 2f * previewMetrics.framePaddingPx).coerceAtLeast(1f)
-    private val targetInnerH = (previewMetrics.thumbnailBottom - previewMetrics.thumbnailTop - 2f * previewMetrics.framePaddingPx).coerceAtLeast(1f)
-    private val targetCropBounds: IntRectBounds = frameBitmap?.let { bmp ->
-        OppoScreenshotAnimationMath.computeCenterCropSrcBounds(
-            bitmapWidth = bmp.width,
-            bitmapHeight = bmp.height,
-            targetInnerWidth = targetInnerW,
-            targetInnerHeight = targetInnerH
-        )
-    } ?: IntRectBounds(0, 0, 1, 1)
 
     // Pre-allocated paints (zero per-frame allocations in onDraw)
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

@@ -1,11 +1,11 @@
 package com.fasha.threefingershot
 
 import android.Manifest
-import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,7 +16,6 @@ import android.provider.Settings
 import android.view.View
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatButton
@@ -25,6 +24,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.materialswitch.MaterialSwitch
 import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
@@ -55,28 +55,32 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rowSetupRuntime: View
     private lateinit var badgeRuntime: TextView
     private lateinit var rowSetupAutoStart: View
-    private lateinit var dividerAutoStart: View
     private lateinit var rowSetupUpdate: View
     private lateinit var tvSetupUpdateDesc: TextView
     private lateinit var badgeUpdate: TextView
 
     private lateinit var rowCtrlLens: View
-    private lateinit var badgeCtrlLens: TextView
+    private lateinit var switchCtrlLens: MaterialSwitch
+    private lateinit var tvLensStudioSubtitle: TextView
+    private lateinit var tvShortcutSwipeDesc: TextView
     private lateinit var btnLaunchSmartLens: AppCompatButton
+    private lateinit var rowCtrlTheme: View
+    private lateinit var badgeCtrlTheme: TextView
     private lateinit var rowCtrlVolume: View
-    private lateinit var badgeCtrlVolume: TextView
+    private lateinit var switchCtrlVolume: MaterialSwitch
     private lateinit var rowCtrlSecretCam: View
-    private lateinit var badgeCtrlSecretCam: TextView
+    private lateinit var switchCtrlSecretCam: MaterialSwitch
     private lateinit var rowCtrlSecretVib: View
     private lateinit var badgeCtrlSecretVib: TextView
     private lateinit var rowCtrlShutterSound: View
-    private lateinit var badgeCtrlShutterSound: TextView
+    private lateinit var switchCtrlShutterSound: MaterialSwitch
     private lateinit var rowCtrlPreviewTime: View
     private lateinit var badgeCtrlPreviewTime: TextView
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var promptedUsageThisSession = false
     private var promptedShizukuThisSession = false
+    private var isBindingControls = false
     private var usageDialog: AlertDialog? = null
     private var adbDialog: AlertDialog? = null
     private var pendingUpdateInfo: AppUpdateHelper.UpdateInfo? = null
@@ -112,9 +116,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        ThreeFingerPreferences.reloadFromDisk(this)
+        ThreeFingerPreferences.applyThemeMode()
         super.onCreate(savedInstanceState)
+
         promptedUsageThisSession = savedInstanceState?.getBoolean(KEY_PROMPTED_USAGE, false) == true
         promptedShizukuThisSession = savedInstanceState?.getBoolean(KEY_PROMPTED_SHIZUKU, false) == true
+        AppUpdateHelper.cleanupStaleApks(this)
 
         try {
             Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
@@ -122,29 +130,12 @@ class MainActivity : AppCompatActivity() {
             Shizuku.addRequestPermissionResultListener(shizukuPermissionResultListener)
         } catch (_: Throwable) {}
 
-        // Hide all app tasks from Recents (including any reused task across APK updates) so
-        // OEM Recents swipe / "Clear All" (e.g. XOS / HiOS) never force-stops the background service.
-        try {
-            (getSystemService(ACTIVITY_SERVICE) as? ActivityManager)?.appTasks?.forEach { task ->
-                try { task.setExcludeFromRecents(true) } catch (_: Exception) {}
-            }
-        } catch (_: Exception) {}
-
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                try {
-                    finishAndRemoveTask()
-                } catch (_: Exception) {
-                    finish()
-                }
-            }
-        })
-
-        // Edge-to-edge Obsidian Glass system bars
+        // Edge-to-edge DayNight system bars (adapts icons cleanly for Light Mode & Dark Mode)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        val isNightMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-        insetsController.isAppearanceLightStatusBars = false
-        insetsController.isAppearanceLightNavigationBars = false
+        insetsController.isAppearanceLightStatusBars = !isNightMode
+        insetsController.isAppearanceLightNavigationBars = !isNightMode
 
         setContentView(R.layout.activity_main)
 
@@ -181,26 +172,34 @@ class MainActivity : AppCompatActivity() {
         rowSetupRuntime = findViewById(R.id.rowSetupRuntime)
         badgeRuntime = findViewById(R.id.badgeRuntime)
         rowSetupAutoStart = findViewById(R.id.rowSetupAutoStart)
-        dividerAutoStart = findViewById(R.id.dividerAutoStart)
         rowSetupUpdate = findViewById(R.id.rowSetupUpdate)
         tvSetupUpdateDesc = findViewById(R.id.tvSetupUpdateDesc)
         badgeUpdate = findViewById(R.id.badgeUpdate)
 
         rowCtrlLens = findViewById(R.id.rowCtrlLens)
-        badgeCtrlLens = findViewById(R.id.badgeCtrlLens)
+        switchCtrlLens = findViewById(R.id.switchCtrlLens)
+        tvLensStudioSubtitle = findViewById(R.id.tvLensStudioSubtitle)
+        tvShortcutSwipeDesc = findViewById(R.id.tvShortcutSwipeDesc)
         btnLaunchSmartLens = findViewById(R.id.btnLaunchSmartLens)
+        rowCtrlTheme = findViewById(R.id.rowCtrlTheme)
+        badgeCtrlTheme = findViewById(R.id.badgeCtrlTheme)
         rowCtrlVolume = findViewById(R.id.rowCtrlVolume)
-        badgeCtrlVolume = findViewById(R.id.badgeCtrlVolume)
+        switchCtrlVolume = findViewById(R.id.switchCtrlVolume)
         rowCtrlSecretCam = findViewById(R.id.rowCtrlSecretCam)
-        badgeCtrlSecretCam = findViewById(R.id.badgeCtrlSecretCam)
+        switchCtrlSecretCam = findViewById(R.id.switchCtrlSecretCam)
         rowCtrlSecretVib = findViewById(R.id.rowCtrlSecretVib)
         badgeCtrlSecretVib = findViewById(R.id.badgeCtrlSecretVib)
         rowCtrlShutterSound = findViewById(R.id.rowCtrlShutterSound)
-        badgeCtrlShutterSound = findViewById(R.id.badgeCtrlShutterSound)
+        switchCtrlShutterSound = findViewById(R.id.switchCtrlShutterSound)
         rowCtrlPreviewTime = findViewById(R.id.rowCtrlPreviewTime)
         badgeCtrlPreviewTime = findViewById(R.id.badgeCtrlPreviewTime)
 
-        ThreeFingerPreferences.reloadFromDisk(this)
+        // Adapt shortcut guidance cleanly across ALL Android manufacturers
+        if (!DeviceCompatHelper.isTranssionDevice()) {
+            tvShortcutSwipeDesc.setText(R.string.shortcut_swipe_desc_universal)
+            tvLensStudioSubtitle.setText(R.string.lens_studio_subtitle_universal)
+        }
+
         tvSetupUpdateDesc.text = getString(
             R.string.setup_update_desc_current,
             AppUpdateHelper.getLocalCommitSha(this)
@@ -217,10 +216,12 @@ class MainActivity : AppCompatActivity() {
         rowSetupAutoStart.setOnClickListener { openAutoStartSettings() }
         rowSetupUpdate.setOnClickListener { handleManualUpdateRowClick() }
 
-        rowCtrlLens.setOnClickListener {
-            ThreeFingerPreferences.setSmartLensSwipeUpEnabled(this, !ThreeFingerPreferences.smartLensSwipeUpEnabled)
-            updateControlsUi()
+        rowCtrlLens.setOnClickListener { switchCtrlLens.toggle() }
+        switchCtrlLens.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingControls) return@setOnCheckedChangeListener
+            ThreeFingerPreferences.setSmartLensSwipeUpEnabled(this, isChecked)
         }
+
         btnLaunchSmartLens.setOnClickListener {
             val svc = ThreeFingerAccessibilityService.instance
             if (svc == null || !AccessibilityHelper.isServiceBound(this)) {
@@ -236,23 +237,36 @@ class MainActivity : AppCompatActivity() {
                 }, 420L)
             }
         }
-        rowCtrlVolume.setOnClickListener {
-            ThreeFingerPreferences.setVolumeShortcutEnabled(this, !ThreeFingerPreferences.volumeShortcutEnabled)
+
+        rowCtrlTheme.setOnClickListener {
+            ThreeFingerPreferences.cycleThemeMode(this)
             updateControlsUi()
         }
-        rowCtrlSecretCam.setOnClickListener {
-            ThreeFingerPreferences.setSecretCameraEnabled(this, !ThreeFingerPreferences.secretCameraEnabled)
-            updateControlsUi()
+
+        rowCtrlVolume.setOnClickListener { switchCtrlVolume.toggle() }
+        switchCtrlVolume.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingControls) return@setOnCheckedChangeListener
+            ThreeFingerPreferences.setVolumeShortcutEnabled(this, isChecked)
         }
+
+        rowCtrlSecretCam.setOnClickListener { switchCtrlSecretCam.toggle() }
+        switchCtrlSecretCam.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingControls) return@setOnCheckedChangeListener
+            ThreeFingerPreferences.setSecretCameraEnabled(this, isChecked)
+        }
+
         rowCtrlSecretVib.setOnClickListener {
             ThreeFingerPreferences.setSecretVibrationQuiet(this, !ThreeFingerPreferences.secretVibrationQuiet)
             SecretVibrator.vibrate(this, started = true)
             updateControlsUi()
         }
-        rowCtrlShutterSound.setOnClickListener {
-            ThreeFingerPreferences.setShutterSoundEnabled(this, !ThreeFingerPreferences.shutterSoundEnabled)
-            updateControlsUi()
+
+        rowCtrlShutterSound.setOnClickListener { switchCtrlShutterSound.toggle() }
+        switchCtrlShutterSound.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingControls) return@setOnCheckedChangeListener
+            ThreeFingerPreferences.setShutterSoundEnabled(this, isChecked)
         }
+
         rowCtrlPreviewTime.setOnClickListener {
             ThreeFingerPreferences.cyclePreviewDurationMs(this)
             updateControlsUi()
@@ -309,7 +323,6 @@ class MainActivity : AppCompatActivity() {
             AccessibilityHelper.hasSecureSettingsPermission(this)
         ) {
             if (AccessibilityHelper.isServiceInSecureSettings(this)) {
-                // Uses app-scoped handler inside AccessibilityHelper so MainActivity finish never strands service OFF!
                 AccessibilityHelper.forceResetAndEnable(this) {
                     uiHandler.post { if (!isFinishing && !isDestroyed) updateStatus() }
                 }
@@ -338,7 +351,6 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, getString(R.string.toast_service_paused), Toast.LENGTH_SHORT).show()
                 uiHandler.postDelayed({ updateStatus() }, 350L)
             } else {
-                // Open accessibility settings directly
                 AccessibilityHelper.setServiceEnabled(this, true, openSettingsFallback = true)
             }
         } else {
@@ -372,7 +384,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun maybePromptUsageAccess() {
         if (promptedUsageThisSession || AccessibilityHelper.hasUsageStatsPermission(this)) return
-        // Only show gentle single prompt if accessibility is already active
         if (!AccessibilityHelper.isServiceBound(this)) return
         promptedUsageThisSession = true
         uiHandler.postDelayed({
@@ -430,7 +441,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isBatteryUnrestricted(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
         val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return false
         return pm.isIgnoringBatteryOptimizations(packageName)
     }
@@ -472,7 +482,7 @@ class MainActivity : AppCompatActivity() {
 
             btnPrimaryAction.setText(R.string.btn_enable_service)
             btnPrimaryAction.setBackgroundResource(R.drawable.bg_enable_button)
-            btnPrimaryAction.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            btnPrimaryAction.setTextColor(ContextCompat.getColor(this, R.color.text_on_accent))
         }
 
         applyBadgeState(badgeAccessibility, active)
@@ -489,30 +499,30 @@ class MainActivity : AppCompatActivity() {
         applyBadgeState(badgeRuntime, hasAllRuntimePermissions())
         updateControlsUi()
 
-        val autoStartIntent = Intent("com.cyin.himgr.applicationmanager.view.activities.AUTO_START_ACTIVITY")
-        val hasAutoStartScreen = packageManager.resolveActivity(autoStartIntent, 0) != null
-        rowSetupAutoStart.visibility = if (hasAutoStartScreen) View.VISIBLE else View.GONE
-        dividerAutoStart.visibility = if (hasAutoStartScreen) View.VISIBLE else View.GONE
-    }
-
-    private fun applyToggleChipState(badge: TextView, enabled: Boolean) {
-        if (enabled) {
-            badge.setText(R.string.badge_ready)
-            badge.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
-            badge.setBackgroundResource(R.drawable.bg_badge_ready)
-        } else {
-            badge.setText(R.string.status_paused)
-            badge.setTextColor(ContextCompat.getColor(this, R.color.text_muted))
-            badge.setBackgroundResource(R.drawable.bg_secondary_button)
-        }
+        // Always visible across Android brands: opens OEM autostart/background settings or App Details fallback
+        rowSetupAutoStart.visibility = View.VISIBLE
     }
 
     private fun updateControlsUi() {
         ThreeFingerPreferences.ensureLoaded(this)
-        applyToggleChipState(badgeCtrlLens, ThreeFingerPreferences.smartLensSwipeUpEnabled)
-        applyToggleChipState(badgeCtrlVolume, ThreeFingerPreferences.volumeShortcutEnabled)
-        applyToggleChipState(badgeCtrlSecretCam, ThreeFingerPreferences.secretCameraEnabled)
-        applyToggleChipState(badgeCtrlShutterSound, ThreeFingerPreferences.shutterSoundEnabled)
+        isBindingControls = true
+        try {
+            switchCtrlLens.isChecked = ThreeFingerPreferences.smartLensSwipeUpEnabled
+            switchCtrlVolume.isChecked = ThreeFingerPreferences.volumeShortcutEnabled
+            switchCtrlSecretCam.isChecked = ThreeFingerPreferences.secretCameraEnabled
+            switchCtrlShutterSound.isChecked = ThreeFingerPreferences.shutterSoundEnabled
+        } finally {
+            isBindingControls = false
+        }
+
+        val themeLabelRes = when (ThreeFingerPreferences.themeMode) {
+            ThreeFingerPreferences.THEME_LIGHT -> R.string.badge_theme_light
+            ThreeFingerPreferences.THEME_DARK -> R.string.badge_theme_dark
+            else -> R.string.badge_theme_system
+        }
+        badgeCtrlTheme.setText(themeLabelRes)
+        badgeCtrlTheme.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+        badgeCtrlTheme.setBackgroundResource(R.drawable.bg_badge_setup)
 
         val quietVib = ThreeFingerPreferences.secretVibrationQuiet
         badgeCtrlSecretVib.setText(if (quietVib) R.string.badge_vib_quiet else R.string.badge_vib_strong)
@@ -716,21 +726,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openAutoStartSettings() {
-        try {
-            startActivity(
-                Intent("com.cyin.himgr.applicationmanager.view.activities.AUTO_START_ACTIVITY").apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
-        } catch (_: Exception) {
-            try {
-                startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                )
-            } catch (_: Exception) {}
-        }
+        DeviceCompatHelper.openAutostartSettings(this)
     }
 
     private fun openUsageAccessSettings() {
@@ -749,25 +745,23 @@ class MainActivity : AppCompatActivity() {
 
     @Suppress("BatteryLife")
     private fun requestBatteryExemption() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return
-            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-                try {
-                    startActivity(
-                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                            data = Uri.parse("package:$packageName")
-                        }
-                    )
-                } catch (_: Exception) {
-                    try {
-                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                    } catch (_: Exception) {}
-                }
-            } else {
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return
+        if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                )
+            } catch (_: Exception) {
                 try {
                     startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 } catch (_: Exception) {}
             }
+        } else {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {}
         }
     }
 }

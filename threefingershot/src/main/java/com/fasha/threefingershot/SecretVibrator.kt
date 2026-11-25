@@ -29,31 +29,29 @@ object SecretVibrator {
                 return
             }
 
-            val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (quietMode) {
-                    // Discreet silent desk pulse: felt clearly in hand, near-silent on hard surfaces
-                    if (started) {
-                        VibrationEffect.createOneShot(75L, 115)
-                    } else {
-                        VibrationEffect.createWaveform(
-                            longArrayOf(0, 55, 65, 55),
-                            intArrayOf(0, 115, 0, 115),
-                            -1
-                        )
-                    }
+            val effect = if (quietMode) {
+                // Discreet silent desk pulse: felt clearly in hand, near-silent on hard surfaces
+                if (started) {
+                    VibrationEffect.createOneShot(75L, 115)
                 } else {
-                    // Pocket-ready unmistakable confirmation pulse
-                    if (started) {
-                        VibrationEffect.createOneShot(260L, 255)
-                    } else {
-                        VibrationEffect.createWaveform(
-                            longArrayOf(0, 140, 90, 140),
-                            intArrayOf(0, 255, 0, 255),
-                            -1
-                        )
-                    }
+                    VibrationEffect.createWaveform(
+                        longArrayOf(0, 55, 65, 55),
+                        intArrayOf(0, 115, 0, 115),
+                        -1
+                    )
                 }
-            } else null
+            } else {
+                // Pocket-ready unmistakable confirmation pulse
+                if (started) {
+                    VibrationEffect.createOneShot(260L, 255)
+                } else {
+                    VibrationEffect.createWaveform(
+                        longArrayOf(0, 140, 90, 140),
+                        intArrayOf(0, 255, 0, 255),
+                        -1
+                    )
+                }
+            }
 
             val usageAttr = if (quietMode) AudioAttributes.USAGE_ASSISTANCE_SONIFICATION else AudioAttributes.USAGE_ALARM
             val audioAttrs = AudioAttributes.Builder()
@@ -67,24 +65,16 @@ object SecretVibrator {
                 if (effect != null) {
                     vib.vibrate(effect, attrs)
                 }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val attrs = VibrationAttributes.Builder(audioAttrs).build()
-                if (effect != null) {
-                    vib.vibrate(effect, attrs)
-                }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            } else {
+                // minSdk is 28 (Android 9 >= O); AudioAttributes overload works cleanly on API 28-32
                 if (effect != null) {
                     @Suppress("DEPRECATION")
                     vib.vibrate(effect, audioAttrs)
                 }
-            } else {
-                @Suppress("DEPRECATION")
-                if (started) vib.vibrate(if (quietMode) 75L else 260L, audioAttrs)
-                else vib.vibrate(longArrayOf(0, 140, 90, 140), -1, audioAttrs)
             }
             Log.w(TAG, "Secret Camera vibration fired (started=$started, quiet=$quietMode)")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error in SecretVibrator.vibrate", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Error in SecretVibrator.vibrate", t)
         }
     }
 }

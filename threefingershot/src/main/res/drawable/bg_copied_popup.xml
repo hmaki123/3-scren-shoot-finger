@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Outer soft dark contrast rim for readability over bright white apps -->
+    <!-- Outer soft contrast rim for readability over bright or dark apps -->
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="#40000000" />
+            <solid android:color="@color/pill_outer_shadow" />
             <corners android:radius="26dp" />
         </shape>
     </item>
-    <!-- Frosted Obsidian Glass pill body with crisp pearl-emerald rim -->
+    <!-- DayNight frosted glass pill body with crisp emerald rim -->
     <item
         android:bottom="1dp"
         android:left="1dp"
@@ -16,13 +16,13 @@
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:startColor="#F5182232"
-                android:centerColor="#F2101724"
-                android:endColor="#F50B111C" />
+                android:startColor="@color/copied_pill_start"
+                android:centerColor="@color/copied_pill_center"
+                android:endColor="@color/copied_pill_end" />
             <corners android:radius="25dp" />
             <stroke
                 android:width="1.2dp"
-                android:color="#5210B981" />
+                android:color="@color/badge_ready_stroke" />
         </shape>
     </item>
 </layer-list>

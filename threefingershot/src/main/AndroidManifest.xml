@@ -162,12 +162,6 @@
             android:exported="false"
             android:foregroundServiceType="camera|microphone" />
 
-        <service
-            android:name=".CallRecorderService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
-
         <!-- Region screen recorder service with internal audio (isolated process for zero touch lag) -->
         <service
             android:name=".ScreenRecorderService"

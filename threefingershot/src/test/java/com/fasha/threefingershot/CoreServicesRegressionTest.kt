@@ -140,7 +140,32 @@ class CoreServicesRegressionTest {
         val arKeys = keyRegex.findAll(arFile.readText()).map { it.groupValues[1] }.toSet()
 
         val missingInArabic = enKeys - arKeys
+        val extraInArabic = arKeys - enKeys
         assertEquals("Missing Arabic translations for keys: $missingInArabic", emptySet<String>(), missingInArabic)
+        assertEquals("Extra Arabic keys not present in English: $extraInArabic", emptySet<String>(), extraInArabic)
+    }
+
+    @Test
+    fun dayNightColorResources_haveFullParityBetweenLightAndDarkModes() {
+        val lightFile = File("src/main/res/values/colors.xml")
+        val darkFile = File("src/main/res/values-night/colors.xml")
+        assertTrue("Light mode colors.xml should exist", lightFile.exists())
+        assertTrue("Dark mode values-night/colors.xml should exist", darkFile.exists())
+
+        val keyRegex = Regex("""<color\s+name="([^"]+)"""")
+        val lightKeys = keyRegex.findAll(lightFile.readText()).map { it.groupValues[1] }.toSet()
+        val darkKeys = keyRegex.findAll(darkFile.readText()).map { it.groupValues[1] }.toSet()
+
+        assertEquals("Missing Dark Mode colors: ${lightKeys - darkKeys}", emptySet<String>(), lightKeys - darkKeys)
+        assertEquals("Extra Dark Mode colors: ${darkKeys - lightKeys}", emptySet<String>(), darkKeys - lightKeys)
+    }
+
+    @Test
+    fun manifestAndProguard_excludeDeletedDeadCallRecorderService() {
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        val proguard = File("proguard-rules.pro").readText()
+        assertFalse("Dead CallRecorderService should not be in AndroidManifest.xml", manifest.contains("CallRecorderService"))
+        assertFalse("Dead CallRecorderService should not be in proguard-rules.pro", proguard.contains("CallRecorderService"))
     }
 
     @Test
@@ -173,24 +198,43 @@ class CoreServicesRegressionTest {
     }
 
     @Test
-    fun threeFingerPreferences_persistsAndCyclesLiveSettingsCleanly() {
+    fun threeFingerPreferences_persistsAndCyclesLiveSettingsAndThemeModeCleanly() {
         val tempDir = Files.createTempDirectory("fasha_prefs_test").toFile()
         try {
             val ctx = FakeProcessContext(tempDir)
             ThreeFingerPreferences.reloadFromDisk(ctx)
             assertTrue(ThreeFingerPreferences.smartLensSwipeUpEnabled)
             assertTrue(ThreeFingerPreferences.volumeShortcutEnabled)
-            assertTrue(ThreeFingerPreferences.secretCameraEnabled)
+            // Opt-in by default so idle phones enter Deep Doze overnight
+            assertFalse(ThreeFingerPreferences.secretCameraEnabled)
             assertFalse(ThreeFingerPreferences.secretVibrationQuiet)
             assertEquals(4000L, ThreeFingerPreferences.previewDurationMs)
+            assertEquals(ThreeFingerPreferences.THEME_SYSTEM, ThreeFingerPreferences.themeMode)
 
-            ThreeFingerPreferences.setSecretCameraEnabled(ctx, false)
+            ThreeFingerPreferences.setSecretCameraEnabled(ctx, true)
             ThreeFingerPreferences.setSecretVibrationQuiet(ctx, true)
             assertEquals(6000L, ThreeFingerPreferences.cyclePreviewDurationMs(ctx))
             assertEquals(2000L, ThreeFingerPreferences.cyclePreviewDurationMs(ctx))
             assertEquals(4000L, ThreeFingerPreferences.cyclePreviewDurationMs(ctx))
 
-            assertFalse(ThreeFingerPreferences.secretCameraEnabled)
+            assertEquals(ThreeFingerPreferences.THEME_LIGHT, ThreeFingerPreferences.cycleThemeMode(ctx))
+            assertEquals(ThreeFingerPreferences.THEME_DARK, ThreeFingerPreferences.cycleThemeMode(ctx))
+            assertEquals(ThreeFingerPreferences.THEME_SYSTEM, ThreeFingerPreferences.cycleThemeMode(ctx))
+
+            assertEquals(
+                androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO,
+                ThreeFingerPreferences.toAppCompatNightMode(ThreeFingerPreferences.THEME_LIGHT)
+            )
+            assertEquals(
+                androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES,
+                ThreeFingerPreferences.toAppCompatNightMode(ThreeFingerPreferences.THEME_DARK)
+            )
+            assertEquals(
+                androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM,
+                ThreeFingerPreferences.toAppCompatNightMode(ThreeFingerPreferences.THEME_SYSTEM)
+            )
+
+            assertTrue(ThreeFingerPreferences.secretCameraEnabled)
             assertTrue(ThreeFingerPreferences.secretVibrationQuiet)
         } finally {
             tempDir.deleteRecursively()

@@ -52,7 +52,7 @@
             android:layout_width="1dp"
             android:layout_height="22dp"
             android:layout_marginHorizontal="6dp"
-            android:background="#2EFFFFFF" />
+            android:background="@color/pill_divider" />
 
         <!-- FULL / BOX REGION TOGGLE Button -->
         <LinearLayout
@@ -71,6 +71,7 @@
                 android:layout_width="18dp"
                 android:layout_height="18dp"
                 android:src="@drawable/ic_fullscreen"
+                app:tint="@color/text_primary"
                 android:importantForAccessibility="no"
                 android:scaleType="fitCenter" />
 
@@ -90,7 +91,7 @@
             android:layout_width="1dp"
             android:layout_height="22dp"
             android:layout_marginHorizontal="6dp"
-            android:background="#2EFFFFFF" />
+            android:background="@color/pill_divider" />
 
         <!-- Red X Cancel Button (48dp touch target) -->
         <ImageButton
@@ -101,8 +102,7 @@
             android:src="@drawable/ic_close_x"
             android:scaleType="fitCenter"
             android:padding="12dp"
-            android:tint="#FFF43F5E"
-            app:tint="#FFF43F5E"
+            app:tint="@color/accent_crimson"
             android:clickable="true"
             android:focusable="true"
             android:contentDescription="@string/record_cancel" />

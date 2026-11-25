@@ -312,32 +312,26 @@ class ScreenRecorderService : Service() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            try { nm?.deleteNotificationChannel("screen_recorder_silent_channel") } catch (_: Exception) {}
-            try { nm?.deleteNotificationChannel("screen_recorder_silent_v2") } catch (_: Exception) {}
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notif_screen_rec_channel),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                setShowBadge(false)
-                enableLights(false)
-                enableVibration(false)
-                setSound(null, null)
-            }
-            nm?.createNotificationChannel(channel)
+        val nm = getSystemService(NotificationManager::class.java)
+        try { nm?.deleteNotificationChannel("screen_recorder_silent_channel") } catch (_: Exception) {}
+        try { nm?.deleteNotificationChannel("screen_recorder_silent_v2") } catch (_: Exception) {}
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notif_screen_rec_channel),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            setShowBadge(false)
+            enableLights(false)
+            enableVibration(false)
+            setSound(null, null)
         }
+        nm?.createNotificationChannel(channel)
     }
 
     private fun startForegroundNotification(): Boolean {
         val stopIntent = Intent(this, ScreenRecorderService::class.java).apply { action = ACTION_STOP }
         val cancelIntent = Intent(this, ScreenRecorderService::class.java).apply { action = ACTION_CANCEL }
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val stopPending = PendingIntent.getService(this, 101, stopIntent, flags)
         val cancelPending = PendingIntent.getService(this, 102, cancelIntent, flags)
 
@@ -345,7 +339,6 @@ class ScreenRecorderService : Service() {
             .setContentTitle(getString(R.string.notif_screen_rec_title))
             .setContentText(getString(R.string.notif_screen_rec_text))
             .setSmallIcon(R.drawable.ic_tile_screenshot)
-            .setContentIntent(stopPending)
             .addAction(0, getString(R.string.notif_screen_rec_stop), stopPending)
             .addAction(0, getString(R.string.notif_screen_rec_cancel), cancelPending)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -429,6 +422,22 @@ class ScreenRecorderService : Service() {
                 override fun onStop() {
                     if (serviceState.get() == STATE_RUNNING) {
                         mainHandler.post { stopAndCleanup(saveToGallery = true) }
+                    }
+                }
+
+                override fun onCapturedContentResize(width: Int, height: Int) {
+                    if (!isGlRunning.get() || width <= 0 || height <= 0) return
+                    if (width != currentScreenW || height != currentScreenH) {
+                        val orientationFlipped = (width > height) != (currentScreenW > currentScreenH)
+                        currentScreenW = width
+                        currentScreenH = height
+                        glHandler?.post {
+                            try {
+                                reconfigureForOrientationOnGlThread(width, height, orientationFlipped)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "onCapturedContentResize reconfigure warning: ${e.message}")
+                            }
+                        }
                     }
                 }
             }, mainHandler)
@@ -549,7 +558,7 @@ class ScreenRecorderService : Service() {
                         releaseGlOnGlThread()
                         return@post
                     }
-                    handler.postDelayed(keepAliveFrameRunnable, 80L)
+                    handler.postDelayed(keepAliveFrameRunnable, 250L)
                     Log.w(TAG, "🎬 Region Screen Recording started (${outW}x${outH} @ 30fps, internalAudio=$hasAudioTrack)")
                 } catch (e: Exception) {
                     Log.e(TAG, "GL init error", e)
@@ -571,7 +580,8 @@ class ScreenRecorderService : Service() {
             setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, 30)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            if (includeRealtimeHints && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 250_000L)
+            if (includeRealtimeHints) {
                 setInteger(MediaFormat.KEY_OPERATING_RATE, 30)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
             }
@@ -585,21 +595,16 @@ class ScreenRecorderService : Service() {
             override fun onDisplayRemoved(displayId: Int) = Unit
             override fun onDisplayChanged(displayId: Int) {
                 if (displayId != Display.DEFAULT_DISPLAY || !isGlRunning.get()) return
-                val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
-                val newW: Int
-                val newH: Int
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val b = try {
-                        wm.currentWindowMetrics.bounds
-                    } catch (e: Exception) {
-                        Log.w(TAG, "currentWindowMetrics unavailable: ${e.message}")
-                        return
+                val display = dm.getDisplay(Display.DEFAULT_DISPLAY)
+                val (newW, newH) = if (display != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        val metrics = createDisplayContext(display).resources.displayMetrics
+                        metrics.widthPixels to metrics.heightPixels
+                    } catch (_: Exception) {
+                        resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
                     }
-                    newW = b.width()
-                    newH = b.height()
                 } else {
-                    newW = resources.displayMetrics.widthPixels
-                    newH = resources.displayMetrics.heightPixels
+                    resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
                 }
                 if (newW > 0 && newH > 0 && (newW != currentScreenW || newH != currentScreenH)) {
                     val orientationFlipped = (newW > newH) != (currentScreenW > currentScreenH)
@@ -765,10 +770,12 @@ class ScreenRecorderService : Service() {
         override fun run() {
             if (!isGlRunning.get()) return
             val nowNs = SystemClock.elapsedRealtimeNanos()
-            if (hasValidTextureFrame && !frameAvailable && (nowNs - lastRenderNanoTime) >= 33_000_000L) {
+            // Only emit a lightweight 4fps heartbeat when the screen is completely static;
+            // live motion still renders at full 30fps via SurfaceTexture.OnFrameAvailableListener.
+            if (hasValidTextureFrame && !frameAvailable && (nowNs - lastRenderNanoTime) >= 250_000_000L) {
                 drawCurrentTextureToEncoder(nowNs)
             }
-            glHandler?.postDelayed(this, 33L)
+            glHandler?.postDelayed(this, 250L)
         }
     }
 
@@ -1007,10 +1014,10 @@ class ScreenRecorderService : Service() {
                             (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
                         ) {
                             synchronized(muxerLock) {
-                                // Wait for audio track format up to 450ms BEFORE releasing keyframe #0 so short recordings never drop their first keyframe!
+                                // Wait for audio track format up to 2000ms BEFORE releasing keyframe #0 (AAC prime frame emits format in ~15ms even on silence)
                                 while (!muxerStarted && hasAudioTrack && audioTrackIndex < 0 && !videoDrainStopRequested.get()) {
                                     val elapsedMs = (SystemClock.elapsedRealtimeNanos() - startNanoTime) / 1_000_000L
-                                    if (elapsedMs >= 450L) {
+                                    if (elapsedMs >= 2000L) {
                                         hasAudioTrack = false
                                         // Shut down audio capture/encode immediately so it doesn't waste CPU encoding discarded AAC frames
                                         audioStopRequested.set(true)
@@ -1018,7 +1025,7 @@ class ScreenRecorderService : Service() {
                                         checkStartMuxerLocked()
                                         break
                                     }
-                                    val remainingWaitMs = (450L - elapsedMs).coerceIn(10L, 50L)
+                                    val remainingWaitMs = (2000L - elapsedMs).coerceIn(10L, 50L)
                                     try { muxerLock.wait(remainingWaitMs) } catch (_: Exception) {}
                                 }
                                 if (muxerStarted && videoTrackIndex >= 0) {
@@ -1111,6 +1118,22 @@ class ScreenRecorderService : Service() {
         }
 
         try {
+            // Prime AAC encoder with one 2048-byte silence chunk so INFO_OUTPUT_FORMAT_CHANGED
+            // fires immediately (~15ms) even when the phone starts completely silent!
+            val primeIdx = encoder.dequeueInputBuffer(10_000L)
+            if (primeIdx >= 0) {
+                val primeBuf = encoder.getInputBuffer(primeIdx)
+                if (primeBuf != null) {
+                    primeBuf.clear()
+                    val primeLen = minOf(2048, primeBuf.remaining())
+                    primeBuf.put(pcmBuf, 0, primeLen)
+                    encoder.queueInputBuffer(primeIdx, 0, primeLen, 0L, 0)
+                    audioBasePtsUs = 0L
+                    totalFramesEncoded += (primeLen / AUDIO_BYTES_PER_FRAME).coerceAtLeast(1)
+                    drainAudioOutput(endOfStream = false)
+                }
+            }
+
             while (!audioStopRequested.get()) {
                 val readBytes = record.read(pcmBuf, 0, pcmBuf.size)
                 if (readBytes < 0) {
@@ -1323,6 +1346,10 @@ class ScreenRecorderService : Service() {
     }
 
     private fun saveVideoToGallery(sourceFile: File): Boolean {
+        if (!DeviceCompatHelper.hasMediaStoreWritePermission(this)) {
+            Log.w(TAG, "Missing WRITE_EXTERNAL_STORAGE on API 28; kept local backup at ${sourceFile.name}")
+            return false
+        }
         var uri: android.net.Uri? = null
         var exported = false
         try {

@@ -10,10 +10,9 @@
     <com.fasha.threefingershot.CropImageView
         android:id="@+id/cropImageView"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="@color/obsidian_bg" />
+        android:layout_height="match_parent" />
 
-    <!-- Top Floating Obsidian Capsule: Undo / Redo / Reset Crop -->
+    <!-- Top Floating Capsule: Undo / Redo / Pan / Reset Crop -->
     <LinearLayout
         android:id="@+id/layoutTopBar"
         android:layout_width="wrap_content"
@@ -35,7 +34,6 @@
             android:src="@drawable/ic_tool_undo"
             android:scaleType="fitCenter"
             android:padding="10dp"
-            android:tint="@color/text_primary"
             app:tint="@color/text_primary"
             android:contentDescription="@string/editor_undo" />
 
@@ -47,7 +45,6 @@
             android:src="@drawable/ic_tool_redo"
             android:scaleType="fitCenter"
             android:padding="10dp"
-            android:tint="@color/text_primary"
             app:tint="@color/text_primary"
             android:contentDescription="@string/editor_redo" />
 
@@ -55,7 +52,7 @@
             android:layout_width="1dp"
             android:layout_height="20dp"
             android:layout_marginHorizontal="6dp"
-            android:background="#2EFFFFFF" />
+            android:background="@color/pill_divider" />
 
         <ImageButton
             android:id="@+id/btnToolPan"
@@ -65,7 +62,6 @@
             android:src="@drawable/ic_tool_pan"
             android:scaleType="fitCenter"
             android:padding="10dp"
-            android:tint="@color/text_primary"
             app:tint="@color/text_primary"
             android:contentDescription="@string/editor_pan" />
 
@@ -77,13 +73,12 @@
             android:src="@drawable/ic_tool_reset"
             android:scaleType="fitCenter"
             android:padding="10dp"
-            android:tint="@color/text_primary"
             app:tint="@color/text_primary"
             android:contentDescription="@string/editor_reset" />
 
     </LinearLayout>
 
-    <!-- 1. Default Bottom Obsidian Glass Action Capsule -->
+    <!-- 1. Default Bottom Glass Action Capsule -->
     <LinearLayout
         android:id="@+id/layoutBottomBar"
         android:layout_width="wrap_content"
@@ -106,8 +101,7 @@
             android:src="@drawable/ic_editor_save"
             android:scaleType="fitCenter"
             android:padding="11dp"
-            android:tint="#FF34D399"
-            app:tint="#FF34D399"
+            app:tint="@color/accent_save"
             android:contentDescription="@string/editor_save" />
 
         <Space
@@ -123,8 +117,7 @@
             android:src="@drawable/ic_editor_copy"
             android:scaleType="fitCenter"
             android:padding="11dp"
-            android:tint="#FF5EEAD4"
-            app:tint="#FF5EEAD4"
+            app:tint="@color/accent_copy"
             android:contentDescription="@string/editor_copy" />
 
         <Space
@@ -140,8 +133,7 @@
             android:src="@drawable/ic_editor_share"
             android:scaleType="fitCenter"
             android:padding="11dp"
-            android:tint="#FF38BDF8"
-            app:tint="#FF38BDF8"
+            app:tint="@color/accent_share"
             android:contentDescription="@string/editor_share" />
 
         <Space
@@ -157,15 +149,14 @@
             android:src="@drawable/ic_editor_pen"
             android:scaleType="fitCenter"
             android:padding="11dp"
-            android:tint="#FFA78BFA"
-            app:tint="#FFA78BFA"
+            app:tint="@color/accent_pen"
             android:contentDescription="@string/editor_edit" />
 
         <View
             android:layout_width="1dp"
             android:layout_height="22dp"
             android:layout_marginHorizontal="8dp"
-            android:background="#2EFFFFFF" />
+            android:background="@color/pill_divider" />
 
         <!-- Close Button -->
         <ImageButton
@@ -176,18 +167,18 @@
             android:src="@drawable/ic_close_x"
             android:scaleType="fitCenter"
             android:padding="12dp"
-            android:tint="#FFF43F5E"
-            app:tint="#FFF43F5E"
+            app:tint="@color/accent_crimson"
             android:contentDescription="@string/editor_close" />
 
     </LinearLayout>
 
-    <!-- 2. Compact Annotation Toolbar (Fits cleanly on 320dp+ screens with 44dp+ targets) -->
+    <!-- 2. Annotation Toolbar (HorizontalScrollView guarantees zero clipping on 320dp+ screens with 44dp targets) -->
     <LinearLayout
         android:id="@+id/layoutEditTools"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginHorizontal="10dp"
         android:layout_marginBottom="24dp"
         android:background="@drawable/bg_obsidian_pill"
         android:orientation="vertical"
@@ -198,109 +189,109 @@
         android:elevation="16dp">
 
         <!-- Row 1: Pen / Highlighter / Blur | Stroke Sizes | Done -->
-        <LinearLayout
+        <HorizontalScrollView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
+            android:scrollbars="none"
+            android:overScrollMode="never">
 
-            <ImageButton
-                android:id="@+id/btnToolPen"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/bg_editor_tool_btn"
-                android:src="@drawable/ic_tool_pen"
-                android:scaleType="fitCenter"
-                android:padding="9dp"
-                android:tint="@color/text_primary"
-                app:tint="@color/text_primary"
-                android:contentDescription="@string/editor_pen" />
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
 
-            <ImageButton
-                android:id="@+id/btnToolHighlighter"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/bg_editor_tool_btn"
-                android:src="@drawable/ic_tool_highlighter"
-                android:scaleType="fitCenter"
-                android:padding="9dp"
-                android:tint="@color/text_secondary"
-                app:tint="@color/text_secondary"
-                android:contentDescription="@string/editor_highlighter" />
+                <ImageButton
+                    android:id="@+id/btnToolPen"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_editor_tool_btn"
+                    android:src="@drawable/ic_tool_pen"
+                    android:scaleType="fitCenter"
+                    android:padding="10dp"
+                    app:tint="@color/text_primary"
+                    android:contentDescription="@string/editor_pen" />
 
-            <ImageButton
-                android:id="@+id/btnToolBlur"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/bg_editor_tool_btn"
-                android:src="@drawable/ic_tool_blur"
-                android:scaleType="fitCenter"
-                android:padding="9dp"
-                android:tint="@color/text_secondary"
-                app:tint="@color/text_secondary"
-                android:contentDescription="@string/editor_blur" />
+                <ImageButton
+                    android:id="@+id/btnToolHighlighter"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_editor_tool_btn"
+                    android:src="@drawable/ic_tool_highlighter"
+                    android:scaleType="fitCenter"
+                    android:padding="10dp"
+                    app:tint="@color/text_secondary"
+                    android:contentDescription="@string/editor_highlighter" />
 
-            <View
-                android:layout_width="1dp"
-                android:layout_height="20dp"
-                android:layout_marginHorizontal="6dp"
-                android:background="#2EFFFFFF" />
+                <ImageButton
+                    android:id="@+id/btnToolBlur"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_editor_tool_btn"
+                    android:src="@drawable/ic_tool_blur"
+                    android:scaleType="fitCenter"
+                    android:padding="10dp"
+                    app:tint="@color/text_secondary"
+                    android:contentDescription="@string/editor_blur" />
 
-            <ImageButton
-                android:id="@+id/btnSizeThin"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:background="@drawable/bg_editor_tool_btn"
-                android:src="@drawable/ic_stroke_thin"
-                android:scaleType="fitCenter"
-                android:padding="9dp"
-                android:tint="@color/text_primary"
-                app:tint="@color/text_primary"
-                android:contentDescription="@string/editor_size_thin" />
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="20dp"
+                    android:layout_marginHorizontal="6dp"
+                    android:background="@color/pill_divider" />
 
-            <ImageButton
-                android:id="@+id/btnSizeMedium"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:background="@drawable/bg_editor_tool_btn"
-                android:src="@drawable/ic_stroke_medium"
-                android:scaleType="fitCenter"
-                android:padding="9dp"
-                android:tint="@color/text_primary"
-                app:tint="@color/text_primary"
-                android:contentDescription="@string/editor_size_medium" />
+                <ImageButton
+                    android:id="@+id/btnSizeThin"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_editor_tool_btn"
+                    android:src="@drawable/ic_stroke_thin"
+                    android:scaleType="fitCenter"
+                    android:padding="11dp"
+                    app:tint="@color/text_primary"
+                    android:contentDescription="@string/editor_size_thin" />
 
-            <ImageButton
-                android:id="@+id/btnSizeThick"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:background="@drawable/bg_editor_tool_btn"
-                android:src="@drawable/ic_stroke_thick"
-                android:scaleType="fitCenter"
-                android:padding="9dp"
-                android:tint="@color/text_primary"
-                app:tint="@color/text_primary"
-                android:contentDescription="@string/editor_size_thick" />
+                <ImageButton
+                    android:id="@+id/btnSizeMedium"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_editor_tool_btn"
+                    android:src="@drawable/ic_stroke_medium"
+                    android:scaleType="fitCenter"
+                    android:padding="11dp"
+                    app:tint="@color/text_primary"
+                    android:contentDescription="@string/editor_size_medium" />
 
-            <View
-                android:layout_width="1dp"
-                android:layout_height="20dp"
-                android:layout_marginHorizontal="6dp"
-                android:background="#2EFFFFFF" />
+                <ImageButton
+                    android:id="@+id/btnSizeThick"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_editor_tool_btn"
+                    android:src="@drawable/ic_stroke_thick"
+                    android:scaleType="fitCenter"
+                    android:padding="11dp"
+                    app:tint="@color/text_primary"
+                    android:contentDescription="@string/editor_size_thick" />
 
-            <ImageButton
-                android:id="@+id/btnToolDone"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/bg_editor_tool_btn"
-                android:src="@drawable/ic_tool_check"
-                android:scaleType="fitCenter"
-                android:padding="9dp"
-                android:tint="#FF34D399"
-                app:tint="#FF34D399"
-                android:contentDescription="@string/editor_done" />
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="20dp"
+                    android:layout_marginHorizontal="6dp"
+                    android:background="@color/pill_divider" />
 
-        </LinearLayout>
+                <ImageButton
+                    android:id="@+id/btnToolDone"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_editor_tool_btn"
+                    android:src="@drawable/ic_tool_check"
+                    android:scaleType="fitCenter"
+                    android:padding="10dp"
+                    app:tint="@color/accent_save"
+                    android:contentDescription="@string/editor_done" />
+
+            </LinearLayout>
+        </HorizontalScrollView>
 
         <!-- Row 2: Color Palette with Accessible 44dp Touch Containers -->
         <LinearLayout

@@ -24,7 +24,7 @@ object CurrencyRateProvider {
     private const val TTL_MS = 12L * 60L * 60L * 1000L
 
     private val client by lazy {
-        OkHttpClient.Builder()
+        com.fasha.threefingershot.HttpClients.shared.newBuilder()
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
             .callTimeout(5, TimeUnit.SECONDS)

@@ -36,8 +36,7 @@
                 android:layout_width="20dp"
                 android:layout_height="20dp"
                 android:src="@drawable/ic_scroll_stop"
-                android:tint="#FF34D399"
-                app:tint="#FF34D399"
+                app:tint="@color/accent_save"
                 android:importantForAccessibility="no"
                 android:scaleType="fitCenter" />
 
@@ -55,7 +54,7 @@
             android:layout_width="1dp"
             android:layout_height="24dp"
             android:layout_marginHorizontal="8dp"
-            android:background="#33FFFFFF" />
+            android:background="@color/pill_divider" />
 
         <!-- Red X Cancel Button (48dp touch target) -->
         <ImageButton
@@ -66,8 +65,7 @@
             android:src="@drawable/ic_close_x"
             android:scaleType="fitCenter"
             android:padding="12dp"
-            android:tint="#FFF43F5E"
-            app:tint="#FFF43F5E"
+            app:tint="@color/accent_crimson"
             android:clickable="true"
             android:focusable="true"
             android:contentDescription="@string/scroll_cancel" />

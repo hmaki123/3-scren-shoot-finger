@@ -10,7 +10,6 @@
 -keep class com.fasha.threefingershot.screenlens.SmartLensTileService { *; }
 -keep class com.fasha.threefingershot.ScreenRecorderService { *; }
 -keep class com.fasha.threefingershot.SecretCameraService { *; }
--keep class com.fasha.threefingershot.CallRecorderService { *; }
 -keep class com.fasha.threefingershot.MainActivity { *; }
 -keep class com.fasha.threefingershot.CropScreenshotActivity { *; }
 -keep class com.fasha.threefingershot.ScreenRecordPermissionActivity { *; }

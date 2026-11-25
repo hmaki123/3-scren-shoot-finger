@@ -78,6 +78,10 @@ class OppoScreenshotEffectMathTest {
         )
         assertTrue("RTL thumbnail should sit on the right half", rtlMetrics.thumbnailLeft > 540f)
         assertTrue("RTL thumbnail right edge should stay inside screen", rtlMetrics.thumbnailRight < 1080f)
+        assertTrue(
+            "Portrait thumbnail should be taller than wide",
+            (rtlMetrics.thumbnailBottom - rtlMetrics.thumbnailTop) > (rtlMetrics.thumbnailRight - rtlMetrics.thumbnailLeft)
+        )
 
         val landscapeMetrics = OppoScreenshotAnimationMath.computePreviewMetrics(
             screenW = 1576,
@@ -87,6 +91,10 @@ class OppoScreenshotEffectMathTest {
         )
         assertTrue("Landscape thumbnail top must stay on-screen", landscapeMetrics.thumbnailTop >= 0f)
         assertTrue("Landscape thumbnail bottom must stay on-screen", landscapeMetrics.thumbnailBottom <= 720f)
+        assertTrue(
+            "Landscape thumbnail should be wider than tall",
+            (landscapeMetrics.thumbnailRight - landscapeMetrics.thumbnailLeft) > (landscapeMetrics.thumbnailBottom - landscapeMetrics.thumbnailTop)
+        )
 
         for (step in 0..20) {
             val p = step / 20f

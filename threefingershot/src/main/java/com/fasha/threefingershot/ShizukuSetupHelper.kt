@@ -150,6 +150,7 @@ object ShizukuSetupHelper {
      */
     fun installApkSilently(apkFile: File, pkgName: String): Boolean {
         if (!hasShizukuPermission() || !apkFile.exists() || apkFile.length() < 100_000L) return false
+        if (!Regex("""^[a-zA-Z0-9_.]+$""").matches(pkgName)) return false
         return try {
             val method = Shizuku::class.java.getDeclaredMethod(
                 "newProcess",

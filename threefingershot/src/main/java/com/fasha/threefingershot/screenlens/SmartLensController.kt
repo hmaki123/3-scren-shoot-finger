@@ -77,22 +77,14 @@ class SmartLensController(
         if (lensStateReceiverRegistered) return
         try {
             val filter = IntentFilter(SmartLensActivity.ACTION_LENS_STATE)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                service.registerReceiver(
-                    lensStateReceiver,
-                    filter,
-                    AccessibilityHelper.PERMISSION_INTERNAL_CONTROL,
-                    null,
-                    Context.RECEIVER_NOT_EXPORTED
-                )
-            } else {
-                service.registerReceiver(
-                    lensStateReceiver,
-                    filter,
-                    AccessibilityHelper.PERMISSION_INTERNAL_CONTROL,
-                    null
-                )
-            }
+            androidx.core.content.ContextCompat.registerReceiver(
+                service,
+                lensStateReceiver,
+                filter,
+                AccessibilityHelper.PERMISSION_INTERNAL_CONTROL,
+                null,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             lensStateReceiverRegistered = true
         } catch (_: Throwable) {}
     }
@@ -101,6 +93,18 @@ class SmartLensController(
         if (!lensStateReceiverRegistered) return
         try { service.unregisterReceiver(lensStateReceiver) } catch (_: Throwable) {}
         lensStateReceiverRegistered = false
+    }
+
+    @Volatile private var lastLensLaunchElapsedMs = 0L
+
+    private fun isLensProcessAlive(): Boolean {
+        return try {
+            val am = service.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return true
+            val lensProcName = "${service.packageName}:lens"
+            am.runningAppProcesses?.any { it.processName == lensProcName } == true
+        } catch (_: Throwable) {
+            true
+        }
     }
 
     fun onLensActivityStateChanged(active: Boolean, sessionId: Long = -1L) {
@@ -123,9 +127,16 @@ class SmartLensController(
     }
 
     fun startCapture(source: String = "3-Finger Swipe Up") {
+        // Recover cleanly if `:lens` process died abnormally without sending ACTION_LENS_STATE(false)
         if ((isActive || isLensActivityVisible) && !isScrollingStep) {
-            dismiss()
-            return
+            val elapsed = SystemClock.elapsedRealtime() - lastLensLaunchElapsedMs
+            if (elapsed > 1500L && !isLensProcessAlive()) {
+                isActive = false
+                isLensActivityVisible = false
+            } else {
+                dismiss()
+                return
+            }
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             Toast.makeText(service, service.getString(R.string.lens_toast_android_11), Toast.LENGTH_SHORT).show()
@@ -134,6 +145,7 @@ class SmartLensController(
         val sessionId = sessionCounter.incrementAndGet()
         currentLensSessionId = sessionId
         isActive = true
+        lastLensLaunchElapsedMs = SystemClock.elapsedRealtime()
         onHapticPulse()
         captureAndLaunchLensActivity(source, sessionId = sessionId)
     }
@@ -237,7 +249,13 @@ class SmartLensController(
         }
         lastScreenshotRequestElapsedMs = nowElapsed
         recordSystemShotElapsedMs(nowElapsed)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            captureAndLaunchLensActivityApi30(source, retryCount, sessionId)
+        }
+    }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun captureAndLaunchLensActivityApi30(source: String, retryCount: Int, sessionId: Long) {
         val parallelHintsRef = java.util.concurrent.atomic.AtomicReference<Pair<ArrayList<String>, ArrayList<Rect>>?>(null)
         val hintsLatch = java.util.concurrent.CountDownLatch(1)
 

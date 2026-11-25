@@ -225,4 +225,22 @@ class VolumeChordDetectorTest {
         // After >4s without ACTION_UP, stale consumed state auto-recovers
         assertFalse(detector.hasActiveOrPendingState(scheduler.nowMs + 4_500L))
     }
+
+    @Test
+    fun `default comboWaitMs is reduced to 120ms for snappier volume feel`() {
+        val scheduler = FakeScheduler()
+        val singleSteps = mutableListOf<Int>()
+        val detector = VolumeChordDetector(
+            scheduleTask = scheduler.schedule,
+            cancelTask = scheduler.cancel,
+            onSingleVolumeStep = { singleSteps.add(it) },
+            onComboTriggered = { }
+        )
+
+        assertTrue(detector.onVolumeKeyEvent(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN, 0, scheduler.nowMs))
+        scheduler.advanceBy(119L)
+        assertTrue("Should still wait for second key at 119ms", singleSteps.isEmpty())
+        scheduler.advanceBy(1L)
+        assertEquals("Should fire single volume step right at 120ms", listOf(KeyEvent.KEYCODE_VOLUME_UP), singleSteps)
+    }
 }

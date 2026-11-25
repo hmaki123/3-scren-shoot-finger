@@ -2,6 +2,7 @@ package com.fasha.threefingershot
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -10,35 +11,42 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import okhttp3.CacheControl
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
+import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 /**
- * Built-in 1-tap GitHub Release self-updater.
- * Checks `releases/download/latest/version.json` (zero GitHub API rate limits on mobile CGNAT),
- * downloads the updated APK with live progress, and installs silently via Shizuku (if active)
- * or launches Android's native PackageInstaller in 1 tap.
+ * Built-in 1-tap GitHub Release self-updater with strict HTTPS/host allowlisting,
+ * optional SHA-256 digest & package-name verification, automatic cache cleanup,
+ * shared OkHttpClient, and leak-free Activity handling.
  */
 object AppUpdateHelper {
 
     private const val TAG = "AppUpdateHelper"
-    // Public releases-only mirror (contains ONLY APK + version.json, zero source code) so
-    // unauthenticated mobile devices can fetch updates while the source repo remains 100% private.
     private const val PUBLIC_RELEASES_REPO = "hmaki123/3-scren-shoot-finger-releases"
     private const val SOURCE_REPO = "hmaki123/3-scren-shoot-finger"
     private val RELEASE_REPOS = listOf(PUBLIC_RELEASES_REPO, SOURCE_REPO)
+
+    private val ALLOWED_APK_HOSTS = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "raw.githubusercontent.com"
+    )
 
     private val COMMIT_REGEX = Regex("""commit\s+`([0-9a-fA-F]{7,40})`""")
 
     data class UpdateInfo(
         val remoteSha: String,
         val builtAt: String,
-        val apkUrl: String
+        val apkUrl: String,
+        val sha256: String = "",
+        val versionCode: Long = 0L
     )
 
     sealed class CheckOutcome {
@@ -47,14 +55,15 @@ object AppUpdateHelper {
         object Failed : CheckOutcome()
     }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val worker by lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "AppUpdateWorker").apply { isDaemon = true }
+        }
+    }
+    private val httpClient by lazy {
+        HttpClients.newBuilder(connectTimeoutSec = 15L, readTimeoutSec = 60L).build()
+    }
 
     @Volatile private var lastCheckElapsedMs = 0L
     @Volatile private var cachedUpdate: UpdateInfo? = null
@@ -62,11 +71,89 @@ object AppUpdateHelper {
         private set
     @Volatile private var pendingInstallFile: File? = null
 
+    /** Strictly validates that an update download URL uses HTTPS on an official GitHub host. */
+    fun isTrustedApkUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        return try {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme?.lowercase()
+            val host = uri.host?.lowercase()
+            scheme == "https" && host != null && host in ALLOWED_APK_HOSTS
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Computes lowercase hex SHA-256 of a file in streaming 64 KB chunks. */
+    fun computeSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Evaluates whether a remote release is strictly newer (guards against downgrade loops). */
+    fun isRemoteUpdateNewer(
+        remoteSha: String,
+        remoteVersionCode: Long,
+        localSha: String,
+        localVersionCode: Long
+    ): Boolean {
+        if (remoteSha.isBlank()) return false
+        if (remoteSha.equals(localSha, ignoreCase = true)) return false
+        if (remoteVersionCode > 0L && localVersionCode > 0L) {
+            return remoteVersionCode > localVersionCode
+        }
+        return true
+    }
+
     fun getLocalCommitSha(context: Context): String {
         return try {
             context.getString(R.string.build_git_sha).trim().lowercase()
         } catch (_: Throwable) {
             "local"
+        }
+    }
+
+    private fun getLocalVersionCode(context: Context): Long {
+        return try {
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            pkgInfo.longVersionCode
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    /** Deletes stale cached update APKs once the app has restarted or when idle. */
+    fun cleanupStaleApks(context: Context) {
+        if (isDownloading || pendingInstallFile != null) return
+        val appCtx = context.applicationContext
+        worker.execute {
+            try {
+                val updatesDir = File(appCtx.cacheDir, "updates")
+                if (updatesDir.exists()) {
+                    updatesDir.listFiles()?.forEach { f ->
+                        if (f != pendingInstallFile) {
+                            try { f.delete() } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -85,10 +172,14 @@ object AppUpdateHelper {
         force: Boolean = false,
         onResult: (CheckOutcome) -> Unit
     ) {
-        val localSha = getLocalCommitSha(context)
+        val appCtx = context.applicationContext
+        val localSha = getLocalCommitSha(appCtx)
+        val localVer = getLocalVersionCode(appCtx)
         val now = android.os.SystemClock.elapsedRealtime()
         if (!force && lastCheckElapsedMs > 0L && now - lastCheckElapsedMs < 15_000L) {
-            val existing = cachedUpdate?.takeIf { !it.remoteSha.equals(localSha, ignoreCase = true) }
+            val existing = cachedUpdate?.takeIf {
+                isRemoteUpdateNewer(it.remoteSha, it.versionCode, localSha, localVer)
+            }
             onResult(if (existing != null) CheckOutcome.UpdateAvailable(existing) else CheckOutcome.UpToDate)
             return
         }
@@ -100,8 +191,7 @@ object AppUpdateHelper {
                 return@execute
             }
             lastCheckElapsedMs = android.os.SystemClock.elapsedRealtime()
-            val isNewer = remote.remoteSha.isNotEmpty() &&
-                !remote.remoteSha.equals(localSha, ignoreCase = true)
+            val isNewer = isRemoteUpdateNewer(remote.remoteSha, remote.versionCode, localSha, localVer)
             val outcome = if (isNewer) {
                 cachedUpdate = remote
                 CheckOutcome.UpdateAvailable(remote)
@@ -115,14 +205,13 @@ object AppUpdateHelper {
 
     private fun fetchRemoteVersionInfo(): UpdateInfo? {
         for (repo in RELEASE_REPOS) {
-            val defaultApkUrl = "https://github.com/$repo/releases/download/latest/ThreeFingerShot-debug.apk"
+            val defaultApkUrl = "https://github.com/$repo/releases/download/latest/ThreeFingerShot-release.apk"
             val versionJsonUrls = listOf(
                 "https://github.com/$repo/releases/download/latest/version.json",
                 "https://raw.githubusercontent.com/$repo/main/version.json"
             )
             val releaseApiUrl = "https://api.github.com/repos/$repo/releases/tags/latest"
 
-            // 1. Primary CDN endpoints (version.json in release assets / raw CDN — zero GitHub API rate limit!)
             for (versionJsonUrl in versionJsonUrls) {
                 try {
                     val req = Request.Builder()
@@ -138,8 +227,10 @@ object AppUpdateHelper {
                                 val sha = json.optString("sha").trim().lowercase().take(7)
                                 val builtAt = json.optString("built_at").trim()
                                 val apkUrl = json.optString("apk_url").trim().ifEmpty { defaultApkUrl }
-                                if (sha.length == 7) {
-                                    return UpdateInfo(sha, builtAt, apkUrl)
+                                val sha256 = json.optString("sha256").trim().lowercase()
+                                val versionCode = json.optLong("version_code", 0L)
+                                if (sha.length == 7 && isTrustedApkUrl(apkUrl)) {
+                                    return UpdateInfo(sha, builtAt, apkUrl, sha256, versionCode)
                                 }
                             }
                         }
@@ -149,7 +240,6 @@ object AppUpdateHelper {
                 }
             }
 
-            // 2. Fallback to GitHub Releases REST API
             try {
                 val req = Request.Builder()
                     .url(releaseApiUrl)
@@ -178,7 +268,9 @@ object AppUpdateHelper {
                                         }
                                     }
                                 }
-                                return UpdateInfo(sha, "", apkUrl)
+                                if (isTrustedApkUrl(apkUrl)) {
+                                    return UpdateInfo(sha, "", apkUrl)
+                                }
                             }
                         }
                     }
@@ -198,8 +290,14 @@ object AppUpdateHelper {
         onError: () -> Unit
     ) {
         if (isDownloading) return
+        if (!isTrustedApkUrl(updateInfo.apkUrl)) {
+            Log.e(TAG, "Rejected untrusted APK URL: ${updateInfo.apkUrl}")
+            onError()
+            return
+        }
         isDownloading = true
         val appCtx = context.applicationContext
+        val uiCtxRef = WeakReference(context)
 
         worker.execute {
             try {
@@ -215,6 +313,10 @@ object AppUpdateHelper {
 
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                    val finalUrl = resp.request.url.toString()
+                    if (!isTrustedApkUrl(finalUrl)) {
+                        throw SecurityException("Redirected to untrusted APK host: $finalUrl")
+                    }
                     val body = resp.body ?: throw IllegalStateException("Empty APK body")
                     val totalBytes = body.contentLength()
                     var downloaded = 0L
@@ -244,10 +346,10 @@ object AppUpdateHelper {
                     }
                 }
 
-                // Verify valid ZIP/APK header ("PK\x03\x04") and minimum realistic size (>1 MB)
-                if (!isValidApkFile(partFile)) {
+                // Verify ZIP/APK header, packageName match, and SHA-256 (when provided in version.json)
+                if (!isValidApkFile(appCtx, partFile, updateInfo.sha256)) {
                     try { partFile.delete() } catch (_: Throwable) {}
-                    throw IllegalStateException("Invalid APK file")
+                    throw SecurityException("APK integrity/package verification failed")
                 }
 
                 try { finalApk.delete() } catch (_: Throwable) {}
@@ -260,13 +362,14 @@ object AppUpdateHelper {
                 mainHandler.post { onInstalling(useSilentShizuku) }
 
                 if (useSilentShizuku && ShizukuSetupHelper.installApkSilently(finalApk, appCtx.packageName)) {
+                    try { finalApk.delete() } catch (_: Throwable) {}
                     isDownloading = false
                     return@execute
                 }
 
                 isDownloading = false
                 mainHandler.post {
-                    launchPackageInstaller(context, finalApk)
+                    launchPackageInstaller(uiCtxRef.get() ?: appCtx, finalApk)
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "Update download/install failed", t)
@@ -276,18 +379,44 @@ object AppUpdateHelper {
         }
     }
 
-    private fun isValidApkFile(file: File): Boolean {
+    private fun isValidApkFile(context: Context, file: File, expectedSha256: String): Boolean {
         if (!file.exists() || file.length() < 1_000_000L) return false
-        return try {
+        try {
             val magic = ByteArray(4)
             val read = file.inputStream().use { it.read(magic) }
-            read == 4 &&
+            val validZip = read == 4 &&
                 magic[0] == 0x50.toByte() &&
                 magic[1] == 0x4B.toByte() &&
                 magic[2] == 0x03.toByte() &&
                 magic[3] == 0x04.toByte()
-        } catch (_: Throwable) {
-            false
+            if (!validZip) return false
+
+            if (expectedSha256.length == 64) {
+                val actualSha256 = computeSha256(file)
+                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                    Log.e(TAG, "APK SHA-256 mismatch! expected=$expectedSha256 actual=$actualSha256")
+                    return false
+                }
+            }
+
+            // Confirm the downloaded APK actually belongs to our own applicationId
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageArchiveInfo(
+                    file.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+            }
+            if (archiveInfo == null || archiveInfo.packageName != context.packageName) {
+                Log.e(TAG, "APK package mismatch: ${archiveInfo?.packageName} != ${context.packageName}")
+                return false
+            }
+            return true
+        } catch (t: Throwable) {
+            Log.e(TAG, "APK validation error", t)
+            return false
         }
     }
 
@@ -297,14 +426,14 @@ object AppUpdateHelper {
             pendingInstallFile = null
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()) {
+        if (context.packageManager.canRequestPackageInstalls()) {
             pendingInstallFile = null
             launchPackageInstaller(context, pending)
         }
     }
 
     private fun launchPackageInstaller(context: Context, apkFile: File) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+        if (!context.packageManager.canRequestPackageInstalls()) {
             pendingInstallFile = apkFile
             try {
                 context.startActivity(

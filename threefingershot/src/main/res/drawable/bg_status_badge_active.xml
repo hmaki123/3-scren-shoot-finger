@@ -2,9 +2,8 @@
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <corners android:radius="24dp" />
-    <solid android:color="#0B251C" />
+    <solid android:color="@color/status_active_bg" />
     <stroke
         android:width="1dp"
-        android:color="#10B981" />
+        android:color="@color/accent_emerald" />
 </shape>
-

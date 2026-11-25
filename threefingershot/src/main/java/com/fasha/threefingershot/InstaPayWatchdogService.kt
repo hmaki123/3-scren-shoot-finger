@@ -14,9 +14,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -90,16 +87,15 @@ class InstaPayWatchdogService : Service() {
         const val EXTRA_TRIGGER_REASON = "extra_trigger_reason"
 
         private const val MAX_WATCH_DURATION_MS = 30 * 60 * 1000L // 30 minutes safety cap
-        private const val SILENT_AUDIO_CAP_MS = 3 * 60 * 1000L   // Strict 3-minute AudioTrack cap
-        private const val POLL_INTERVAL_MS = 450L
+        private const val POLL_INTERVAL_MS = 1200L
+        private const val HEARTBEAT_INTERVAL_MS = 60_000L
+        private const val USAGE_QUERY_WINDOW_MS = 60_000L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pollerThread: HandlerThread? = null
     @Volatile private var pollerHandler: Handler? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private var keepAliveAudioTrack: AudioTrack? = null
-    private val stopSilentAudioRunnable = Runnable { stopKeepAliveSilentAudio() }
 
     @Volatile private var serviceStartElapsedMs = 0L
     @Volatile private var triggerWallTime = 0L
@@ -143,7 +139,7 @@ class InstaPayWatchdogService : Service() {
                 return
             }
 
-            if (!isInstaPayStillActive()) {
+            if (!isInstaPayStillActive(usagePermissionAlreadyVerified = true)) {
                 Log.w(TAG, "InstaPay exited! Restoring 3-Finger Shot NOW...")
                 mainHandler.post { restoreAccessibilityService() }
                 return
@@ -256,9 +252,7 @@ class InstaPayWatchdogService : Service() {
                 .putBoolean(KEY_SEEN_INSTA_ACTIVE, hasSeenInstaPayActive)
                 .apply()
 
-            // Start strictly capped 3-minute keep-alive ONLY when Usage Access is granted and a fresh session starts
             if (hasUsage) {
-                startKeepAliveSilentAudioOnce()
                 scheduleNextHeartbeat()
             }
 
@@ -302,56 +296,6 @@ class InstaPayWatchdogService : Service() {
         poller.removeCallbacks(checkRunnable)
         poller.post(checkRunnable)
         return START_STICKY
-    }
-
-    /**
-     * Bounded zero-volume 48kHz static AudioTrack active ONLY once per session (<= 3 min strict cap)
-     * so Transsion's Usf_Hiber never freezes :watchdog mid-session, and NEVER reset by heartbeats.
-     */
-    private fun startKeepAliveSilentAudioOnce() {
-        stopKeepAliveSilentAudio()
-        mainHandler.postDelayed(stopSilentAudioRunnable, SILENT_AUDIO_CAP_MS)
-        try {
-            val sampleRate = 48000
-            val numFrames = sampleRate / 2
-            val byteCount = numFrames * 4
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                        .build()
-                )
-                .setBufferSizeInBytes(byteCount)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
-                .build()
-            val silence = ByteArray(byteCount)
-            track.write(silence, 0, silence.size)
-            track.setLoopPoints(0, numFrames, -1)
-            track.setVolume(0f)
-            track.play()
-            keepAliveAudioTrack = track
-        } catch (e: Exception) {
-            Log.w(TAG, "Watchdog silent keep-alive unavailable: ${e.message}")
-            stopKeepAliveSilentAudio()
-        }
-    }
-
-    private fun stopKeepAliveSilentAudio() {
-        mainHandler.removeCallbacks(stopSilentAudioRunnable)
-        val track = keepAliveAudioTrack ?: return
-        keepAliveAudioTrack = null
-        try { track.pause() } catch (_: Exception) {}
-        try { track.stop() } catch (_: Exception) {}
-        try { track.release() } catch (_: Exception) {}
     }
 
     private fun acquireRestoreWakeLock() {
@@ -533,20 +477,12 @@ class InstaPayWatchdogService : Service() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            // Schedule 25s heartbeat while screen is ON
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    SystemClock.elapsedRealtime() + 25_000L,
-                    pi
-                )
-            } else {
-                am.set(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    SystemClock.elapsedRealtime() + 25_000L,
-                    pi
-                )
-            }
+            // Schedule 60s non-wakeup heartbeat while screen is ON
+            am.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME,
+                SystemClock.elapsedRealtime() + HEARTBEAT_INTERVAL_MS,
+                pi
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Heartbeat schedule warning: ${e.message}")
         }
@@ -578,7 +514,6 @@ class InstaPayWatchdogService : Service() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     pollerHandler?.removeCallbacks(checkRunnable)
-                    stopKeepAliveSilentAudio()
                     cancelHeartbeat()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
@@ -678,8 +613,8 @@ class InstaPayWatchdogService : Service() {
      * Bounded rolling UsageEvents scan (capped to recent 3 minutes max so Binder cost stays minimal)
      * with per-activity reference counting so Activity recreations never trigger premature restores.
      */
-    private fun isInstaPayStillActive(): Boolean {
-        if (!AccessibilityHelper.hasUsageStatsPermission(this)) {
+    private fun isInstaPayStillActive(usagePermissionAlreadyVerified: Boolean = false): Boolean {
+        if (!usagePermissionAlreadyVerified && !AccessibilityHelper.hasUsageStatsPermission(this)) {
             return true
         }
 
@@ -689,7 +624,7 @@ class InstaPayWatchdogService : Service() {
             val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return true
 
             val queryStart = (triggerWallTime - 10_000L)
-                .coerceAtLeast(now - 3 * 60_000L)
+                .coerceAtLeast(now - USAGE_QUERY_WINDOW_MS)
                 .coerceAtMost(now)
 
             val events = usm.queryEvents(queryStart, now)
@@ -913,7 +848,6 @@ class InstaPayWatchdogService : Service() {
             } catch (_: Exception) {}
             receiversRegistered = false
         }
-        stopKeepAliveSilentAudio()
         releaseWakeLock()
     }
 

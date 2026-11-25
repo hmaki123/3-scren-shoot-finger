@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Debug APK
+    name: Test, Lint & Build Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -32,17 +32,27 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        run: gradle :threefingershot:assembleDebug -PgitCommitSha="${GITHUB_SHA::7}" --stacktrace
+      - name: Run Unit Tests
+        run: gradle :threefingershot:testDebugUnitTest --stacktrace
 
-      - name: Prepare APK file
-        run: cp threefingershot/build/outputs/apk/debug/threefingershot-debug.apk ThreeFingerShot-debug.apk
+      - name: Build Release APK
+        run: |
+          VERSION_CODE=$(( $(date -u +%s) / 60 ))
+          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          gradle :threefingershot:assembleRelease -PgitCommitSha="${GITHUB_SHA::7}" -PappVersionCode="${VERSION_CODE}" --stacktrace
+
+      - name: Prepare Release APK & Checksum
+        run: |
+          cp threefingershot/build/outputs/apk/release/threefingershot-release.apk ThreeFingerShot-release.apk
+          APK_SHA256="$(sha256sum ThreeFingerShot-release.apk | awk '{print $1}')"
+          echo "APK_SHA256=${APK_SHA256}" >> "$GITHUB_ENV"
+          ls -lh ThreeFingerShot-release.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ThreeFingerShot-debug-apk
-          path: ThreeFingerShot-debug.apk
+          name: ThreeFingerShot-release-apk
+          path: ThreeFingerShot-release.apk
           retention-days: 30
 
       - name: Publish APK to Latest Release
@@ -53,27 +63,30 @@ jobs:
           TAG="latest"
           COMMIT_SHORT="${GITHUB_SHA::7}"
           BUILD_TIME="$(date -u +"%Y-%m-%d %H:%M UTC")"
-          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/ThreeFingerShot-debug.apk"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/ThreeFingerShot-release.apk"
           cat <<EOF > version.json
           {
             "sha": "${COMMIT_SHORT}",
+            "version_code": ${VERSION_CODE},
+            "sha256": "${APK_SHA256}",
             "built_at": "${BUILD_TIME}",
             "apk_url": "${APK_URL}"
           }
           EOF
           NOTES=$(cat <<EOF
-          Automatic debug APK build from commit \`${COMMIT_SHORT}\` on \`${GITHUB_REF_NAME}\`.
+          Automatic signed R8-optimized release APK build from commit \`${COMMIT_SHORT}\` on \`${GITHUB_REF_NAME}\`.
           Built at: ${BUILD_TIME}
+          SHA-256: \`${APK_SHA256}\`
 
-          Tap **ThreeFingerShot-debug.apk** below on your Android phone to download and install.
+          Tap **ThreeFingerShot-release.apk** below on your Android phone to download and install.
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" ThreeFingerShot-debug.apk --clobber
+            gh release upload "$TAG" ThreeFingerShot-release.apk --clobber
             gh release upload "$TAG" version.json --clobber
             gh release edit "$TAG" --notes "$NOTES"
           else
-            gh release create "$TAG" ThreeFingerShot-debug.apk version.json \
+            gh release create "$TAG" ThreeFingerShot-release.apk version.json \
               --target "$GITHUB_SHA" \
               --title "Latest APK Build" \
               --notes "$NOTES"
@@ -92,21 +105,23 @@ jobs:
           TAG="latest"
           COMMIT_SHORT="${GITHUB_SHA::7}"
           BUILD_TIME="$(date -u +"%Y-%m-%d %H:%M UTC")"
-          PUBLIC_APK_URL="https://github.com/${PUBLIC_REPO}/releases/download/${TAG}/ThreeFingerShot-debug.apk"
+          PUBLIC_APK_URL="https://github.com/${PUBLIC_REPO}/releases/download/${TAG}/ThreeFingerShot-release.apk"
           cat <<EOF > version-public.json
           {
             "sha": "${COMMIT_SHORT}",
+            "version_code": ${VERSION_CODE},
+            "sha256": "${APK_SHA256}",
             "built_at": "${BUILD_TIME}",
             "apk_url": "${PUBLIC_APK_URL}"
           }
           EOF
           cp version-public.json version.json
-          NOTES="Automatic debug APK build from commit \`${COMMIT_SHORT}\` (${BUILD_TIME})."
+          NOTES="Automatic signed R8-optimized release APK build from commit \`${COMMIT_SHORT}\` (${BUILD_TIME}). SHA-256: \`${APK_SHA256}\`"
           if gh release view "$TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" ThreeFingerShot-debug.apk version.json --repo "$PUBLIC_REPO" --clobber
+            gh release upload "$TAG" ThreeFingerShot-release.apk version.json --repo "$PUBLIC_REPO" --clobber
             gh release edit "$TAG" --repo "$PUBLIC_REPO" --notes "$NOTES"
           else
-            gh release create "$TAG" ThreeFingerShot-debug.apk version.json \
+            gh release create "$TAG" ThreeFingerShot-release.apk version.json \
               --repo "$PUBLIC_REPO" \
               --title "Latest APK Build" \
               --notes "$NOTES"
