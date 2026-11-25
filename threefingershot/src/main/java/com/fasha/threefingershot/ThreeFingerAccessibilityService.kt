@@ -216,6 +216,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private val scrollBitmaps = mutableListOf<Bitmap>()
     @Volatile private var conveyorFailureCount = 0
     @Volatile private var scrollSessionToken = 0L
+    @Volatile private var pendingScrollFinishToastResId = 0
 
     // ── Cross-process Secret Camera (:camera) state ──
     @Volatile private var isSecretCameraRecording = false
@@ -3930,6 +3931,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val session = ++scrollSessionToken
         isScrollCapturing = true
         isScrollActive = true
+        pendingScrollFinishToastResId = 0
         consecutiveIdenticalFrames = 0
         scrollRateLimitRetries = 0
         estimatedScrollHeight = initialBitmap.height
@@ -4006,8 +4008,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Human-like slow, calm, steady downward glide
-     * Performs a discrete gentle swipe, then lifts touch so Android NEVER stretches into overscroll.
+     * Controlled zero-fling downward scroll step:
+     * Phase 1 glides ~28% of screen height, then Phase 2 holds the finger stationary for 95ms before
+     * lifting so Android's VelocityTracker drops to ~0 px/s (zero runaway fling + zero overscroll stretch).
      */
     private fun handleConveyorTransientFailure(reason: String, session: Long) {
         if (scrollSessionToken != session) return
@@ -4044,30 +4047,62 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val midX = (screenWInt / 2).toFloat()
         val screenH = screenHInt.toFloat()
 
-        // Snappy, controlled swipe: ~25% of screen height (~38% faster long capture while well inside 45% stitch window!)
-        val startY = screenH * 0.65f
-        val endY = screenH * 0.40f
-        val durationMs = 285L
+        // Controlled ~28% drag followed by 95ms stationary hold so VelocityTracker = 0 at finger lift
+        val startY = screenH * 0.66f
+        val endY = screenH * 0.38f
+        val dragDurationMs = 240L
+        val holdDurationMs = 95L
 
-        val path = Path().apply {
+        val dragPath = Path().apply {
             moveTo(midX, startY)
             lineTo(midX, endY)
         }
 
-        // willContinue = false ensures finger lifts so Android NEVER gets stuck in EdgeEffect overscroll stretch!
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs, false)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val dragStroke = GestureDescription.StrokeDescription(dragPath, 0L, dragDurationMs, true)
+        val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
 
-        val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+        val dispatched = dispatchGesture(dragGesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 if (scrollSessionToken != session || !isScrollCapturing || !isScrollActive) return
 
-                // Wait 90ms for scroll inertia to settle cleanly before capturing frame
-                handler.postDelayed({
-                    if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
-                        captureConveyorFrame(session)
-                    }
-                }, 90L)
+                val holdPath = Path().apply {
+                    moveTo(midX, endY)
+                    lineTo(midX, endY - 0.5f)
+                }
+                val releaseDispatched = try {
+                    val holdStroke = dragStroke.continueStroke(holdPath, 0L, holdDurationMs, false)
+                    val holdGesture = GestureDescription.Builder().addStroke(holdStroke).build()
+                    dispatchGesture(holdGesture, object : GestureResultCallback() {
+                        override fun onCompleted(gd: GestureDescription?) {
+                            if (scrollSessionToken != session || !isScrollCapturing || !isScrollActive) return
+                            handler.postDelayed({
+                                if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                                    captureConveyorFrame(session)
+                                }
+                            }, 75L)
+                        }
+
+                        override fun onCancelled(gd: GestureDescription?) {
+                            if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                                handler.postDelayed({
+                                    if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                                        captureConveyorFrame(session)
+                                    }
+                                }, 90L)
+                            }
+                        }
+                    }, null)
+                } catch (_: Exception) {
+                    false
+                }
+
+                if (!releaseDispatched && scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                    handler.postDelayed({
+                        if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                            captureConveyorFrame(session)
+                        }
+                    }, 110L)
+                }
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
@@ -4139,7 +4174,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                             val (scrollDelta, nearlyIdentical) = try {
                                 if (lastBmp != null && !lastBmp.isRecycled) {
                                     val delta = findScrollAmount(lastBmp, copy)
-                                    val same = delta <= 15 || isFrameNearlyIdentical(lastBmp, copy)
+                                    val same = delta <= 18 && (delta == 0 || isFrameNearlyIdentical(lastBmp, copy))
                                     delta to same
                                 } else {
                                     100 to false
@@ -4179,19 +4214,21 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                 Log.w(TAG, "Captured 2 consecutive static frames (scrollDelta=$scrollDelta) -> Reached bottom of page!")
                                 isScrollActive = false
                                 isScrollCapturing = false
+                                // Defer Toast until AFTER captureCleanFinalScrollFrame so the Toast is NEVER photographed in the image!
+                                pendingScrollFinishToastResId = R.string.toast_scroll_reached_end
                                 handler.post {
                                     if (scrollSessionToken != session) return@post
-                                    Toast.makeText(this@ThreeFingerAccessibilityService, getString(R.string.toast_scroll_reached_end), Toast.LENGTH_SHORT).show()
                                     finishScrollCapture(session)
                                 }
                                 return
                             }
                             if (reachedMaxPages) {
+                                isScrollActive = false
+                                isScrollCapturing = false
+                                pendingScrollFinishToastResId = R.string.toast_scroll_max_length
                                 handler.post {
-                                    if (scrollSessionToken == session && isScrollCapturing) {
-                                        Toast.makeText(this@ThreeFingerAccessibilityService, getString(R.string.toast_scroll_max_length), Toast.LENGTH_SHORT).show()
-                                        finishScrollCapture(session)
-                                    }
+                                    if (scrollSessionToken != session) return@post
+                                    finishScrollCapture(session)
                                 }
                                 return
                             }
@@ -4227,47 +4264,62 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         )
     }
 
+    /**
+     * Dark-mode-safe static frame check: requires BOTH low average diff AND < 1.8% of sampled
+     * pixels exhibiting high contrast change (> 52 RGB units), so dark UIs (e.g. Obsidian cards
+     * where 88% of background pixels match) are NEVER mistaken for static when text/icons scrolled.
+     */
     private fun isFrameNearlyIdentical(b1: Bitmap, b2: Bitmap): Boolean {
         if (b1.width != b2.width || b1.height != b2.height) return false
         val width = b1.width
         val height = b1.height
 
         val sampleL = (width * 0.15f).toInt()
-        val sampleW = (width * 0.70f).toInt()
-        val topMargin = (height * 0.28f).toInt()
-        val bottomMargin = (height * 0.55f).toInt()
+        val sampleW = (width * 0.70f).toInt().coerceAtMost(width - sampleL).coerceAtLeast(8)
+        val topMargin = (height * 0.22f).toInt()
+        val bottomMargin = (height * 0.72f).toInt()
 
         val row1 = IntArray(sampleW)
         val row2 = IntArray(sampleW)
 
-        var minAvg = Long.MAX_VALUE
+        var bestAvg = Long.MAX_VALUE
+        var bestChangedPermille = Long.MAX_VALUE
         for (dy in -6..6 step 3) {
             var diff = 0L
-            var samples = 0
-            for (y in topMargin until bottomMargin step 8) {
+            var samples = 0L
+            var changedCount = 0L
+            for (y in topMargin until bottomMargin step 6) {
                 val y2 = y + dy
                 if (y2 in 0 until height) {
                     b1.getPixels(row1, 0, sampleW, sampleL, y, sampleW, 1)
                     b2.getPixels(row2, 0, sampleW, sampleL, y2, sampleW, 1)
-                    for (x in 0 until sampleW step 8) {
+                    for (x in 0 until sampleW step 6) {
                         val p1 = row1[x]
                         val p2 = row2[x]
-                        diff += abs(Color.red(p1) - Color.red(p2)) +
-                                abs(Color.green(p1) - Color.green(p2)) +
-                                abs(Color.blue(p1) - Color.blue(p2))
+                        val pxDiff = abs(Color.red(p1) - Color.red(p2)) +
+                            abs(Color.green(p1) - Color.green(p2)) +
+                            abs(Color.blue(p1) - Color.blue(p2))
+                        diff += pxDiff
+                        if (pxDiff > 52) changedCount++
                         samples++
                     }
                 }
             }
-            val avg = diff / samples.coerceAtLeast(1)
-            if (avg < minAvg) minAvg = avg
+            val safeSamples = samples.coerceAtLeast(1L)
+            val avg = diff / safeSamples
+            val changedPermille = (changedCount * 1000L) / safeSamples
+            if (changedPermille < bestChangedPermille || (changedPermille == bestChangedPermille && avg < bestAvg)) {
+                bestChangedPermille = changedPermille
+                bestAvg = avg
+            }
         }
-        return minAvg < 24L
+        return bestAvg < 13L && bestChangedPermille < 18L
     }
 
     private fun isSameScrollPosition(b1: Bitmap, b2: Bitmap): Boolean {
+        if (isFrameNearlyIdentical(b1, b2)) return true
         val s = findScrollAmount(b1, b2)
-        return s <= 15 || isFrameNearlyIdentical(b1, b2)
+        return s in 1..18
     }
     private fun hideAndRemoveScrollBottomBar() {
         val bar = captureBottomBarView ?: return
@@ -4325,19 +4377,20 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
                     if (cleanCopy != null) {
                         synchronized(scrollBitmapLock) {
-                            while (scrollBitmaps.isNotEmpty()) {
-                                val last = scrollBitmaps.last()
-                                if (isSameScrollPosition(last, cleanCopy)) {
-                                    Log.w(TAG, "Pruning trailing bottom frame from scrollBitmaps before final stitch")
+                            if (scrollBitmaps.size == 1 && isSameScrollPosition(scrollBitmaps[0], cleanCopy)) {
+                                // Page never scrolled; initial frame [0] was captured before the Stop bar appeared
+                                try { cleanCopy.recycle() } catch (_: Exception) {}
+                            } else {
+                                // Replace ONLY trailing frames at the same bottom scroll position; NEVER prune scrollBitmaps[0]!
+                                while (scrollBitmaps.size > 1 && isSameScrollPosition(scrollBitmaps.last(), cleanCopy)) {
+                                    Log.w(TAG, "Replacing trailing bottom frame with clean bar-free final frame")
                                     val old = scrollBitmaps.removeAt(scrollBitmaps.size - 1)
                                     try { old.recycle() } catch (_: Exception) {}
-                                } else {
-                                    break
                                 }
+                                scrollBitmaps.add(cleanCopy)
                             }
-                            scrollBitmaps.add(cleanCopy)
                         }
-                        Log.w(TAG, "Clean final frame added - total frames to stitch: ${scrollBitmaps.size}")
+                        Log.w(TAG, "Clean final frame processed - total frames to stitch: ${scrollBitmaps.size}")
                         processAndStitchFrames(session)
                     } else if (retriesLeft > 0) {
                         handler.postDelayed({ captureCleanFinalScrollFrame(retriesLeft - 1, session) }, 220L)
@@ -4403,6 +4456,13 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     private fun processAndStitchFrames(session: Long) {
         if (scrollSessionToken != session) return
+        val pendingToastRes = pendingScrollFinishToastResId
+        pendingScrollFinishToastResId = 0
+        if (pendingToastRes != 0) {
+            handler.post {
+                Toast.makeText(this@ThreeFingerAccessibilityService, getString(pendingToastRes), Toast.LENGTH_SHORT).show()
+            }
+        }
         val safetyWatchdog = Runnable {
             Log.w(TAG, "Safety watchdog: Releasing scroll touch blockers")
             removeScrollTouchBlockers()
@@ -4491,6 +4551,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     private fun cancelScrollCapture() {
         scrollSessionToken++
+        pendingScrollFinishToastResId = 0
         isScrollCapturing = false
         isScrollActive = false
         conveyorFailureCount = 0
@@ -4514,8 +4575,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Universal Scroll Detection that works in WhatsApp, Gallery, Chrome, Settings, etc.
-     * Bulk-reads pixel strips in 2 JNI calls total (instead of ~9,900 per-row JNI calls).
+     * Universal Scroll Detection that works across Dark Mode & Light Mode (WhatsApp, Settings,
+     * Obsidian card UIs, Chrome, etc.):
+     * - Bulk-reads pixel strips in 2 JNI calls total.
+     * - Uses contrast-aware static check so dark card backgrounds never look static when text moved.
+     * - Automatically selects the highest-texture anchor band (text/icons/borders) in [0.56H..0.78H]
+     *   with fallback to [0.36H..0.58H] so blank card gaps never cause false zero shifts.
      */
     private fun findScrollAmount(topBmp: Bitmap, bottomBmp: Bitmap): Int {
         if (topBmp.width != bottomBmp.width || topBmp.height != bottomBmp.height) return 0
@@ -4525,27 +4590,26 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
         val sampleL = (width * 0.15f).toInt()
         val sampleW = (width * 0.70f).toInt().coerceAtMost(width - sampleL).coerceAtLeast(8)
-        val checkTop = (height * 0.28f).toInt()
-        val checkBottom = (height * 0.52f).toInt()
 
-        val maxS = (height * 0.45f).toInt()
-        val blockH = (height * 0.08f).toInt().coerceIn(60, 140).coerceAtMost(height - 1)
-        val refY = ((height * 0.18f).toInt() + maxS).coerceAtMost((height * 0.65f).toInt()).coerceAtMost(height - blockH)
-
-        val minY = minOf((checkTop - 12).coerceAtLeast(0), (refY - maxS).coerceAtLeast(0))
-        val maxY = maxOf((checkBottom + 12).coerceAtMost(height), (refY + blockH).coerceAtMost(height))
+        val minY = (height * 0.14f).toInt().coerceAtLeast(0)
+        val maxY = (height * 0.78f).toInt().coerceAtMost(height)
         val stripH = (maxY - minY).coerceAtLeast(1)
+        if (stripH < 100) return 0
 
         val topStrip = IntArray(stripH * sampleW)
         val bottomStrip = IntArray(stripH * sampleW)
         topBmp.getPixels(topStrip, 0, sampleW, sampleL, minY, sampleW, stripH)
         bottomBmp.getPixels(bottomStrip, 0, sampleW, sampleL, minY, sampleW, stripH)
 
-        // 1. Static / Bottom check in pure memory
-        var bestStaticDiff = Long.MAX_VALUE
-        for (dy in -12..12 step 3) {
+        // 1. Dark-mode-safe static check: only return 0 when BOTH mean diff AND high-contrast pixel ratio are tiny
+        val checkTop = (height * 0.24f).toInt().coerceAtLeast(minY)
+        val checkBottom = (height * 0.68f).toInt().coerceAtMost(maxY)
+        var bestStaticAvg = Long.MAX_VALUE
+        var bestStaticChangedPermille = Long.MAX_VALUE
+        for (dy in -8..8 step 4) {
             var diff = 0L
-            var cnt = 0
+            var cnt = 0L
+            var changed = 0L
             for (y in checkTop until checkBottom step 6) {
                 val y2 = y + dy
                 if (y in minY until maxY && y2 in minY until maxY) {
@@ -4554,81 +4618,152 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     for (x in 0 until sampleW step 8) {
                         val p1 = topStrip[off1 + x]
                         val p2 = bottomStrip[off2 + x]
-                        diff += abs(((p1 shr 16) and 0xFF) - ((p2 shr 16) and 0xFF)) +
-                                abs(((p1 shr 8) and 0xFF) - ((p2 shr 8) and 0xFF)) +
-                                abs((p1 and 0xFF) - (p2 and 0xFF))
+                        val pxDiff = abs(((p1 shr 16) and 0xFF) - ((p2 shr 16) and 0xFF)) +
+                            abs(((p1 shr 8) and 0xFF) - ((p2 shr 8) and 0xFF)) +
+                            abs((p1 and 0xFF) - (p2 and 0xFF))
+                        diff += pxDiff
+                        if (pxDiff > 52) changed++
                         cnt++
                     }
                 }
             }
-            val avg = diff / cnt.coerceAtLeast(1)
-            if (avg < bestStaticDiff) bestStaticDiff = avg
+            val safeCnt = cnt.coerceAtLeast(1L)
+            val avg = diff / safeCnt
+            val permille = (changed * 1000L) / safeCnt
+            if (permille < bestStaticChangedPermille || (permille == bestStaticChangedPermille && avg < bestStaticAvg)) {
+                bestStaticChangedPermille = permille
+                bestStaticAvg = avg
+            }
         }
 
-        if (bestStaticDiff < 22L) {
+        if (bestStaticAvg < 12L && bestStaticChangedPermille < 16L) {
             return 0
         }
 
-        // 2. Real scroll amount search: Pass 1 coarse (step = 4 px), Pass 2 fine (step = 1 px)
-        var bestS = 0
-        var bestScore = Long.MAX_VALUE
-        var s = 0
-        while (s <= maxS) {
-            val candY = refY - s
-            if (candY >= minY && candY + blockH <= maxY) {
-                var score = 0L
-                for (r in 0 until blockH step 3) {
-                    val off1 = (refY + r - minY) * sampleW
-                    val off2 = (candY + r - minY) * sampleW
-                    for (x in 0 until sampleW step 6) {
-                        val p1 = topStrip[off1 + x]
-                        val p2 = bottomStrip[off2 + x]
-                        score += abs(((p1 shr 16) and 0xFF) - ((p2 shr 16) and 0xFF)) +
-                                 abs(((p1 shr 8) and 0xFF) - ((p2 shr 8) and 0xFF)) +
-                                 abs((p1 and 0xFF) - (p2 and 0xFF))
+        val blockH = (height * 0.075f).toInt().coerceIn(56, 136).coerceAtMost((stripH / 2).coerceAtLeast(24))
+        val maxAllowedShift = (height * 0.62f).toInt()
+
+        fun matchAnchorZone(zoneStartY: Int, zoneEndY: Int): Int {
+            val startCandY = zoneStartY.coerceAtLeast(minY + 24)
+            val endCandY = (zoneEndY - blockH).coerceAtMost(maxY - blockH)
+            if (startCandY > endCandY) return 0
+
+            // Pick the anchor band in topStrip with the richest text/icon/edge texture
+            var refY = endCandY
+            var bestEnergy = -1L
+            var candRefY = startCandY
+            while (candRefY <= endCandY) {
+                var energy = 0L
+                for (r in 2 until blockH step 4) {
+                    val rowOff = (candRefY + r - minY) * sampleW
+                    val prevRowOff = (candRefY + r - 2 - minY) * sampleW
+                    for (x in 4 until sampleW step 8) {
+                        val p = topStrip[rowOff + x]
+                        val pLeft = topStrip[rowOff + x - 4]
+                        val pUp = topStrip[prevRowOff + x]
+                        energy += abs(((p shr 16) and 0xFF) - ((pLeft shr 16) and 0xFF)) +
+                            abs(((p shr 8) and 0xFF) - ((pLeft shr 8) and 0xFF)) +
+                            abs((p and 0xFF) - (pLeft and 0xFF)) +
+                            abs(((p shr 16) and 0xFF) - ((pUp shr 16) and 0xFF)) +
+                            abs(((p shr 8) and 0xFF) - ((pUp shr 8) and 0xFF)) +
+                            abs((p and 0xFF) - (pUp and 0xFF))
                     }
                 }
-                if (score < bestScore) {
-                    bestScore = score
-                    bestS = s
+                if (energy > bestEnergy) {
+                    bestEnergy = energy
+                    refY = candRefY
                 }
+                candRefY += 14
             }
-            s += 4
-        }
 
-        val fineStart = (bestS - 5).coerceAtLeast(0)
-        val fineEnd = (bestS + 5).coerceAtMost(maxS)
-        var fineBestS = bestS
-        var fineBestScore = Long.MAX_VALUE
-        var fineBestSamples = 1L
-        for (exactS in fineStart..fineEnd) {
-            val candY = refY - exactS
-            if (candY >= minY && candY + blockH <= maxY) {
-                var score = 0L
-                var sampleCount = 0L
-                for (r in 0 until blockH step 2) {
-                    val off1 = (refY + r - minY) * sampleW
-                    val off2 = (candY + r - minY) * sampleW
-                    for (x in 0 until sampleW step 4) {
-                        val p1 = topStrip[off1 + x]
-                        val p2 = bottomStrip[off2 + x]
-                        score += abs(((p1 shr 16) and 0xFF) - ((p2 shr 16) and 0xFF)) +
-                                 abs(((p1 shr 8) and 0xFF) - ((p2 shr 8) and 0xFF)) +
-                                 abs((p1 and 0xFF) - (p2 and 0xFF))
-                        sampleCount++
+            val maxS = (refY - minY).coerceAtMost(maxAllowedShift)
+            if (maxS <= 18) return 0
+
+            // Pass 1 coarse search (step = 4 px) across real positive shifts [16..maxS]
+            var bestS = 0
+            var bestScore = Long.MAX_VALUE
+            var s = 16
+            while (s <= maxS) {
+                val candY = refY - s
+                if (candY >= minY && candY + blockH <= maxY) {
+                    var score = 0L
+                    for (r in 0 until blockH step 3) {
+                        val off1 = (refY + r - minY) * sampleW
+                        val off2 = (candY + r - minY) * sampleW
+                        for (x in 0 until sampleW step 6) {
+                            val p1 = topStrip[off1 + x]
+                            val p2 = bottomStrip[off2 + x]
+                            score += abs(((p1 shr 16) and 0xFF) - ((p2 shr 16) and 0xFF)) +
+                                abs(((p1 shr 8) and 0xFF) - ((p2 shr 8) and 0xFF)) +
+                                abs((p1 and 0xFF) - (p2 and 0xFF))
+                        }
+                    }
+                    if (score < bestScore) {
+                        bestScore = score
+                        bestS = s
                     }
                 }
-                if (sampleCount > 0L && score < fineBestScore) {
-                    fineBestScore = score
-                    fineBestS = exactS
-                    fineBestSamples = sampleCount
+                s += 4
+            }
+            if (bestS <= 0) return 0
+
+            // Pass 2 fine search (step = 1 px)
+            val fineStart = (bestS - 5).coerceAtLeast(16)
+            val fineEnd = (bestS + 5).coerceAtMost(maxS)
+            var fineBestS = bestS
+            var fineBestScore = Long.MAX_VALUE
+            var fineBestSamples = 1L
+            for (exactS in fineStart..fineEnd) {
+                val candY = refY - exactS
+                if (candY >= minY && candY + blockH <= maxY) {
+                    var score = 0L
+                    var sampleCount = 0L
+                    for (r in 0 until blockH step 2) {
+                        val off1 = (refY + r - minY) * sampleW
+                        val off2 = (candY + r - minY) * sampleW
+                        for (x in 0 until sampleW step 4) {
+                            val p1 = topStrip[off1 + x]
+                            val p2 = bottomStrip[off2 + x]
+                            score += abs(((p1 shr 16) and 0xFF) - ((p2 shr 16) and 0xFF)) +
+                                abs(((p1 shr 8) and 0xFF) - ((p2 shr 8) and 0xFF)) +
+                                abs((p1 and 0xFF) - (p2 and 0xFF))
+                            sampleCount++
+                        }
+                    }
+                    if (sampleCount > 0L && score < fineBestScore) {
+                        fineBestScore = score
+                        fineBestS = exactS
+                        fineBestSamples = sampleCount
+                    }
                 }
             }
+
+            // Compare against s = 0 score on the same anchor band so uniform vertical borders cannot fake a shift
+            var zeroScore = 0L
+            var zeroSamples = 0L
+            for (r in 0 until blockH step 2) {
+                val off = (refY + r - minY) * sampleW
+                for (x in 0 until sampleW step 4) {
+                    val p1 = topStrip[off + x]
+                    val p2 = bottomStrip[off + x]
+                    zeroScore += abs(((p1 shr 16) and 0xFF) - ((p2 shr 16) and 0xFF)) +
+                        abs(((p1 shr 8) and 0xFF) - ((p2 shr 8) and 0xFF)) +
+                        abs((p1 and 0xFF) - (p2 and 0xFF))
+                    zeroSamples++
+                }
+            }
+            val avgDiff = fineBestScore / fineBestSamples.coerceAtLeast(1L)
+            val zeroAvgDiff = zeroScore / zeroSamples.coerceAtLeast(1L)
+            if (fineBestS <= 18) return 0
+            return if (avgDiff < 44L && (avgDiff + 3L < zeroAvgDiff || zeroAvgDiff >= 20L)) fineBestS else 0
         }
 
-        val avgDiff = fineBestScore / fineBestSamples.coerceAtLeast(1L)
-        if (fineBestS <= 18) return 0
-        return if (avgDiff < 45L) fineBestS else 0
+        // Primary lower-viewport anchor (handles shifts up to ~56-62% of screen height)
+        val primaryS = matchAnchorZone((height * 0.54f).toInt(), maxY)
+        if (primaryS > 18) return primaryS
+
+        // Secondary mid-viewport fallback (handles pages where lower area is blank whitespace)
+        return matchAnchorZone((height * 0.34f).toInt(), (height * 0.56f).toInt().coerceAtMost(maxY))
     }
 
     /**
@@ -4678,34 +4813,27 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val width = rawFrames[0].width
         val height = rawFrames[0].height
         val density = resources.displayMetrics.density
-        val targetCutY = (height * 0.65f).toInt()
+        val targetCutY = (height * 0.70f).toInt()
         val maxStep = (targetCutY - 50).coerceAtLeast(50)
 
-        // Single-pass deduplication + scroll amount computation (avoids redundant O(N^2) scans)
+        // Non-destructive single-pass scroll computation: NEVER drops frame[0] or earlier valid scrolled frames!
         val frames = mutableListOf<Bitmap>()
         val scrollAmounts = mutableListOf<Int>()
         frames.add(rawFrames[0])
 
         for (i in 1 until rawFrames.size) {
             val candidate = rawFrames[i]
+            val isFinalCleanFrame = (i == rawFrames.lastIndex)
             val s = findScrollAmount(frames.last(), candidate)
-            if (s <= 18) {
-                Log.w(TAG, "Deduplicating frame $i: scroll amount $s px <= 18px")
-                while (frames.size > 1 && findScrollAmount(frames.last(), candidate) <= 18) {
-                    val removed = frames.removeAt(frames.size - 1)
-                    if (scrollAmounts.isNotEmpty()) scrollAmounts.removeAt(scrollAmounts.size - 1)
-                    if (removed !== rawFrames[0]) {
-                        try { removed.recycle() } catch (_: Exception) {}
-                    }
-                }
-                val finalS = findScrollAmount(frames.last(), candidate)
-                if (finalS > 18 || candidate === rawFrames.last()) {
-                    frames.add(candidate)
-                    scrollAmounts.add(finalS.coerceIn(0, maxStep))
-                }
-            } else {
+            if (s > 18) {
                 frames.add(candidate)
                 scrollAmounts.add(s.coerceIn(0, maxStep))
+            } else if (isFinalCleanFrame && isSameScrollPosition(frames.last(), candidate)) {
+                // Bar-free final frame at identical bottom position: keep s = 0 so footer [cutY..height] uses cleanCopy
+                frames.add(candidate)
+                scrollAmounts.add(0)
+            } else {
+                Log.w(TAG, "Skipping duplicate/unmatched intermediate frame $i: scroll amount $s px <= 18px")
             }
         }
 
