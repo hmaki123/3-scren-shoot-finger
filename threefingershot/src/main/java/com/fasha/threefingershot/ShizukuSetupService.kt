@@ -1,15 +1,13 @@
 package com.fasha.threefingershot
 
 import android.content.Context
-import android.os.Build
 import androidx.annotation.Keep
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
 /**
- * Official Shizuku UserService running under the user-authorized ADB (UID 2000) context
- * to grant developer setup permissions (WRITE_SECURE_SETTINGS, Usage Access, Battery
- * Exemption, and runtime permissions) in one tap without requiring a PC cable.
+ * Official Shizuku UserService fallback running under the user-authorized ADB (UID 2000) context
+ * to grant developer setup permissions in one combined shell invocation.
  */
 @Keep
 class ShizukuSetupService : IShizukuSetupService.Stub {
@@ -26,51 +24,24 @@ class ShizukuSetupService : IShizukuSetupService.Stub {
 
     override fun grantDeveloperPermissions(pkgName: String?): Boolean {
         if (pkgName != "com.fasha.threefingershot") return false
-
-        val commands = mutableListOf(
-            listOf("/system/bin/cmd", "package", "grant", pkgName, "android.permission.WRITE_SECURE_SETTINGS"),
-            listOf("/system/bin/cmd", "package", "grant", pkgName, "android.permission.CAMERA"),
-            listOf("/system/bin/cmd", "package", "grant", pkgName, "android.permission.RECORD_AUDIO"),
-            listOf("/system/bin/cmd", "package", "grant", pkgName, "android.permission.READ_PHONE_STATE"),
-            listOf("/system/bin/cmd", "appops", "set", pkgName, "GET_USAGE_STATS", "allow"),
-            listOf("/system/bin/cmd", "appops", "set", pkgName, "RUN_IN_BACKGROUND", "allow"),
-            listOf("/system/bin/cmd", "appops", "set", pkgName, "RUN_ANY_IN_BACKGROUND", "allow"),
-            listOf("/system/bin/cmd", "appops", "set", pkgName, "PROJECT_MEDIA", "allow"),
-            listOf("/system/bin/cmd", "deviceidle", "whitelist", "+$pkgName"),
-            listOf("/system/bin/am", "set-standby-bucket", pkgName, "active")
-        )
-
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-            commands.add(listOf("/system/bin/cmd", "package", "grant", pkgName, "android.permission.WRITE_EXTERNAL_STORAGE"))
-        }
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
-            commands.add(listOf("/system/bin/cmd", "package", "grant", pkgName, "android.permission.READ_EXTERNAL_STORAGE"))
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            commands.add(listOf("/system/bin/cmd", "package", "grant", pkgName, "android.permission.POST_NOTIFICATIONS"))
-            commands.add(listOf("/system/bin/cmd", "appops", "set", pkgName, "ACCESS_RESTRICTED_SETTINGS", "allow"))
-        }
-
-        var secureSettingsOk = false
-        for ((index, args) in commands.withIndex()) {
-            val ok = runCmd(args)
-            if (index == 0) {
-                secureSettingsOk = ok
-            }
-        }
-        return secureSettingsOk
-    }
-
-    private fun runCmd(args: List<String>): Boolean {
+        val script = ShizukuSetupHelper.buildDeveloperSetupScript(pkgName, enableService = true)
         return try {
-            val proc = ProcessBuilder(args)
+            val proc = ProcessBuilder("sh", "-c", script)
                 .redirectErrorStream(true)
                 .start()
-            val finished = proc.waitFor(4, TimeUnit.SECONDS)
+            try { proc.outputStream.close() } catch (_: Throwable) {}
+            val drain = Thread {
+                try { proc.inputStream.readBytes() } catch (_: Throwable) {}
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            val finished = proc.waitFor(12, TimeUnit.SECONDS)
             if (!finished) {
-                proc.destroyForcibly()
+                try { proc.destroyForcibly() } catch (_: Throwable) {}
                 false
             } else {
+                drain.join(300)
                 proc.exitValue() == 0
             }
         } catch (_: Throwable) {

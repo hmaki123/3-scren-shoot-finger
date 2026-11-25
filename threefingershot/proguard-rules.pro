@@ -35,8 +35,9 @@
 -dontwarn android.hardware.input.IInputManager
 -dontwarn android.hardware.input.IInputManager$Stub
 
-# Keep Shizuku UserService & AIDL binder entry points
+# Keep Shizuku UserService, AIDL binder entry points & Shizuku API methods
 -keep class com.fasha.threefingershot.ShizukuSetupService { *; }
 -keep interface com.fasha.threefingershot.IShizukuSetupService { *; }
 -keep class com.fasha.threefingershot.IShizukuSetupService$Stub { *; }
+-keep class rikka.shizuku.** { *; }
 -dontwarn rikka.shizuku.**

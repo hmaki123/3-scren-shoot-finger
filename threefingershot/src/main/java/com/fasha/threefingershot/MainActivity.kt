@@ -38,6 +38,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var layoutStatusBadge: View
     private lateinit var viewStatusDot: View
     private lateinit var tvStatusBadge: TextView
+    private lateinit var cardUpdateBanner: View
+    private lateinit var tvUpdateTitle: TextView
+    private lateinit var tvUpdateSubtitle: TextView
+    private lateinit var btnUpdateNow: TextView
     private lateinit var btnPrimaryAction: AppCompatButton
 
     private lateinit var rowSetupAccessibility: View
@@ -52,6 +56,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var badgeRuntime: TextView
     private lateinit var rowSetupAutoStart: View
     private lateinit var dividerAutoStart: View
+    private lateinit var rowSetupUpdate: View
+    private lateinit var tvSetupUpdateDesc: TextView
+    private lateinit var badgeUpdate: TextView
 
     private lateinit var rowCtrlLens: View
     private lateinit var badgeCtrlLens: TextView
@@ -72,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     private var promptedShizukuThisSession = false
     private var usageDialog: AlertDialog? = null
     private var adbDialog: AlertDialog? = null
+    private var pendingUpdateInfo: AppUpdateHelper.UpdateInfo? = null
 
     private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
         uiHandler.post {
@@ -156,6 +164,10 @@ class MainActivity : AppCompatActivity() {
         layoutStatusBadge = findViewById(R.id.layoutStatusBadge)
         viewStatusDot = findViewById(R.id.viewStatusDot)
         tvStatusBadge = findViewById(R.id.tvStatusBadge)
+        cardUpdateBanner = findViewById(R.id.cardUpdateBanner)
+        tvUpdateTitle = findViewById(R.id.tvUpdateTitle)
+        tvUpdateSubtitle = findViewById(R.id.tvUpdateSubtitle)
+        btnUpdateNow = findViewById(R.id.btnUpdateNow)
         btnPrimaryAction = findViewById(R.id.btnPrimaryAction)
 
         rowSetupAccessibility = findViewById(R.id.rowSetupAccessibility)
@@ -170,6 +182,9 @@ class MainActivity : AppCompatActivity() {
         badgeRuntime = findViewById(R.id.badgeRuntime)
         rowSetupAutoStart = findViewById(R.id.rowSetupAutoStart)
         dividerAutoStart = findViewById(R.id.dividerAutoStart)
+        rowSetupUpdate = findViewById(R.id.rowSetupUpdate)
+        tvSetupUpdateDesc = findViewById(R.id.tvSetupUpdateDesc)
+        badgeUpdate = findViewById(R.id.badgeUpdate)
 
         rowCtrlLens = findViewById(R.id.rowCtrlLens)
         badgeCtrlLens = findViewById(R.id.badgeCtrlLens)
@@ -186,7 +201,13 @@ class MainActivity : AppCompatActivity() {
         badgeCtrlPreviewTime = findViewById(R.id.badgeCtrlPreviewTime)
 
         ThreeFingerPreferences.reloadFromDisk(this)
+        tvSetupUpdateDesc.text = getString(
+            R.string.setup_update_desc_current,
+            AppUpdateHelper.getLocalCommitSha(this)
+        )
 
+        cardUpdateBanner.setOnClickListener { startInAppUpdate() }
+        btnUpdateNow.setOnClickListener { startInAppUpdate() }
         btnPrimaryAction.setOnClickListener { handlePrimaryActionClick() }
         rowSetupAccessibility.setOnClickListener { enableAccessibilityService() }
         rowSetupUsage.setOnClickListener { openUsageAccessSettings() }
@@ -194,6 +215,7 @@ class MainActivity : AppCompatActivity() {
         rowSetupBattery.setOnClickListener { requestBatteryExemption() }
         rowSetupRuntime.setOnClickListener { requestRuntimePermissions() }
         rowSetupAutoStart.setOnClickListener { openAutoStartSettings() }
+        rowSetupUpdate.setOnClickListener { handleManualUpdateRowClick() }
 
         rowCtrlLens.setOnClickListener {
             ThreeFingerPreferences.setSmartLensSwipeUpEnabled(this, !ThreeFingerPreferences.smartLensSwipeUpEnabled)
@@ -297,6 +319,8 @@ class MainActivity : AppCompatActivity() {
             uiHandler.postDelayed({ updateStatus() }, 500L)
         }
         updateStatus()
+        AppUpdateHelper.resumePendingInstallIfReady(this)
+        refreshAvailableUpdate(force = false, showUpToDateToast = false)
         if (!maybeAutoSetupViaShizuku()) {
             maybePromptUsageAccess()
         }
@@ -547,13 +571,99 @@ class MainActivity : AppCompatActivity() {
             updateStatus()
             uiHandler.postDelayed({
                 if (!isFinishing && !isDestroyed) updateStatus()
-            }, 450L)
+            }, 350L)
+            uiHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) updateStatus()
+            }, 950L)
             if (success) {
                 Toast.makeText(this, getString(R.string.toast_shizuku_success), Toast.LENGTH_SHORT).show()
             } else if (showProgressToast) {
                 Toast.makeText(this, getString(R.string.toast_shizuku_failed), Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun refreshAvailableUpdate(force: Boolean, showUpToDateToast: Boolean) {
+        if (AppUpdateHelper.isDownloading) return
+        if (force) {
+            tvSetupUpdateDesc.setText(R.string.setup_update_desc_checking)
+        }
+        AppUpdateHelper.checkForUpdate(this, force = force) { info ->
+            if (isFinishing || isDestroyed || AppUpdateHelper.isDownloading) return@checkForUpdate
+            pendingUpdateInfo = info
+            val localSha = AppUpdateHelper.getLocalCommitSha(this)
+            if (info != null) {
+                cardUpdateBanner.visibility = View.VISIBLE
+                tvUpdateTitle.setText(R.string.update_banner_title)
+                tvUpdateSubtitle.text = getString(R.string.update_banner_subtitle_sha, info.remoteSha)
+                btnUpdateNow.setText(R.string.action_update_now)
+                tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_available, info.remoteSha)
+                badgeUpdate.setText(R.string.badge_update_available)
+                badgeUpdate.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+                badgeUpdate.setBackgroundResource(R.drawable.bg_badge_setup)
+            } else {
+                cardUpdateBanner.visibility = View.GONE
+                tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_current, localSha)
+                badgeUpdate.setText(R.string.badge_up_to_date)
+                badgeUpdate.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+                badgeUpdate.setBackgroundResource(R.drawable.bg_badge_ready)
+                if (showUpToDateToast) {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.toast_update_latest, localSha),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun handleManualUpdateRowClick() {
+        if (AppUpdateHelper.isDownloading) return
+        if (pendingUpdateInfo != null) {
+            startInAppUpdate()
+        } else {
+            refreshAvailableUpdate(force = true, showUpToDateToast = true)
+        }
+    }
+
+    private fun startInAppUpdate() {
+        val info = pendingUpdateInfo ?: return
+        if (AppUpdateHelper.isDownloading) return
+
+        cardUpdateBanner.visibility = View.VISIBLE
+        val initialProgress = getString(R.string.update_progress_fmt, 0)
+        tvUpdateSubtitle.text = initialProgress
+        tvSetupUpdateDesc.text = initialProgress
+        btnUpdateNow.text = "0%"
+
+        AppUpdateHelper.downloadAndInstall(
+            context = this,
+            updateInfo = info,
+            onProgress = { pct ->
+                if (isFinishing || isDestroyed) return@downloadAndInstall
+                val progressText = getString(R.string.update_progress_fmt, pct)
+                tvUpdateSubtitle.text = progressText
+                tvSetupUpdateDesc.text = progressText
+                btnUpdateNow.text = "$pct%"
+            },
+            onInstalling = { silentViaShizuku ->
+                if (isFinishing || isDestroyed) return@downloadAndInstall
+                val installMsg = getString(
+                    if (silentViaShizuku) R.string.update_installing_silent else R.string.update_installing_prompt
+                )
+                tvUpdateSubtitle.text = installMsg
+                tvSetupUpdateDesc.text = installMsg
+                btnUpdateNow.text = "…"
+            },
+            onError = {
+                if (isFinishing || isDestroyed) return@downloadAndInstall
+                tvUpdateSubtitle.text = getString(R.string.update_banner_subtitle_sha, info.remoteSha)
+                btnUpdateNow.setText(R.string.action_update_now)
+                tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_available, info.remoteSha)
+                Toast.makeText(this, getString(R.string.toast_update_failed), Toast.LENGTH_SHORT).show()
+            }
+        )
     }
 
     private fun handleAdbOrShizukuClick() {
