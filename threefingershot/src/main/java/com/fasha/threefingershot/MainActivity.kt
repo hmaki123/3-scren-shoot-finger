@@ -443,7 +443,9 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.setPrimaryClip(ClipData.newPlainText("ADB Command", adbCmd))
-                    Toast.makeText(this, getString(R.string.toast_adb_copied), Toast.LENGTH_SHORT).show()
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        Toast.makeText(this, getString(R.string.toast_adb_copied), Toast.LENGTH_SHORT).show()
+                    }
                 } catch (_: Exception) {}
             }
             .setNegativeButton(R.string.editor_done, null)
