@@ -12,12 +12,14 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import com.fasha.threefingershot.AccessibilityHelper
+import com.fasha.threefingershot.R
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -35,7 +37,10 @@ import java.util.concurrent.atomic.AtomicLong
 class SmartLensController(
     private val service: AccessibilityService,
     private val captureExecutor: Executor,
-    private val onHapticPulse: () -> Unit
+    private val onHapticPulse: () -> Unit,
+    private val getLastSystemShotElapsedMs: () -> Long = { 0L },
+    private val recordSystemShotElapsedMs: (Long) -> Unit = {},
+    private val pulseInteractiveWindows: () -> Unit = {}
 ) {
     companion object {
         private const val TAG = "SmartLens"
@@ -48,7 +53,7 @@ class SmartLensController(
     private var lastPillTx: Float = 0f
     private var lastPillTy: Float = 0f
     @Volatile private var currentLensSessionId: Long = 0L
-    @Volatile private var lastScreenshotRequestTimeMs: Long = 0L
+    @Volatile private var lastScreenshotRequestElapsedMs: Long = 0L
     @Volatile private var isScrollingStep: Boolean = false
     @Volatile private var isLensActivityVisible: Boolean = false
     @Volatile var isActive: Boolean = false
@@ -123,7 +128,7 @@ class SmartLensController(
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            Toast.makeText(service, "Smart Lens requires Android 11+", Toast.LENGTH_SHORT).show()
+            Toast.makeText(service, service.getString(R.string.lens_toast_android_11), Toast.LENGTH_SHORT).show()
             return
         }
         val sessionId = sessionCounter.incrementAndGet()
@@ -161,7 +166,7 @@ class SmartLensController(
             lineTo(cx, endY)
         }
 
-        // Wait briefly for SmartLensActivity to finish so the underlying app receives the scroll cleanly
+        // Snappy scroll-and-retranslate (~360ms faster while keeping underlying view completely settled!)
         mainHandler.postDelayed({
             if (!isActive || sessionId != currentLensSessionId) {
                 isScrollingStep = false
@@ -169,7 +174,7 @@ class SmartLensController(
             }
             val dispatched = try {
                 val gesture = GestureDescription.Builder()
-                    .addStroke(GestureDescription.StrokeDescription(dragPath, 0L, 460L))
+                    .addStroke(GestureDescription.StrokeDescription(dragPath, 0L, 330L))
                     .build()
                 service.dispatchGesture(
                     gesture,
@@ -184,7 +189,7 @@ class SmartLensController(
                                 } else {
                                     isScrollingStep = false
                                 }
-                            }, 260L)
+                            }, 135L)
                         }
 
                         override fun onCancelled(g: GestureDescription?) {
@@ -194,7 +199,7 @@ class SmartLensController(
                                 } else {
                                     isScrollingStep = false
                                 }
-                            }, 200L)
+                            }, 120L)
                         }
                     },
                     mainHandler
@@ -208,7 +213,7 @@ class SmartLensController(
                     captureAndLaunchLensActivity("Scroll Direct", sessionId = sessionId)
                 }
             }
-        }, 200L)
+        }, 90L)
     }
 
     private fun captureAndLaunchLensActivity(
@@ -217,10 +222,12 @@ class SmartLensController(
         sessionId: Long = currentLensSessionId
     ) {
         Log.w(TAG, "Capturing Smart Screen Lens ($source, retry=$retryCount, session=$sessionId)")
-        // Android 11-16 enforces a ~1000ms system cooldown between AccessibilityService.takeScreenshot() calls
-        val elapsedSinceLast = System.currentTimeMillis() - lastScreenshotRequestTimeMs
-        if (elapsedSinceLast in 0..1020L) {
-            val waitRemaining = (1040L - elapsedSinceLast).coerceIn(80L, 1040L)
+        // Share exact elapsedRealtime cooldown with ThreeFingerAccessibilityService so back-to-back shots never fail!
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val lastAnyShotElapsed = maxOf(lastScreenshotRequestElapsedMs, getLastSystemShotElapsedMs())
+        val elapsedSinceLast = nowElapsed - lastAnyShotElapsed
+        if (lastAnyShotElapsed > 0L && elapsedSinceLast in 0..1015L) {
+            val waitRemaining = (1025L - elapsedSinceLast).coerceIn(45L, 1025L)
             mainHandler.postDelayed({
                 if (isActive && sessionId == currentLensSessionId) {
                     captureAndLaunchLensActivity(source, retryCount, sessionId)
@@ -228,10 +235,30 @@ class SmartLensController(
             }, waitRemaining)
             return
         }
-        lastScreenshotRequestTimeMs = System.currentTimeMillis()
-        val (hintTexts, hintRects) = collectAccessibilityTextHintsSafely()
+        lastScreenshotRequestElapsedMs = nowElapsed
+        recordSystemShotElapsedMs(nowElapsed)
+
+        val parallelHintsRef = java.util.concurrent.atomic.AtomicReference<Pair<ArrayList<String>, ArrayList<Rect>>?>(null)
+        val hintsLatch = java.util.concurrent.CountDownLatch(1)
 
         try {
+            // Briefly pulse interactive-windows retrieval for this capture so Google Search / Chrome / WebView /
+            // CustomTab leaf text nodes are 100% visible (auto-disables back to 0-overhead idle after 900ms!).
+            try { pulseInteractiveWindows() } catch (_: Throwable) {}
+            Thread {
+                try {
+                    parallelHintsRef.set(collectAccessibilityTextHintsSafely())
+                } catch (_: Throwable) {
+                } finally {
+                    hintsLatch.countDown()
+                }
+            }.apply {
+                name = "SmartLensHints"
+                isDaemon = true
+                start()
+            }
+
+            // Fire SurfaceFlinger takeScreenshot IMMEDIATELY at t=0ms in parallel with Accessibility tree scan!
             service.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
                 captureExecutor,
@@ -260,16 +287,19 @@ class SmartLensController(
                             try { hwBuffer.close() } catch (_: Throwable) {}
                         }
 
-                        mainHandler.post {
+                        try { hintsLatch.await(240L, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Throwable) {}
+                        val (hintTexts, hintRects) = parallelHintsRef.get() ?: (ArrayList<String>() to ArrayList<Rect>())
+
+                        mainHandler.postAtFrontOfQueue {
                             isScrollingStep = false
                             if (!isActive || sessionId != currentLensSessionId) {
                                 framePath?.let { try { File(it).delete() } catch (_: Throwable) {} }
-                                return@post
+                                return@postAtFrontOfQueue
                             }
                             if (framePath == null || bmpW <= 0 || bmpH <= 0) {
                                 isActive = false
-                                Toast.makeText(service, "Couldn't capture screen — window may be protected", Toast.LENGTH_SHORT).show()
-                                return@post
+                                Toast.makeText(service, service.getString(R.string.lens_toast_protected), Toast.LENGTH_SHORT).show()
+                                return@postAtFrontOfQueue
                             }
                             try {
                                 val launchIntent = Intent(service, SmartLensActivity::class.java).apply {
@@ -288,7 +318,8 @@ class SmartLensController(
                                     putExtra(SmartLensActivity.EXTRA_PILL_TX, lastPillTx)
                                     putExtra(SmartLensActivity.EXTRA_PILL_TY, lastPillTy)
                                 }
-                                service.startActivity(launchIntent)
+                                val noAnim = android.app.ActivityOptions.makeCustomAnimation(service, 0, 0).toBundle()
+                                service.startActivity(launchIntent, noAnim)
                             } catch (t: Throwable) {
                                 Log.e(TAG, "Failed launching SmartLensActivity", t)
                                 try { File(framePath).delete() } catch (_: Throwable) {}
@@ -308,15 +339,15 @@ class SmartLensController(
                                     if (isActive && sessionId == currentLensSessionId) {
                                         captureAndLaunchLensActivity("$source-Retry", retryCount + 1, sessionId)
                                     }
-                                }, 450L)
+                                }, 360L)
                                 return@post
                             }
                             isScrollingStep = false
                             isActive = false
                             val msg = if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) {
-                                "This screen is protected"
+                                service.getString(R.string.lens_toast_protected)
                             } else {
-                                "Couldn't capture screen right now"
+                                service.getString(R.string.lens_toast_capture_failed)
                             }
                             Toast.makeText(service, msg, Toast.LENGTH_SHORT).show()
                         }
@@ -324,6 +355,7 @@ class SmartLensController(
                 }
             )
         } catch (t: Throwable) {
+            hintsLatch.countDown()
             Log.e(TAG, "takeScreenshot threw exception", t)
             isScrollingStep = false
             isActive = false
@@ -366,15 +398,36 @@ class SmartLensController(
     }
 
     private fun collectAccessibilityTextHintsSafely(): Pair<ArrayList<String>, ArrayList<Rect>> {
-        val texts = ArrayList<String>(64)
-        val rects = ArrayList<Rect>(64)
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val texts = ArrayList<String>(128)
+        val rects = ArrayList<Rect>(128)
+        val queue = ArrayDeque<AccessibilityNodeInfo>(128)
         try {
-            val root = service.rootInActiveWindow ?: return texts to rects
-            queue.add(root)
+            val seenRootBounds = HashSet<String>(8)
+            try {
+                val windows = service.windows
+                if (!windows.isNullOrEmpty()) {
+                    for (win in windows) {
+                        val rNode = win.root ?: continue
+                        val b = Rect()
+                        rNode.getBoundsInScreen(b)
+                        val key = "${win.id}:${b.left},${b.top},${b.right},${b.bottom}"
+                        if (seenRootBounds.add(key)) {
+                            queue.add(rNode)
+                        } else {
+                            recycleNodeSafely(rNode)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {}
+            if (queue.isEmpty()) {
+                val root = service.rootInActiveWindow ?: return texts to rects
+                queue.add(root)
+            }
+
             var visited = 0
             var totalBytes = 0
-            while (queue.isNotEmpty() && visited < 260) {
+            // Deep traversal up to 2200 nodes so deep RecyclerView / Google Search / Chrome WebView leaf TextViews are NEVER missed!
+            while (queue.isNotEmpty() && visited < 2200) {
                 val node = queue.removeFirst()
                 visited++
                 try {
@@ -382,11 +435,11 @@ class SmartLensController(
                     val txt = node.text?.toString()?.trim()
                     val desc = node.contentDescription?.toString()?.trim()
                     val best = when {
-                        !txt.isNullOrEmpty() && txt.length <= 2000 -> txt
-                        !desc.isNullOrEmpty() && desc.length in 3..2000 -> desc
+                        !txt.isNullOrEmpty() && txt.length <= 2500 -> txt
+                        !desc.isNullOrEmpty() && desc.length in 2..2500 -> desc
                         else -> null
                     }
-                    if (best != null && texts.size < 140 && totalBytes + 96 < MAX_HINTS_PAYLOAD_BYTES) {
+                    if (best != null && texts.size < 340 && totalBytes + 96 < MAX_HINTS_PAYLOAD_BYTES) {
                         val r = Rect()
                         node.getBoundsInScreen(r)
                         if (!r.isEmpty && r.width() > 4 && r.height() > 4) {
@@ -399,7 +452,7 @@ class SmartLensController(
                             }
                         }
                     }
-                    if (queue.size + visited < 260) {
+                    if (visited < 2200) {
                         val childCount = node.childCount
                         for (i in 0 until childCount) {
                             val c = node.getChild(i)

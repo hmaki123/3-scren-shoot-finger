@@ -20,7 +20,7 @@
         android:layout_height="210dp"
         android:background="@drawable/bg_screenshot_frame"
         android:elevation="8dp"
-        android:padding="3.5dp">
+        android:padding="2dp">
 
         <ImageView
             android:id="@+id/ivThumbnail"
@@ -33,6 +33,7 @@
 
         <!-- Subtle top-end frosted glass full-screen indicator pill -->
         <FrameLayout
+            android:id="@+id/badgeFullscreen"
             android:layout_width="22dp"
             android:layout_height="22dp"
             android:layout_gravity="top|end"

@@ -27,17 +27,19 @@ class OppoScreenshotEffectMathTest {
         assertEquals(0f, start.borderThicknessPx, 0.1f)
         assertEquals(0f, start.outerRadiusPx, 0.1f)
 
-        // Early capture instant: crisp OPPO white edge flash + inner shutter flash + white border
-        val flash = OppoScreenshotAnimationMath.evaluateFrame(0.045f, screenW.toFloat(), screenH.toFloat(), density, metrics)
-        assertTrue("Expected crisp edge flash peak", flash.edgeFlashAlpha >= 180)
-        assertTrue("Expected crisp shutter flash peak", flash.shutterFlashAlpha >= 120)
+        // Early capture instant: sleek thin black edge frame + subtle shutter glint + thin black border
+        val flash = OppoScreenshotAnimationMath.evaluateFrame(0.035f, screenW.toFloat(), screenH.toFloat(), density, metrics)
+        assertTrue("Expected crisp edge border peak", flash.edgeFlashAlpha >= 180)
+        assertTrue("Expected thinner edge border stroke", flash.edgeFlashStrokePx <= 3.1f * density)
+        assertTrue("Expected subtle shutter glint", flash.shutterFlashAlpha in 20..60)
         assertEquals(1f, flash.frameWhiteMix, 0.001f)
 
-        // Mid-flight: shrinks & glides toward left preview slot with pure white frame & sheen
+        // Mid-flight: shrinks & glides toward left preview slot with thin black frame & sheen
         val mid = OppoScreenshotAnimationMath.evaluateFrame(0.35f, screenW.toFloat(), screenH.toFloat(), density, metrics)
         assertTrue("Mid-flight width should be smaller than screen", (mid.cardRight - mid.cardLeft) < screenW * 0.75f)
         assertTrue("Mid-flight should move left toward LTR thumbnail", (mid.cardLeft + mid.cardRight) * 0.5f < screenW * 0.45f)
-        assertEquals("Card frame should stay pure white during flight", 1f, mid.frameWhiteMix, 0.001f)
+        assertTrue("Card border should stay thin during flight", mid.borderThicknessPx <= 2.3f * density)
+        assertEquals("Card frame mix stays 1f during flight", 1f, mid.frameWhiteMix, 0.001f)
         assertTrue("Expected glossy sheen active mid-flight", mid.sheenAlpha > 0)
 
         // Handoff & End: lands pixel-exact on thumbnailFrame and holds steady during crossfade

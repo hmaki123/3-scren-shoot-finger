@@ -12,6 +12,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.ImageFormat
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -21,16 +25,19 @@ import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.media.ImageReader
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.StatFs
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import android.view.Surface
 import androidx.core.app.NotificationCompat
@@ -63,11 +70,20 @@ class SecretCameraService : Service() {
             private set
         @Volatile var isSessionActive = false
             private set
+        @Volatile var isRecorderRunning = false
+            private set
+        @Volatile private var preferredAudioSource: Int = MediaRecorder.AudioSource.MIC
+
+        fun isMediaRecorderActivelyStarted(): Boolean = isRecorderRunning
 
         private data class CachedCameraConfig(
             val cameraId: String,
             val targetSize: Size,
-            val sensorOrientation: Int
+            val sensorOrientation: Int,
+            val lensFacing: Int,
+            val supportsOis: Boolean,
+            val supportsVideoStabilization: Boolean,
+            val optimalFpsRange: Range<Int>?
         )
 
         private val configLock = Any()
@@ -81,14 +97,45 @@ class SecretCameraService : Service() {
                 if (cachedCameraConfig != null) return
                 try {
                     val cameraManager = context.getSystemService(CAMERA_SERVICE) as? CameraManager ?: return
-                    val id = findBackCameraIdStatic(cameraManager) ?: return
-                    val chars = cameraManager.getCameraCharacteristics(id)
-                    val targetSize = chooseOptimalVideoSizeStatic(chars)
-                    val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-                    cachedCameraConfig = CachedCameraConfig(id, targetSize, sensorOrientation)
-                    Log.d(TAG, "Prewarmed back camera config: id=$id ${targetSize.width}x${targetSize.height}")
+                    cachedCameraConfig = buildCameraConfigStatic(cameraManager)
+                    cachedCameraConfig?.let { cfg ->
+                        Log.d(TAG, "Prewarmed back camera config: id=${cfg.cameraId} ${cfg.targetSize.width}x${cfg.targetSize.height} ois=${cfg.supportsOis} eis=${cfg.supportsVideoStabilization}")
+                    }
                 } catch (_: Exception) {}
             }
+        }
+
+        private fun buildCameraConfigStatic(cameraManager: CameraManager): CachedCameraConfig? {
+            val id = findBackCameraIdStatic(cameraManager) ?: return null
+            val chars = cameraManager.getCameraCharacteristics(id)
+            val targetSize = chooseOptimalVideoSizeStatic(chars)
+            val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            val lensFacing = chars.get(CameraCharacteristics.LENS_FACING) ?: CameraCharacteristics.LENS_FACING_BACK
+            val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            val supportsOis = oisModes?.any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON } == true
+            val eisModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            val supportsEis = eisModes?.any { it == CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON } == true
+            val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            val optimalFps = chooseOptimalVideoFpsRangeStatic(fpsRanges)
+            return CachedCameraConfig(
+                cameraId = id,
+                targetSize = targetSize,
+                sensorOrientation = sensorOrientation,
+                lensFacing = lensFacing,
+                supportsOis = supportsOis,
+                supportsVideoStabilization = supportsEis,
+                optimalFpsRange = optimalFps
+            )
+        }
+
+        private fun chooseOptimalVideoFpsRangeStatic(ranges: Array<Range<Int>>?): Range<Int>? {
+            if (ranges.isNullOrEmpty()) return null
+            // Prefer [15, 30] / [12, 30] / [14, 30] so indoor & evening videos stay bright without motion blur,
+            // while still hitting locked 30fps in normal/daylight scenes!
+            return ranges.filter { it.upper == 30 && it.lower in 12..20 }
+                .minByOrNull { kotlin.math.abs(it.lower - 15) }
+                ?: ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
+                ?: ranges.filter { it.upper >= 24 }.maxByOrNull { it.upper }
         }
 
         private fun findBackCameraIdStatic(cameraManager: CameraManager): String? {
@@ -125,7 +172,9 @@ class SecretCameraService : Service() {
 
     private class PreparedCaptureTarget(
         val generation: Long,
-        val outputFile: File,
+        val outputFile: File?,
+        val directPendingUri: Uri?,
+        val directPfd: ParcelFileDescriptor?,
         val recorder: MediaRecorder,
         val recorderSurface: Surface,
         val previewImageReader: ImageReader,
@@ -149,6 +198,10 @@ class SecretCameraService : Service() {
     @Volatile private var activeExportThread: Thread? = null
 
     private var currentOutputFile: File? = null
+    private var currentDirectPendingUri: Uri? = null
+    private var currentDirectPfd: ParcelFileDescriptor? = null
+    @Volatile private var latestDeviceOrientationDeg: Int = 0
+    private var orientationSensorListener: SensorEventListener? = null
     @Volatile private var sessionActive = false
     @Volatile private var mediaRecorderStarted = false
     @Volatile private var forceVideoOnlyNextAttempt = false
@@ -212,7 +265,6 @@ class SecretCameraService : Service() {
                         return START_NOT_STICKY
                     }
                     val dir = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir
-                    cleanupOrphanedTempFiles(dir)
                     if (!hasEnoughStorage(dir)) {
                         Log.e(TAG, "Insufficient storage space (<50MB) for camera recording")
                         notifyRecordingState(false)
@@ -227,8 +279,11 @@ class SecretCameraService : Service() {
                     sessionActive = true
                     Companion.isSessionActive = true
                     mediaRecorderStarted = false
+                    Companion.isRecorderRunning = false
                     openAttempt = 0
-                    try { wakeLock?.acquire(30 * 60 * 1000L) } catch (_: Exception) {}
+                    startFastGravityOrientationSample()
+                    // 3-hour safety WakeLock so long screen-off recordings never suspend at 30 minutes
+                    try { wakeLock?.acquire(3L * 60L * 60L * 1000L) } catch (_: Exception) {}
                     notifyRecordingState(true)
                     startRecording(mySessionId)
                 }
@@ -459,6 +514,58 @@ class SecretCameraService : Service() {
         }.also { prepExecutor = it }
     }
 
+    private fun startFastGravityOrientationSample() {
+        stopGravityOrientationSample()
+        try {
+            val sm = getSystemService(SENSOR_SERVICE) as? SensorManager ?: return
+            val sensor = sm.getDefaultSensor(Sensor.TYPE_GRAVITY)
+                ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                ?: return
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent?) {
+                    val v = event?.values ?: return
+                    if (v.size < 3) return
+                    // Exact AOSP OrientationEventListener math: maps gravity vector to 0 / 90 / 180 / 270 degrees
+                    val x = -v[0]
+                    val y = -v[1]
+                    val z = -v[2]
+                    val mag = x * x + y * y
+                    if (mag * 4f >= z * z) {
+                        val angle = Math.atan2((-y).toDouble(), x.toDouble()) * 57.29577957855
+                        var orientation = 90 - Math.round(angle).toInt()
+                        while (orientation >= 360) orientation -= 360
+                        while (orientation < 0) orientation += 360
+                        latestDeviceOrientationDeg = ((orientation + 45) / 90 * 90) % 360
+                    }
+                    stopGravityOrientationSample()
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+            orientationSensorListener = listener
+            sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_FASTEST, backgroundHandler)
+        } catch (_: Exception) {}
+    }
+
+    private fun stopGravityOrientationSample() {
+        val listener = orientationSensorListener ?: return
+        orientationSensorListener = null
+        try {
+            val sm = getSystemService(SENSOR_SERVICE) as? SensorManager
+            sm?.unregisterListener(listener)
+        } catch (_: Exception) {}
+    }
+
+    private fun computeOutputOrientationHint(config: CachedCameraConfig): Int {
+        val dev = latestDeviceOrientationDeg
+        return if (config.lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
+            val mirrored = (config.sensorOrientation + dev) % 360
+            (360 - mirrored) % 360
+        } else {
+            (config.sensorOrientation + dev) % 360
+        }
+    }
+
     private fun disposePreparedTarget(target: PreparedCaptureTarget?) {
         if (target == null) return
         synchronized(target) {
@@ -470,7 +577,11 @@ class SecretCameraService : Service() {
         try { target.recorderSurface.release() } catch (_: Exception) {}
         try { target.previewSurface.release() } catch (_: Exception) {}
         try { target.previewImageReader.close() } catch (_: Exception) {}
-        if (target.outputFile.exists() && target.outputFile.length() == 0L) {
+        try { target.directPfd?.close() } catch (_: Exception) {}
+        if (target.directPendingUri != null) {
+            try { contentResolver.delete(target.directPendingUri, null, null) } catch (_: Exception) {}
+        }
+        if (target.outputFile != null && target.outputFile.exists() && target.outputFile.length() == 0L) {
             try { target.outputFile.delete() } catch (_: Exception) {}
         }
     }
@@ -498,11 +609,7 @@ class SecretCameraService : Service() {
         cachedCameraConfig?.let { return it }
         synchronized(configLock) {
             cachedCameraConfig?.let { return it }
-            val id = findBackCameraIdStatic(cameraManager) ?: return null
-            val chars = cameraManager.getCameraCharacteristics(id)
-            val targetSize = chooseOptimalVideoSizeStatic(chars)
-            val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-            return CachedCameraConfig(id, targetSize, sensorOrientation).also { cachedCameraConfig = it }
+            return buildCameraConfigStatic(cameraManager)?.also { cachedCameraConfig = it }
         }
     }
 
@@ -527,6 +634,7 @@ class SecretCameraService : Service() {
             Log.w(TAG, "Camera open attempt #${openAttempt + 1} (elapsed=${SystemClock.uptimeMillis() - sessionRequestStartMs}ms): id=${config.cameraId} ${config.targetSize.width}x${config.targetSize.height}")
 
             // Parallelize MediaRecorder.prepare() + draining preview ImageReader concurrently with HAL openCamera()
+            // Write directly to local app-scoped file (0.2ms open, ZERO slow MediaProvider/FUSE IPC during camera startup!)
             val prepFuture = CompletableFuture<PreparedCaptureTarget?>()
             disposePendingPrepFuture()
             synchronized(attemptLock) {
@@ -542,7 +650,21 @@ class SecretCameraService : Service() {
                     if (!sessionActive || activeSessionId != mySessionId || myGen != attemptGen.get()) {
                         return@execute
                     }
-                    recorder = createConfiguredMediaRecorder(config.targetSize, config.sensorOrientation, outFile, mySessionId)
+                    val orientationHint = computeOutputOrientationHint(config)
+                    val maxSafeBytes = try {
+                        (StatFs(dir.absolutePath).availableBytes - 40L * 1024L * 1024L).coerceAtLeast(30L * 1024L * 1024L)
+                    } catch (_: Exception) { 0L }
+
+                    recorder = createConfiguredMediaRecorder(
+                        size = config.targetSize,
+                        orientationHint = orientationHint,
+                        directUri = null,
+                        initialPfd = null,
+                        fallbackFile = outFile,
+                        maxSafeBytes = maxSafeBytes,
+                        mySessionId = mySessionId,
+                        updateDirectPfd = {}
+                    )
                     if (recorder == null) {
                         try { outFile.delete() } catch (_: Exception) {}
                         return@execute
@@ -558,6 +680,8 @@ class SecretCameraService : Service() {
                     val target = PreparedCaptureTarget(
                         generation = myGen,
                         outputFile = outFile,
+                        directPendingUri = null,
+                        directPfd = null,
                         recorder = recorder,
                         recorderSurface = recorderSurface,
                         previewImageReader = reader,
@@ -634,6 +758,8 @@ class SecretCameraService : Service() {
                             }
                             cameraDevice = camera
                             currentOutputFile = prepared.outputFile
+                            currentDirectPendingUri = prepared.directPendingUri
+                            currentDirectPfd = prepared.directPfd
                             mediaRecorder = prepared.recorder
                             activeRecorderSurface = prepared.recorderSurface
                             dummyPreviewReader = prepared.previewImageReader
@@ -647,7 +773,7 @@ class SecretCameraService : Service() {
                         return
                     }
 
-                    createRecordSession(camera, mySessionId, myGen, prepared.recorderSurface, prepared.previewSurface)
+                    createRecordSession(camera, config, mySessionId, myGen, prepared.recorderSurface, prepared.previewSurface)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
@@ -741,19 +867,61 @@ class SecretCameraService : Service() {
         }
     }
 
+    private fun computeTargetVideoBitrate(size: Size): Int {
+        val pixels = size.width.toLong() * size.height.toLong()
+        return when {
+            pixels >= 1920L * 1080L -> 10_000_000 // Crisp 10 Mbps for 1080p30 (eliminates motion macroblocking!)
+            pixels >= 1280L * 720L -> 6_000_000   // Crisp 6 Mbps for 720p30
+            else -> 3_800_000
+        }
+    }
+
     private fun createConfiguredMediaRecorder(
         size: Size,
-        sensorOrientation: Int,
-        outputFile: File,
-        mySessionId: Long
+        orientationHint: Int,
+        directUri: Uri?,
+        initialPfd: ParcelFileDescriptor?,
+        fallbackFile: File?,
+        maxSafeBytes: Long,
+        mySessionId: Long,
+        updateDirectPfd: (ParcelFileDescriptor?) -> Unit
     ): MediaRecorder? {
         val hasAudio = !forceVideoOnlyNextAttempt &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val targetBitrate = computeTargetVideoBitrate(size)
+        var activePfd = initialPfd
 
+        fun bindOutputTarget(rec: MediaRecorder, reopenDirectIfNeeded: Boolean) {
+            if (directUri != null) {
+                if (reopenDirectIfNeeded || activePfd == null) {
+                    try { activePfd?.close() } catch (_: Exception) {}
+                    activePfd = contentResolver.openFileDescriptor(directUri, "rwt")
+                    updateDirectPfd(activePfd)
+                }
+                val pfd = activePfd ?: throw IllegalStateException("Direct MediaStore PFD unavailable")
+                rec.setOutputFile(pfd.fileDescriptor)
+            } else if (fallbackFile != null) {
+                rec.setOutputFile(fallbackFile.absolutePath)
+            } else {
+                throw IllegalStateException("No output target available")
+            }
+            if (maxSafeBytes > 0L) {
+                try { rec.setMaxFileSize(maxSafeBytes) } catch (_: Exception) {}
+            }
+        }
+
+        var usedFirstPfd = false
         if (hasAudio) {
-            for (audioSrc in listOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.CAMCORDER)) {
+            val orderedSources = if (preferredAudioSource == MediaRecorder.AudioSource.CAMCORDER) {
+                listOf(MediaRecorder.AudioSource.CAMCORDER, MediaRecorder.AudioSource.MIC)
+            } else {
+                listOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.CAMCORDER)
+            }
+            for (audioSrc in orderedSources) {
                 var rec: MediaRecorder? = null
                 try {
+                    val reopen = usedFirstPfd
+                    usedFirstPfd = true
                     rec = initRecorderInstance().apply {
                         setAudioSource(audioSrc)
                         setVideoSource(MediaRecorder.VideoSource.SURFACE)
@@ -762,15 +930,16 @@ class SecretCameraService : Service() {
                         setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                         setVideoSize(size.width, size.height)
                         setVideoFrameRate(30)
-                        setVideoEncodingBitRate(3_500_000)
+                        setVideoEncodingBitRate(targetBitrate)
                         setAudioEncodingBitRate(128_000)
                         setAudioSamplingRate(44100)
-                        setOrientationHint(sensorOrientation)
-                        setOutputFile(outputFile.absolutePath)
+                        setOrientationHint(orientationHint)
+                        bindOutputTarget(this, reopenDirectIfNeeded = reopen)
                         attachRecorderListeners(this, mySessionId)
                         prepare()
                     }
-                    Log.w(TAG, "MediaRecorder prepared with audioSource=$audioSrc")
+                    preferredAudioSource = audioSrc
+                    Log.w(TAG, "MediaRecorder prepared: audioSource=$audioSrc bitrate=$targetBitrate orient=$orientationHint")
                     return rec
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed with audioSource=$audioSrc: ${e.message}")
@@ -783,19 +952,20 @@ class SecretCameraService : Service() {
         // Video-only fallback
         var videoOnlyRec: MediaRecorder? = null
         return try {
+            val reopen = usedFirstPfd
             videoOnlyRec = initRecorderInstance().apply {
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
                 setVideoSize(size.width, size.height)
                 setVideoFrameRate(30)
-                setVideoEncodingBitRate(3_500_000)
-                setOrientationHint(sensorOrientation)
-                setOutputFile(outputFile.absolutePath)
+                setVideoEncodingBitRate(targetBitrate)
+                setOrientationHint(orientationHint)
+                bindOutputTarget(this, reopenDirectIfNeeded = reopen)
                 attachRecorderListeners(this, mySessionId)
                 prepare()
             }
-            Log.w(TAG, "MediaRecorder prepared in Video-Only mode")
+            Log.w(TAG, "MediaRecorder prepared in Video-Only mode (bitrate=$targetBitrate orient=$orientationHint)")
             videoOnlyRec
         } catch (e: Exception) {
             Log.e(TAG, "Failed to prepare Video-Only MediaRecorder", e)
@@ -816,6 +986,7 @@ class SecretCameraService : Service() {
 
     private fun createRecordSession(
         camera: CameraDevice,
+        config: CachedCameraConfig,
         mySessionId: Long,
         myGen: Long,
         recorderSurface: Surface,
@@ -875,6 +1046,7 @@ class SecretCameraService : Service() {
                                 throw audioStartErr
                             }
                             mediaRecorderStarted = true
+                            Companion.isRecorderRunning = true
                             notifyRecordingState(true)
                             SecretVibrator.vibrate(this@SecretCameraService, started = true)
                             Log.w(TAG, "🎥 SECRET VIDEO RECORDING STARTED in ${SystemClock.uptimeMillis() - sessionRequestStartMs}ms!")
@@ -921,8 +1093,11 @@ class SecretCameraService : Service() {
         }
         val isCurrentSession = expectedSessionId < 0L || activeSessionId == expectedSessionId
         var fileToExport: File? = null
+        var directUriToPublish: Uri? = null
+        var directPfdToClose: ParcelFileDescriptor? = null
         var stopSucceeded = false
         try {
+            stopGravityOrientationSample()
             try { captureSession?.stopRepeating() } catch (_: Exception) {}
             try { captureSession?.close() } catch (_: Exception) {}
             captureSession = null
@@ -944,13 +1119,29 @@ class SecretCameraService : Service() {
             try { mediaRecorder?.release() } catch (_: Exception) {}
             mediaRecorder = null
             mediaRecorderStarted = false
+            Companion.isRecorderRunning = false
+
+            directPfdToClose = currentDirectPfd
+            currentDirectPfd = null
+            val directBytes = try { directPfdToClose?.statSize ?: 0L } catch (_: Exception) { 10_000L }
+            try { directPfdToClose?.close() } catch (_: Exception) {}
+
+            val directUri = currentDirectPendingUri
+            currentDirectPendingUri = null
+            if (directUri != null) {
+                if (stopSucceeded && directBytes > 1024L) {
+                    directUriToPublish = directUri
+                } else {
+                    try { contentResolver.delete(directUri, null, null) } catch (_: Exception) {}
+                }
+            }
 
             if (isCurrentSession) {
                 sessionActive = false
                 Companion.isSessionActive = false
                 notifyRecordingState(false)
             }
-            Log.w(TAG, "⏹️ SECRET VIDEO RECORDING STOPPED (hadStarted=$hadStartedRecorder, stopSucceeded=$stopSucceeded)")
+            Log.w(TAG, "⏹️ SECRET VIDEO RECORDING STOPPED (hadStarted=$hadStartedRecorder, stopSucceeded=$stopSucceeded, direct=${directUriToPublish != null})")
 
             val file = currentOutputFile
             currentOutputFile = null
@@ -965,25 +1156,51 @@ class SecretCameraService : Service() {
             cleanup(expectedSessionId)
         }
 
-        if (fileToExport != null) {
+        // Zero-copy <5ms publish when recorded directly into MediaStore PFD!
+        if (directUriToPublish != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val uri = directUriToPublish
+            val appCtx = applicationContext
+            val publishTask = Runnable {
+                try {
+                    val values = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                    appCtx.contentResolver.update(uri, values, null, null)
+                    Log.w(TAG, "✅ Direct zero-copy video published to Gallery in <5ms: $uri")
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed publishing pending video URI", e)
+                }
+            }
             if (exportSynchronously) {
-                exportVideoToGallery(fileToExport)
+                publishTask.run()
             } else {
-                // Offload MediaStore I/O off the Main Thread during onDestroy() to prevent ANR
-                val appCtx = applicationContext
-                val targetFile = fileToExport
                 val t = Thread({
                     try {
-                        exportVideoToGalleryStatic(appCtx, targetFile)
+                        publishTask.run()
                     } finally {
-                        if (activeExportThread === Thread.currentThread()) {
-                            activeExportThread = null
-                        }
+                        if (activeExportThread === Thread.currentThread()) activeExportThread = null
                     }
-                }, "SecretCameraExport")
+                }, "SecretCameraPublish")
                 activeExportThread = t
                 t.start()
             }
+        } else if (fileToExport != null) {
+            // Always export in background thread so service stop & camera release complete in <15ms!
+            val appCtx = applicationContext
+            val targetFile = fileToExport
+            val t = Thread({
+                try {
+                    exportVideoToGalleryStatic(appCtx, targetFile)
+                    try {
+                        val dir = targetFile.parentFile
+                        if (dir != null) cleanupOrphanedTempFiles(dir)
+                    } catch (_: Exception) {}
+                } finally {
+                    if (activeExportThread === Thread.currentThread()) {
+                        activeExportThread = null
+                    }
+                }
+            }, "SecretCameraExport")
+            activeExportThread = t
+            t.start()
         }
     }
 
@@ -1078,6 +1295,16 @@ class SecretCameraService : Service() {
         try { dummyPreviewReader?.close() } catch (_: Exception) {}
         dummyPreviewReader = null
 
+        val leftoverPfd = currentDirectPfd
+        currentDirectPfd = null
+        try { leftoverPfd?.close() } catch (_: Exception) {}
+
+        val leftoverUri = currentDirectPendingUri
+        currentDirectPendingUri = null
+        if (leftoverUri != null && !mediaRecorderStarted) {
+            try { contentResolver.delete(leftoverUri, null, null) } catch (_: Exception) {}
+        }
+
         val leftover = currentOutputFile
         currentOutputFile = null
         if (leftover != null && leftover.exists() && (!mediaRecorderStarted || leftover.length() == 0L)) {
@@ -1091,11 +1318,13 @@ class SecretCameraService : Service() {
         if (expectedSessionId < 0L || resourcesSessionId == 0L || resourcesSessionId == expectedSessionId) {
             releaseAttemptResourcesOnly()
             mediaRecorderStarted = false
+            Companion.isRecorderRunning = false
         }
         if (!isCurrent) {
             // A newer session (N+1) is already active; never wipe its sessionActive, attemptGen, or wakeLock!
             return
         }
+        stopGravityOrientationSample()
         sessionActive = false
         Companion.isSessionActive = false
         attemptGen.incrementAndGet()

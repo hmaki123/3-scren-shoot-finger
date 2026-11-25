@@ -1,28 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Outer subtle ambient rim for contrast on both light and dark apps -->
-    <item>
-        <shape android:shape="rectangle">
-            <solid android:color="#38000000" />
-            <corners android:radius="18dp" />
-        </shape>
-    </item>
-    <!-- Deep obsidian glass body with specular frost border -->
-    <item
-        android:bottom="1dp"
-        android:left="1dp"
-        android:right="1dp"
-        android:top="1dp">
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="315"
-                android:startColor="#F51A2030"
-                android:centerColor="#F2111520"
-                android:endColor="#F50B0E16" />
-            <corners android:radius="17dp" />
-            <stroke
-                android:width="1.2dp"
-                android:color="#48FFFFFF" />
-        </shape>
-    </item>
-</layer-list>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#FF0B0E16" />
+    <corners android:radius="17dp" />
+    <stroke
+        android:width="0.85dp"
+        android:color="#26FFFFFF" />
+</shape>
