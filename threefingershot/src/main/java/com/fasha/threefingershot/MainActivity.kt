@@ -25,12 +25,14 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val REQ_RUNTIME_PERMS = 101
         private const val KEY_PROMPTED_USAGE = "key_prompted_usage"
+        private const val KEY_PROMPTED_SHIZUKU = "key_prompted_shizuku"
     }
 
     private lateinit var layoutStatusBadge: View
@@ -67,12 +69,50 @@ class MainActivity : AppCompatActivity() {
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var promptedUsageThisSession = false
+    private var promptedShizukuThisSession = false
     private var usageDialog: AlertDialog? = null
     private var adbDialog: AlertDialog? = null
+
+    private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
+        uiHandler.post {
+            if (!isFinishing && !isDestroyed) {
+                updateStatus()
+                maybeAutoSetupViaShizuku()
+            }
+        }
+    }
+
+    private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
+        uiHandler.post {
+            if (!isFinishing && !isDestroyed) {
+                updateStatus()
+            }
+        }
+    }
+
+    private val shizukuPermissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode != ShizukuSetupHelper.REQ_CODE_SHIZUKU) return@OnRequestPermissionResultListener
+        uiHandler.post {
+            if (isFinishing || isDestroyed) return@post
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                runShizukuAutoSetup(showProgressToast = true)
+            } else {
+                Toast.makeText(this, getString(R.string.toast_shizuku_denied), Toast.LENGTH_SHORT).show()
+                updateStatus()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         promptedUsageThisSession = savedInstanceState?.getBoolean(KEY_PROMPTED_USAGE, false) == true
+        promptedShizukuThisSession = savedInstanceState?.getBoolean(KEY_PROMPTED_SHIZUKU, false) == true
+
+        try {
+            Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
+            Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
+            Shizuku.addRequestPermissionResultListener(shizukuPermissionResultListener)
+        } catch (_: Throwable) {}
 
         // Hide all app tasks from Recents (including any reused task across APK updates) so
         // OEM Recents swipe / "Clear All" (e.g. XOS / HiOS) never force-stops the background service.
@@ -150,7 +190,7 @@ class MainActivity : AppCompatActivity() {
         btnPrimaryAction.setOnClickListener { handlePrimaryActionClick() }
         rowSetupAccessibility.setOnClickListener { enableAccessibilityService() }
         rowSetupUsage.setOnClickListener { openUsageAccessSettings() }
-        rowSetupAdb.setOnClickListener { showAdbSecureGuideDialog() }
+        rowSetupAdb.setOnClickListener { handleAdbOrShizukuClick() }
         rowSetupBattery.setOnClickListener { requestBatteryExemption() }
         rowSetupRuntime.setOnClickListener { requestRuntimePermissions() }
         rowSetupAutoStart.setOnClickListener { openAutoStartSettings() }
@@ -202,10 +242,16 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(KEY_PROMPTED_USAGE, promptedUsageThisSession)
+        outState.putBoolean(KEY_PROMPTED_SHIZUKU, promptedShizukuThisSession)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        try {
+            Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener)
+            Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
+            Shizuku.removeRequestPermissionResultListener(shizukuPermissionResultListener)
+        } catch (_: Throwable) {}
         usageDialog?.dismiss()
         usageDialog = null
         adbDialog?.dismiss()
@@ -251,7 +297,9 @@ class MainActivity : AppCompatActivity() {
             uiHandler.postDelayed({ updateStatus() }, 500L)
         }
         updateStatus()
-        maybePromptUsageAccess()
+        if (!maybeAutoSetupViaShizuku()) {
+            maybePromptUsageAccess()
+        }
     }
 
     private fun handlePrimaryActionClick() {
@@ -276,6 +324,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun enableAccessibilityService() {
         AccessibilityHelper.setUserManuallyDisabled(this, false)
+        if (!AccessibilityHelper.hasSecureSettingsPermission(this) && ShizukuSetupHelper.isShizukuRunning()) {
+            triggerShizukuActivation()
+            return
+        }
         if (AccessibilityHelper.hasSecureSettingsPermission(this) &&
             AccessibilityHelper.isServiceInSecureSettings(this) &&
             !AccessibilityHelper.isServiceBound(this)
@@ -405,7 +457,7 @@ class MainActivity : AppCompatActivity() {
         if (hasAdbSecure) {
             applyBadgeState(badgeAdb, true)
         } else {
-            badgeAdb.setText(R.string.badge_optional)
+            badgeAdb.setText(if (ShizukuSetupHelper.isShizukuRunning()) R.string.badge_shizuku else R.string.badge_optional)
             badgeAdb.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
             badgeAdb.setBackgroundResource(R.drawable.bg_badge_setup)
         }
@@ -453,10 +505,69 @@ class MainActivity : AppCompatActivity() {
         badgeCtrlPreviewTime.setBackgroundResource(R.drawable.bg_badge_setup)
     }
 
+    private fun needsDeveloperSetup(): Boolean {
+        return !AccessibilityHelper.hasSecureSettingsPermission(this) ||
+            !AccessibilityHelper.hasUsageStatsPermission(this) ||
+            !isBatteryUnrestricted() ||
+            !hasAllRuntimePermissions()
+    }
+
+    private fun maybeAutoSetupViaShizuku(): Boolean {
+        if (!ShizukuSetupHelper.isShizukuRunning() || !needsDeveloperSetup()) return false
+        if (ShizukuSetupHelper.hasShizukuPermission()) {
+            runShizukuAutoSetup(showProgressToast = false)
+            return true
+        }
+        if (!promptedShizukuThisSession) {
+            promptedShizukuThisSession = true
+            ShizukuSetupHelper.requestShizukuPermission()
+            return true
+        }
+        return false
+    }
+
+    private fun triggerShizukuActivation() {
+        if (ShizukuSetupHelper.hasShizukuPermission()) {
+            runShizukuAutoSetup(showProgressToast = true)
+        } else {
+            promptedShizukuThisSession = true
+            ShizukuSetupHelper.requestShizukuPermission()
+        }
+    }
+
+    private fun runShizukuAutoSetup(showProgressToast: Boolean) {
+        if (showProgressToast) {
+            Toast.makeText(this, getString(R.string.toast_shizuku_activating), Toast.LENGTH_SHORT).show()
+        }
+        ShizukuSetupHelper.activateAllViaShizuku(this) { success ->
+            if (isFinishing || isDestroyed) return@activateAllViaShizuku
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+                ThreeFingerAccessibilityService.instance?.ensureCallStateCallbackRegistered()
+            }
+            updateStatus()
+            uiHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) updateStatus()
+            }, 450L)
+            if (success) {
+                Toast.makeText(this, getString(R.string.toast_shizuku_success), Toast.LENGTH_SHORT).show()
+            } else if (showProgressToast) {
+                Toast.makeText(this, getString(R.string.toast_shizuku_failed), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun handleAdbOrShizukuClick() {
+        if (ShizukuSetupHelper.isShizukuRunning()) {
+            triggerShizukuActivation()
+        } else {
+            showAdbSecureGuideDialog()
+        }
+    }
+
     private fun showAdbSecureGuideDialog() {
         val adbCmd = "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
         adbDialog?.dismiss()
-        adbDialog = AlertDialog.Builder(this)
+        val builder = AlertDialog.Builder(this)
             .setTitle(R.string.dialog_adb_title)
             .setMessage(R.string.dialog_adb_message)
             .setPositiveButton(R.string.action_copy_cmd) { _, _ ->
@@ -469,7 +580,12 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {}
             }
             .setNegativeButton(R.string.editor_done, null)
-            .show()
+        if (ShizukuSetupHelper.isShizukuInstalled(this)) {
+            builder.setNeutralButton(R.string.action_open_shizuku) { _, _ ->
+                ShizukuSetupHelper.openShizukuApp(this)
+            }
+        }
+        adbDialog = builder.show()
     }
 
     private fun openAutoStartSettings() {

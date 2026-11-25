@@ -155,6 +155,13 @@
     <string name="dialog_adb_message">لكي يعيد النظام تفعيل 3-Finger Shot تلقائياً فور إغلاق InstaPay بدون فتح الإعدادات يدوياً، شغّل أمر ADB هذا مرة واحدة من الكمبيوتر:\n\nadb shell pm grant com.fasha.threefingershot android.permission.WRITE_SECURE_SETTINGS</string>
     <string name="action_copy_cmd">نسخ الأمر</string>
     <string name="toast_adb_copied">تم نسخ أمر الـ ADB</string>
+    <string name="badge_shizuku">Shizuku</string>
+    <string name="action_grant_shizuku">تفعيل تلقائي عبر Shizuku</string>
+    <string name="action_open_shizuku">فتح Shizuku</string>
+    <string name="toast_shizuku_activating">جاري تفعيل أذونات المطوّر عبر Shizuku…</string>
+    <string name="toast_shizuku_success">تم تفعيل كل أذونات المطوّر وتشغيل الخدمة عبر Shizuku!</string>
+    <string name="toast_shizuku_denied">تم رفض صلاحية Shizuku</string>
+    <string name="toast_shizuku_failed">تعذّر التفعيل عبر Shizuku — تأكد أن Shizuku يعمل</string>
     <string name="editor_copy">نسخ للحافظة</string>
 
     <!-- Smart Screen Lens -->

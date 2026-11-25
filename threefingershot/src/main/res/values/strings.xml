@@ -155,6 +155,13 @@
     <string name="dialog_adb_message">To let Android automatically re-enable 3-Finger Shot after closing InstaPay without opening Settings manually, run this one-time ADB command from a PC:\n\nadb shell pm grant com.fasha.threefingershot android.permission.WRITE_SECURE_SETTINGS</string>
     <string name="action_copy_cmd">Copy Command</string>
     <string name="toast_adb_copied">ADB command copied</string>
+    <string name="badge_shizuku">Shizuku</string>
+    <string name="action_grant_shizuku">Activate via Shizuku</string>
+    <string name="action_open_shizuku">Open Shizuku</string>
+    <string name="toast_shizuku_activating">Activating developer permissions via Shizuku…</string>
+    <string name="toast_shizuku_success">All developer permissions &amp; service activated via Shizuku!</string>
+    <string name="toast_shizuku_denied">Shizuku authorization was denied</string>
+    <string name="toast_shizuku_failed">Could not complete Shizuku setup — verify Shizuku is running</string>
     <string name="editor_copy">Copy to Clipboard</string>
 
     <!-- Smart Screen Lens -->
