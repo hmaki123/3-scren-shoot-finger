@@ -3,6 +3,17 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+val gitCommitSha: String = (project.findProperty("gitCommitSha") as? String)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: runCatching {
+        val proc = ProcessBuilder("git", "rev-parse", "--short=7", "HEAD")
+            .directory(rootDir)
+            .redirectErrorStream(true)
+            .start()
+        proc.inputStream.bufferedReader().readText().trim().take(7).ifEmpty { "local" }
+    }.getOrDefault("local")
+
 android {
     namespace = "com.fasha.threefingershot"
     compileSdk = 35
@@ -11,8 +22,9 @@ android {
         applicationId = "com.fasha.threefingershot"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = (System.currentTimeMillis() / 60000L).toInt()
+        versionName = "1.0.0 ($gitCommitSha)"
+        resValue("string", "build_git_sha", gitCommitSha)
     }
 
     buildTypes {

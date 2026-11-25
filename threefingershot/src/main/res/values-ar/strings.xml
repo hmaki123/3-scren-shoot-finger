@@ -162,6 +162,21 @@
     <string name="toast_shizuku_success">تم تفعيل كل أذونات المطوّر وتشغيل الخدمة عبر Shizuku!</string>
     <string name="toast_shizuku_denied">تم رفض صلاحية Shizuku</string>
     <string name="toast_shizuku_failed">تعذّر التفعيل عبر Shizuku — تأكد أن Shizuku يعمل</string>
+    <string name="update_banner_title">تحديث جديد متاح</string>
+    <string name="update_banner_subtitle">اضغط لتنزيل وتثبيت التحديث مباشرة من داخل التطبيق</string>
+    <string name="update_banner_subtitle_sha">الإصدار #%1$s جاهز — اضغط تحديث للتثبيت فوراً</string>
+    <string name="action_update_now">تحديث</string>
+    <string name="setup_update_title">تحديثات التطبيق</string>
+    <string name="setup_update_desc_checking">جاري التحقق من وجود تحديثات…</string>
+    <string name="setup_update_desc_current">الإصدار الحالي #%1$s — اضغط للبحث عن تحديث</string>
+    <string name="setup_update_desc_available">تحديث جديد #%1$s متاح — اضغط للتثبيت</string>
+    <string name="badge_up_to_date">محدّث</string>
+    <string name="badge_update_available">تحديث</string>
+    <string name="update_progress_fmt">جاري التحميل %1$d%%…</string>
+    <string name="update_installing_silent">جاري التثبيت تلقائياً عبر Shizuku وإعادة التشغيل…</string>
+    <string name="update_installing_prompt">جاري فتح مثبّت التحديث…</string>
+    <string name="toast_update_latest">أنت على أحدث إصدار بالفعل (#%1$s)</string>
+    <string name="toast_update_failed">تعذّر تحميل التحديث — تأكد من الاتصال بالإنترنت</string>
     <string name="editor_copy">نسخ للحافظة</string>
 
     <!-- Smart Screen Lens -->

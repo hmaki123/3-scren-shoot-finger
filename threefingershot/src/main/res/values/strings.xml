@@ -162,6 +162,21 @@
     <string name="toast_shizuku_success">All developer permissions &amp; service activated via Shizuku!</string>
     <string name="toast_shizuku_denied">Shizuku authorization was denied</string>
     <string name="toast_shizuku_failed">Could not complete Shizuku setup — verify Shizuku is running</string>
+    <string name="update_banner_title">New Update Available</string>
+    <string name="update_banner_subtitle">Tap to download &amp; install directly inside the app</string>
+    <string name="update_banner_subtitle_sha">Build #%1$s is ready — tap Update to install now</string>
+    <string name="action_update_now">Update</string>
+    <string name="setup_update_title">App Updates</string>
+    <string name="setup_update_desc_checking">Checking for updates…</string>
+    <string name="setup_update_desc_current">Current build #%1$s — tap to check for updates</string>
+    <string name="setup_update_desc_available">New build #%1$s available — tap to update</string>
+    <string name="badge_up_to_date">Latest</string>
+    <string name="badge_update_available">Update</string>
+    <string name="update_progress_fmt">Downloading %1$d%%…</string>
+    <string name="update_installing_silent">Installing silently via Shizuku &amp; restarting…</string>
+    <string name="update_installing_prompt">Opening installer…</string>
+    <string name="toast_update_latest">You are on the latest build (#%1$s)</string>
+    <string name="toast_update_failed">Update download failed — check internet connection</string>
     <string name="editor_copy">Copy to Clipboard</string>
 
     <!-- Smart Screen Lens -->
