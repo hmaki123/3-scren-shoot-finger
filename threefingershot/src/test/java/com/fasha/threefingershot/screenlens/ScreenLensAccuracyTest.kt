@@ -91,11 +91,25 @@ class ScreenLensAccuracyTest {
     fun opticalFontCalibrationPunctuationPreservationAndMixedArabicProtectionWork() {
         val engine = ScreenOcrEngine()
 
-        // 1. Optical font calibration restores true textSize instead of shrinking by 0.85x
-        val withDescenders = engine.estimateOpticalFontSizePx(30f, "Display Settings")
-        val capsOnly = engine.estimateOpticalFontSizePx(24f, "SETTINGS")
-        assertTrue("Expected ~31.9px for descender line: $withDescenders", withDescenders in 30.0f..34.0f)
-        assertTrue("Expected ~31.5px for caps-only line: $capsOnly", capsOnly in 29.5f..34.0f)
+        // 1. 720x1576 @ 280dpi (1.75x) & FHD exact font calibration:
+        //    14sp text = 24.5px -> ML Kit box ~29px, actual pixel ink height ~21.8px (with descenders) or ~17.4px (caps only)
+        val exactFromDescenderInk = engine.estimateOpticalFontSizePx(
+            rawLineHeightPx = 29f,
+            sampleText = "Display Settings",
+            measuredInkHeightPx = 21.8f
+        )
+        val exactFromCapsInk = engine.estimateOpticalFontSizePx(
+            rawLineHeightPx = 28f,
+            sampleText = "SETTINGS",
+            measuredInkHeightPx = 17.4f
+        )
+        val fallbackBoxOnly = engine.estimateOpticalFontSizePx(
+            rawLineHeightPx = 29f,
+            sampleText = "Display Settings"
+        )
+        assertTrue("Expected ~24.5px (14sp) on 720p, never inflated >27px: $exactFromDescenderInk", exactFromDescenderInk in 23.0f..26.0f)
+        assertTrue("Expected ~24.5px (14sp) for caps-only on 720p: $exactFromCapsInk", exactFromCapsInk in 23.0f..26.0f)
+        assertTrue("Expected ~24.4px from raw ML Kit box without inflation: $fallbackBoxOnly", fallbackBoxOnly in 23.0f..26.0f)
 
         // 2. Trailing punctuation preservation (`:`, `?`, `!`, `...`)
         assertEquals("الإعدادات:", ScreenTranslationEngine.restoreTrailingPunctuation("Settings:", "الإعدادات"))

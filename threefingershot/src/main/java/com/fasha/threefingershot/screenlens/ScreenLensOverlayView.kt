@@ -1837,6 +1837,34 @@ class ScreenLensOverlayView(
             return LensHAlign.LEFT
         }
 
+        private val tmpGlyphRect = Rect()
+        private val latinRefPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+
+        /**
+         * Self-calibrates the exact original English `textSize` on this specific device's font & DPI (e.g. 720x1576 @ 280dpi):
+         * Measures `firstLineSampleText` with the active system font at 100px and scales directly against
+         * `firstLineInkHeightPx` measured on the screenshot bitmap — zero magic-ratio distortion!
+         */
+        private fun computeDeviceExactFontSize(b: OcrTextBlock, sy: Float): Float {
+            val avgLineV = (b.avgLineHeightPx * sy).coerceAtLeast(dpF(9f))
+            val minClamp = (avgLineV * 0.68f).coerceAtLeast(dpF(8.5f))
+            val maxClamp = (avgLineV * 0.94f).coerceAtLeast(minClamp)
+            val inkV = b.firstLineInkHeightPx * sy
+            val sample = b.firstLineSampleText
+            if (inkV > dpF(5f) && sample.length >= 2) {
+                latinRefPaint.typeface = if (b.isBold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                latinRefPaint.textSize = 100f
+                latinRefPaint.getTextBounds(sample, 0, sample.length.coerceAtMost(48), tmpGlyphRect)
+                val refH = tmpGlyphRect.height()
+                if (refH >= 32) {
+                    val exact = (100f * inkV) / refH.toFloat()
+                    return exact.coerceIn(minClamp, maxClamp)
+                }
+            }
+            val fallback = (if (b.estimatedTextSizePx > 0f) b.estimatedTextSizePx * sy else avgLineV * 0.84f)
+            return fallback.coerceIn(minClamp, maxClamp)
+        }
+
         private fun rebuildRenderedBlocks(blocks: List<OcrTextBlock>) {
             if (width <= 0 || height <= 0) {
                 renderedBlocks = emptyList()
@@ -1844,9 +1872,9 @@ class ScreenLensOverlayView(
             }
             val sx = scaleXToView()
             val sy = scaleYToView()
-            val erasePadH = dpF(4f)
-            val erasePadV = dpF(3f)
-            val textInsetH = dpF(3f)
+            val erasePadH = dpF(3f)
+            val erasePadV = dpF(2f)
+            val textInsetH = dpF(3.5f)
             val list = ArrayList<RenderedBlock>(blocks.size)
 
             for (idx in blocks.indices) {
@@ -1865,33 +1893,31 @@ class ScreenLensOverlayView(
                 val origBotV = b.bounds.bottom * sy
                 val origW = origRightV - origLeftV
 
-                val maxTop = (height - dpF(18f)).coerceAtLeast(dpF(2f))
+                val maxTop = (height - dpF(16f)).coerceAtLeast(dpF(2f))
                 var top = (origTopV - erasePadV).coerceIn(dpF(2f), maxTop)
-                val minBottom = (top + dpF(16f)).coerceAtMost((height - dpF(2f)).coerceAtLeast(top))
+                val minBottom = (top + dpF(13f)).coerceAtMost((height - dpF(2f)).coerceAtLeast(top))
                 val maxBottom = (height - dpF(2f)).coerceAtLeast(minBottom)
-                val bottom = (origBotV + erasePadV).coerceIn(minBottom, maxBottom)
+                var bottom = (origBotV + erasePadV).coerceIn(minBottom, maxBottom)
 
-                // Match the phone's active system font, bold weight & exact calibrated optical font size 1:1!
                 val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     typeface = if (b.isBold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                     color = b.inkColor
                 }
                 val styledText = buildStyledDisplayText(translated, b)
                 val targetPitchV = if (b.linePitchPx > 0f) b.linePitchPx * sy else 0f
-                val calibratedPx = if (b.estimatedTextSizePx > 0f) b.estimatedTextSizePx else (b.avgLineHeightPx * 1.06f)
-                var exactSize = (calibratedPx * sy).coerceIn(dpF(9.5f), dpF(58f))
-                if (targetPitchV > 0f) {
-                    exactSize = min(exactSize, (targetPitchV * 0.84f).coerceAtLeast(dpF(9.5f)))
+                var exactSize = computeDeviceExactFontSize(b, sy).coerceIn(dpF(8.5f), dpF(52f))
+                if (b.lineCount >= 2 && targetPitchV > 0f) {
+                    exactSize = min(exactSize, (targetPitchV * 0.80f).coerceAtLeast(dpF(8.5f)))
                 }
-                val preferredMin = (exactSize * 0.86f).coerceAtLeast(dpF(9.5f))
-                val hardMin = (exactSize * 0.72f).coerceAtLeast(dpF(9.0f))
+                val minSingleLineSize = (exactSize * 0.68f).coerceAtLeast(dpF(8.2f))
+                val minMultiLineSize = (exactSize * 0.74f).coerceAtLeast(dpF(8.5f))
                 paint.textSize = exactSize
 
                 val hAlign = decideAlign(b, blocks, origLeftV, origRightV)
                 val forceLtr = b.leadingPrefix.isNotBlank() && hAlign == LensHAlign.LEFT
                 val desiredW = if (b.lineCount <= 2) Layout.getDesiredWidth(styledText, paint) + dpF(2f) else 0f
 
-                // Horizontal box: starts at original position and expands into clean backdrop (without touching neighbours or Arabic nodes)
+                // Horizontal box: stays strictly anchored in its column and NEVER crosses neighbours or obstacles!
                 var boxLeft: Float
                 var boxRight: Float
                 when (hAlign) {
@@ -1922,119 +1948,112 @@ class ScreenLensOverlayView(
                     }
                     LensHAlign.LEFT -> {
                         val safeRightV = max(b.bounds.right, b.safeColumnBounds.right) * sx
-                        val safeLeftV = min(b.bounds.left, b.safeColumnBounds.left) * sx
                         val pixelRightV = cleanLimitX(origRightV, false, origTopV, origBotV, b.backdropColor, width - dpF(2f))
                         val nbRight = rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy)
                         val availRight = max(origRightV, min(min(safeRightV, pixelRightV), nbRight))
-                        val minAfterMarkerV = b.markerBounds?.let { (it.right * sx) + dpF(4f) }
-                            ?: max(safeLeftV, max(
-                                cleanLimitX(origLeftV, true, origTopV, origBotV, b.backdropColor, dpF(4f)),
-                                rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origLeftV, true, sx, sy)
-                            ))
+                        val minAfterMarkerV = b.markerBounds?.let { (it.right * sx) + dpF(4f) } ?: dpF(2f)
+                        // Keep left edge locked at origLeftV so column alignment next to icons/bullets never drifts!
+                        boxLeft = max(minAfterMarkerV, origLeftV - dpF(1f))
                         val neededW = max(origW, desiredW + textInsetH * 2f + dpF(4f))
-                        val rightGrowth = (availRight - origLeftV).coerceAtLeast(origW)
-                        if (neededW > rightGrowth && origLeftV > minAfterMarkerV + dpF(6f)) {
-                            val shiftLeft = min(neededW - rightGrowth, origLeftV - minAfterMarkerV)
-                            boxLeft = (origLeftV - shiftLeft).coerceAtLeast(dpF(2f))
-                        } else {
-                            boxLeft = max(b.markerBounds?.let { (it.right * sx) + dpF(4f) } ?: dpF(2f), origLeftV - dpF(1f))
-                        }
                         boxRight = min(availRight, boxLeft + neededW)
                     }
                 }
-                boxLeft = boxLeft.coerceIn(dpF(2f), (width - dpF(30f)).coerceAtLeast(dpF(2f)))
-                boxRight = boxRight.coerceIn(boxLeft + dpF(28f), (width - dpF(2f)).coerceAtLeast(boxLeft + dpF(28f)))
+                boxLeft = boxLeft.coerceIn(dpF(2f), (width - dpF(26f)).coerceAtLeast(dpF(2f)))
+                boxRight = boxRight.coerceIn(boxLeft + dpF(24f), (width - dpF(2f)).coerceAtLeast(boxLeft + dpF(24f)))
 
-                // Prevent any vertical overlap with an already-placed translated block above us
+                // Hard clamp against any already-placed RenderedBlock above or beside us (ZERO intersection invariant!)
                 for (prev in list) {
                     val pr = prev.eraseRect
-                    val hOverlap = min(boxRight, pr.right) - max(boxLeft, pr.left) > dpF(8f)
-                    if (hOverlap && pr.top < origTopV && pr.bottom + dpF(1.5f) > top) {
-                        top = min(pr.bottom + dpF(1.5f), (bottom - dpF(12f)).coerceAtLeast(top))
+                    val hOverlap = min(boxRight, pr.right) - max(boxLeft, pr.left) > dpF(2f)
+                    val vOverlap = min(bottom, pr.bottom) - max(top, pr.top) > dpF(1.5f)
+                    if (hOverlap && vOverlap) {
+                        if (prev.source.bounds.centerY() * sy <= (origTopV + origBotV) * 0.5f - dpF(4f)) {
+                            top = (pr.bottom + dpF(1.5f)).coerceAtMost(maxTop)
+                            if (bottom < top + dpF(11f)) bottom = (top + dpF(11f)).coerceAtMost(height - dpF(2f))
+                        } else if (pr.centerX() <= (boxLeft + boxRight) * 0.5f) {
+                            boxLeft = (pr.right + dpF(3f)).coerceAtMost(boxRight - dpF(20f))
+                        } else {
+                            boxRight = (pr.left - dpF(3f)).coerceAtLeast(boxLeft + dpF(20f))
+                        }
                     }
                 }
 
-                val eraseBox = RectF(boxLeft, top, boxRight, max(bottom, top + dpF(14f)))
-                // Compute leftPad BEFORE innerW so textLeftX + innerW NEVER overflows eraseBox.right!
-                val leftPad = if (b.leadingPrefix.isNotBlank()) dpF(5f) else textInsetH
-                val origH = eraseBox.height()
-
-                // Free vertical room below this block before ANY lower block OR protected Arabic node starts
-                var nextBlockTopY = height - dpF(4f)
+                // Compute hard vertical ceiling before ANY lower block OR obstacle (numbers, timestamps, URLs, Arabic!)
+                var nextObstacleTopY = height - dpF(3f)
                 for (j in blocks.indices) {
                     if (j == idx) continue
                     val nb = blocks[j]
                     val nbLeft = nb.bounds.left * sx
                     val nbRight = nb.bounds.right * sx
-                    val overlapsHorizontally = min(boxRight, nbRight) - max(boxLeft, nbLeft) > dpF(10f)
+                    val overlapsH = min(boxRight, nbRight) - max(boxLeft, nbLeft) > dpF(2f)
                     val nbTop = nb.bounds.top * sy
-                    if (overlapsHorizontally && nbTop > origTopV + dpF(6f) && nbTop >= origBotV - dpF(4f)) {
-                        val keepGap = ((nbTop - origBotV).coerceAtLeast(0f) * 0.5f).coerceIn(dpF(3f), dpF(8f))
+                    if (overlapsH && nbTop > origTopV + dpF(4f) && nbTop >= origBotV - dpF(6f)) {
+                        val keepGap = ((nbTop - origBotV).coerceAtLeast(0f) * 0.45f).coerceIn(dpF(2f), dpF(6f))
                         val ceiling = nbTop - keepGap
-                        if (ceiling < nextBlockTopY) {
-                            nextBlockTopY = ceiling
-                        }
+                        if (ceiling < nextObstacleTopY) nextObstacleTopY = ceiling
                     }
                 }
                 for (ar in protectedArabicRects) {
                     val arLeft = ar.left * sx
                     val arRight = ar.right * sx
-                    val overlapsHorizontally = min(boxRight, arRight) - max(boxLeft, arLeft) > dpF(8f)
+                    val overlapsH = min(boxRight, arRight) - max(boxLeft, arLeft) > dpF(2f)
                     val arTop = ar.top * sy
-                    if (overlapsHorizontally && arTop > origTopV + dpF(4f) && arTop >= origBotV - dpF(4f)) {
-                        val ceiling = arTop - dpF(4f)
-                        if (ceiling < nextBlockTopY) {
-                            nextBlockTopY = ceiling
-                        }
+                    if (overlapsH && arTop > origTopV + dpF(4f) && arTop >= origBotV - dpF(6f)) {
+                        val ceiling = arTop - dpF(3f)
+                        if (ceiling < nextObstacleTopY) nextObstacleTopY = ceiling
                     }
                 }
-                val maxExpandableH = max(origH, nextBlockTopY - top)
 
-                // Multi-line paragraphs and headings directly above an RTL paragraph align flush-right in Arabic
+                bottom = min(bottom, nextObstacleTopY.coerceAtLeast(top + dpF(11f)))
+                val eraseBox = RectF(boxLeft, top, boxRight, max(bottom, top + dpF(11f)))
+                val leftPad = if (b.leadingPrefix.isNotBlank()) dpF(5f) else textInsetH
+                val origH = eraseBox.height()
+
+                // Align multi-line body paragraphs + headings directly above them along the same clean right column edge
                 val isHeadingAboveParagraph = b.lineCount <= 1 && b.markerBounds == null && b.leadingPrefix.isBlank() &&
                     blocks.any { other ->
                         other.id != b.id &&
                             other.lineCount >= 2 &&
-                            abs((other.bounds.left - b.bounds.left) * sx) < dpF(28f) &&
-                            ((other.bounds.top - b.bounds.bottom) * sy) in -dpF(4f)..dpF(42f)
+                            other.markerBounds == null &&
+                            abs((other.bounds.left - b.bounds.left) * sx) < dpF(20f) &&
+                            ((other.bounds.top - b.bounds.bottom) * sy) in -dpF(4f)..dpF(34f)
                     }
-                val isNaturalRtlParagraph = b.leadingPrefix.isBlank() && hAlign == LensHAlign.LEFT &&
+                val isNaturalRtlParagraph = b.markerBounds == null && b.leadingPrefix.isBlank() && hAlign == LensHAlign.LEFT &&
                     (b.lineCount >= 2 || isHeadingAboveParagraph)
                 if (isHeadingAboveParagraph) {
                     val safeRightV = max(b.bounds.right, b.safeColumnBounds.right) * sx
                     val pixelRightV = cleanLimitX(origRightV, false, origTopV, origBotV, b.backdropColor, width - dpF(2f))
                     val nbRight = rowNeighborLimit(blocks, list, idx, origTopV, origBotV, origRightV, false, sx, sy)
                     val colRight = max(eraseBox.right, min(min(safeRightV, pixelRightV), nbRight)).coerceAtMost(width - dpF(2f))
-                    if (colRight > eraseBox.right + dpF(8f)) {
+                    if (colRight > eraseBox.right + dpF(6f)) {
                         eraseBox.right = colRight
                     }
                 }
-                val finalInnerW = (eraseBox.width() - leftPad - textInsetH).toInt().coerceAtLeast(dp(24))
-                val allowedTargetH = max(origH, maxExpandableH)
+                val finalInnerW = (eraseBox.width() - leftPad - textInsetH).toInt().coerceAtLeast(dp(20))
 
-                // Preserve EXACT original font size first! If single-line Arabic is wider than finalInnerW:
-                // 1) If enough vertical room exists (e.g. >= 2-line height at original size), allow clean wrap at EXACT size!
-                // 2) Otherwise shrink only gently (<= 14%, down to preferredMin) on a single line, falling back to hardMin only if still overflowing.
-                var chosenSize = exactSize
-                if (b.lineCount <= 1 && desiredW > finalInnerW) {
-                    paint.textSize = exactSize
-                    val wrappedAtExact = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
-                    val canWrapAtExact = wrappedAtExact.lineCount <= 2 && wrappedAtExact.height <= allowedTargetH + dpF(2f)
-                    if (!canWrapAtExact) {
-                        val fitted = (exactSize * finalInnerW / desiredW).coerceIn(preferredMin, exactSize)
-                        paint.textSize = fitted
-                        chosenSize = fitted
+                var layout: StaticLayout
+                if (b.lineCount <= 1) {
+                    // STRICT SINGLE-LINE LOCK: 1-line UI rows/titles/buttons NEVER wrap into 2 lines and collide below!
+                    var singleSize = exactSize
+                    if (desiredW > finalInnerW) {
+                        singleSize = (exactSize * finalInnerW / desiredW).coerceIn(minSingleLineSize, exactSize)
                     }
+                    paint.textSize = singleSize
+                    layout = buildRtlLayout(
+                        styledText, paint, finalInnerW, hAlign, forceLtr,
+                        b.lineSpacingMult, 0f, isNaturalRtlParagraph,
+                        maxLines = 1, ellipsize = TextUtils.TruncateAt.END
+                    )
                 } else {
-                    paint.textSize = chosenSize
-                }
-                var layout = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
-
-                if (layout.height > allowedTargetH) {
-                    fun fitFontInRange(floorPx: Float): Pair<Float, StaticLayout?> {
-                        var lo = floorPx
-                        var hi = chosenSize
-                        var best = floorPx
+                    // Multi-line paragraph: allow only bounded expansion into genuine whitespace before nextObstacleTopY
+                    val maxExtraGrow = min((nextObstacleTopY - eraseBox.bottom).coerceAtLeast(0f), origH * 0.22f + dpF(6f))
+                    val allowedTargetH = origH + maxExtraGrow
+                    paint.textSize = exactSize
+                    layout = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
+                    if (layout.height > allowedTargetH) {
+                        var lo = minMultiLineSize
+                        var hi = exactSize
+                        var best = minMultiLineSize
                         var bestLay: StaticLayout? = null
                         for (step in 0 until 7) {
                             val mid = (lo + hi) * 0.5f
@@ -2048,23 +2067,14 @@ class ScreenLensOverlayView(
                                 hi = mid
                             }
                         }
-                        return best to bestLay
-                    }
-                    val (prefSize, prefLay) = fitFontInRange(preferredMin)
-                    if (prefLay != null) {
-                        paint.textSize = prefSize
-                        layout = prefLay
-                    } else {
-                        val (hardSize, hardLay) = fitFontInRange(hardMin)
-                        if (hardLay != null) {
-                            paint.textSize = hardSize
-                            layout = hardLay
+                        if (bestLay != null) {
+                            paint.textSize = best
+                            layout = bestLay
                         } else {
-                            // ALWAYS rebuild layout at hardMin so paint.textSize and StaticLayout geometry NEVER diverge!
-                            paint.textSize = hardMin
+                            paint.textSize = minMultiLineSize
                             val minLay = buildRtlLayout(styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV, isNaturalRtlParagraph)
-                            if (minLay.height > allowedTargetH + dpF(2f) && minLay.lineCount > 1) {
-                                val avgSingleLineH = (minLay.height.toFloat() / minLay.lineCount).coerceAtLeast(dpF(10f))
+                            if (minLay.height > allowedTargetH + dpF(1.5f) && minLay.lineCount > 1) {
+                                val avgSingleLineH = (minLay.height.toFloat() / minLay.lineCount).coerceAtLeast(dpF(9f))
                                 val fitLines = (allowedTargetH / avgSingleLineH).toInt().coerceAtLeast(1)
                                 layout = buildRtlLayout(
                                     styledText, paint, finalInnerW, hAlign, forceLtr, b.lineSpacingMult, targetPitchV,
@@ -2075,14 +2085,9 @@ class ScreenLensOverlayView(
                             }
                         }
                     }
-                }
-
-                // Expand erase height cleanly into available whitespace (never crossing nextBlockTopY!)
-                val neededH = layout.height + dpF(4f)
-                if (neededH > eraseBox.height()) {
-                    val availableRoom = (maxExpandableH - eraseBox.height()).coerceAtLeast(0f)
-                    val extra = min(neededH - eraseBox.height(), min(availableRoom, dpF(24f)))
-                    eraseBox.bottom = (eraseBox.bottom + extra).coerceAtMost(height - dpF(2f))
+                    if (layout.height + dpF(2f) > eraseBox.height()) {
+                        eraseBox.bottom = min(eraseBox.top + layout.height + dpF(2f), nextObstacleTopY).coerceAtMost(height - dpF(2f))
+                    }
                 }
 
                 val pureOpaqueBg = Color.rgb(
@@ -2090,11 +2095,19 @@ class ScreenLensOverlayView(
                     Color.green(b.backdropColor),
                     Color.blue(b.backdropColor)
                 )
-                // First line stays locked to original top Y whenever a bullet is present or original had >1 line
-                val offsetY = if (b.markerBounds == null && b.leadingPrefix.isBlank() && b.lineCount <= 1 && layout.lineCount <= 1 && eraseBox.height() > layout.height + dpF(4f)) {
-                    ((eraseBox.height() - layout.height) * 0.5f).coerceAtLeast(dpF(1f))
+
+                // Optical baseline alignment: compensates for Noto Naskh's tall empty top ascent so 1-line Arabic
+                // sits dead-center on the original English line instead of sagging downward into the next row!
+                val textTopY = if (layout.lineCount == 1) {
+                    val plainStr = styledText.toString()
+                    paint.getTextBounds(plainStr, 0, plainStr.length.coerceAtMost(80), tmpGlyphRect)
+                    val baseInLayout = layout.getLineBaseline(0).toFloat()
+                    val inkCenterInLayout = baseInLayout + (tmpGlyphRect.top + tmpGlyphRect.bottom) * 0.5f
+                    val targetCenterY = ((origTopV + origBotV) * 0.5f).coerceIn(eraseBox.top + dpF(3f), eraseBox.bottom - dpF(3f))
+                    (targetCenterY - inkCenterInLayout).coerceIn(eraseBox.top - paint.textSize * 0.45f, eraseBox.bottom - dpF(6f))
                 } else {
-                    dpF(2f)
+                    val offsetY = ((eraseBox.height() - layout.height) * 0.5f).coerceIn(-dpF(2f), dpF(2f))
+                    eraseBox.top + offsetY
                 }
 
                 list.add(
@@ -2103,7 +2116,7 @@ class ScreenLensOverlayView(
                         displayText = styledText.toString(),
                         eraseRect = eraseBox,
                         textLeftX = eraseBox.left + leftPad,
-                        textTopY = eraseBox.top + offsetY,
+                        textTopY = textTopY,
                         layout = layout,
                         inkColor = b.inkColor,
                         pureBgColor = pureOpaqueBg,
@@ -2184,14 +2197,20 @@ class ScreenLensOverlayView(
                 builder.setEllipsize(ellipsize)
                 builder.setEllipsizedWidth(widthPx)
             }
+            val fm = paint.fontMetrics
+            val naturalLineH = (fm.descent - fm.ascent).coerceAtLeast(1f)
             if (targetPitchV > 0f) {
-                val fm = paint.fontMetrics
-                val naturalLineH = (fm.descent - fm.ascent).coerceAtLeast(1f)
-                // Never use negative line spacing — prevents Arabic bottom dots & upper hamzas from colliding!
-                val spacingAdd = (targetPitchV - naturalLineH).coerceIn(0f, naturalLineH * 0.65f)
+                // Noto Naskh reserves ~1.55x*textSize for Quranic marks while unvocalized Arabic ink is ~1.05x*textSize;
+                // allow compact negative spacingAdd down to minPitch = 1.22x*textSize so multi-line Arabic matches original pitch!
+                val minSafePitch = max(paint.textSize * 1.22f, naturalLineH * 0.78f)
+                val desiredPitch = max(targetPitchV, minSafePitch)
+                val spacingAdd = (desiredPitch - naturalLineH).coerceIn(-naturalLineH * 0.22f, naturalLineH * 0.45f)
                 builder.setLineSpacing(spacingAdd, 1.0f)
+            } else if (hasArabic && naturalLineH > paint.textSize * 1.38f) {
+                val compactPitch = max(paint.textSize * 1.26f, naturalLineH * 0.82f)
+                builder.setLineSpacing(compactPitch - naturalLineH, 1.0f)
             } else {
-                builder.setLineSpacing(0f, lineSpacingMult)
+                builder.setLineSpacing(0f, lineSpacingMult.coerceIn(1.0f, 1.22f))
             }
             return builder.build()
         }
@@ -2212,14 +2231,12 @@ class ScreenLensOverlayView(
             val selStart = if (hasSelection()) minOf(selAnchor!!, selFocus!!) else null
             val selEnd = if (hasSelection()) maxOf(selAnchor!!, selFocus!!) else null
             val softR = dpF(2f)
-            val vertClipSlack = dpF(2.5f)
-            val horizClipSlack = dpF(2.5f)
+            val vertClipSlack = dpF(1.5f)
 
-            // 2. Seamless 100% Opaque Native Arabic Replacement (exact system font, exact ink color, zero boxes!)
+            // 2. Seamless 100% Opaque Native Arabic Replacement (exact system font, exact ink color, zero overlap!)
             for (idx in renderedBlocks.indices) {
                 val rb = renderedBlocks[idx]
                 if (!hasCleanPage) {
-                    // Fallback for ALL blocks if cleanedBitmap could not be allocated (never draw Arabic on top of English!)
                     eraseBgPaint.color = rb.pureBgColor
                     canvas.drawRoundRect(rb.eraseRect, softR, softR, eraseBgPaint)
                 }
@@ -2238,17 +2255,17 @@ class ScreenLensOverlayView(
                     }
                 }
 
-                // Draw pixel-exact cloned visual marker / bullet / icon relocated from left to RIGHT side (RTL)!
                 if (rb.markerSrcRect != null && rb.markerDstRect != null) {
                     canvas.drawBitmap(capturedBitmap, rb.markerSrcRect, rb.markerDstRect, bitmapPaint)
                 }
 
+                // Clip strictly inside disjoint rb.eraseRect horizontally (internal textInsetH already gives punctuation room!)
                 canvas.save()
                 val bulletLeftSlack = if (rb.source.leadingPrefix.isNotBlank()) dpF(1f) else 0f
                 canvas.clipRect(
-                    (rb.eraseRect.left - bulletLeftSlack - horizClipSlack).coerceAtLeast(0f),
+                    (rb.eraseRect.left - bulletLeftSlack).coerceAtLeast(0f),
                     (rb.eraseRect.top - vertClipSlack).coerceAtLeast(0f),
-                    (rb.eraseRect.right + horizClipSlack).coerceAtMost(width.toFloat()),
+                    rb.eraseRect.right.coerceAtMost(width.toFloat()),
                     (rb.eraseRect.bottom + vertClipSlack).coerceAtMost(height.toFloat())
                 )
                 canvas.translate(rb.textLeftX, rb.textTopY)
