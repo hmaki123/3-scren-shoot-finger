@@ -116,32 +116,37 @@ object AppUpdateHelper {
     private fun fetchRemoteVersionInfo(): UpdateInfo? {
         for (repo in RELEASE_REPOS) {
             val defaultApkUrl = "https://github.com/$repo/releases/download/latest/ThreeFingerShot-debug.apk"
-            val versionJsonUrl = "https://github.com/$repo/releases/download/latest/version.json"
+            val versionJsonUrls = listOf(
+                "https://github.com/$repo/releases/download/latest/version.json",
+                "https://raw.githubusercontent.com/$repo/main/version.json"
+            )
             val releaseApiUrl = "https://api.github.com/repos/$repo/releases/tags/latest"
 
-            // 1. Primary CDN endpoint (version.json in release assets — zero GitHub API rate limit!)
-            try {
-                val req = Request.Builder()
-                    .url("$versionJsonUrl?t=${System.currentTimeMillis()}")
-                    .cacheControl(CacheControl.FORCE_NETWORK)
-                    .header("Accept", "application/json")
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val bodyStr = resp.body?.string().orEmpty()
-                        if (bodyStr.isNotBlank()) {
-                            val json = JSONObject(bodyStr)
-                            val sha = json.optString("sha").trim().lowercase().take(7)
-                            val builtAt = json.optString("built_at").trim()
-                            val apkUrl = json.optString("apk_url").trim().ifEmpty { defaultApkUrl }
-                            if (sha.length == 7) {
-                                return UpdateInfo(sha, builtAt, apkUrl)
+            // 1. Primary CDN endpoints (version.json in release assets / raw CDN — zero GitHub API rate limit!)
+            for (versionJsonUrl in versionJsonUrls) {
+                try {
+                    val req = Request.Builder()
+                        .url("$versionJsonUrl?t=${System.currentTimeMillis()}")
+                        .cacheControl(CacheControl.FORCE_NETWORK)
+                        .header("Accept", "application/json")
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val bodyStr = resp.body?.string().orEmpty()
+                            if (bodyStr.isNotBlank()) {
+                                val json = JSONObject(bodyStr)
+                                val sha = json.optString("sha").trim().lowercase().take(7)
+                                val builtAt = json.optString("built_at").trim()
+                                val apkUrl = json.optString("apk_url").trim().ifEmpty { defaultApkUrl }
+                                if (sha.length == 7) {
+                                    return UpdateInfo(sha, builtAt, apkUrl)
+                                }
                             }
                         }
                     }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "version.json fetch fallback ($versionJsonUrl): ${t.message}")
                 }
-            } catch (t: Throwable) {
-                Log.w(TAG, "version.json fetch fallback ($repo): ${t.message}")
             }
 
             // 2. Fallback to GitHub Releases REST API

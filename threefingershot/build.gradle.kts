@@ -25,6 +25,11 @@ android {
         versionCode = (System.currentTimeMillis() / 60000L).toInt()
         versionName = "1.1.0 ($gitCommitSha)"
         resValue("string", "build_git_sha", gitCommitSha)
+
+        ndk {
+            // Real Android devices are ARM; drop ~58 MB of unused x86/x86_64 emulator ML Kit binaries
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {
