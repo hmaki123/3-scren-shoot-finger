@@ -84,6 +84,8 @@ class MainActivity : AppCompatActivity() {
     private val uiHandler = Handler(Looper.getMainLooper())
     private var promptedUsageThisSession = false
     private var promptedShizukuThisSession = false
+    private var shizukuFailedThisSession = false
+    private var pendingShizukuEnableFallback = false
     private var isBindingControls = false
     private var usageDialog: AlertDialog? = null
     private var adbDialog: AlertDialog? = null
@@ -111,11 +113,21 @@ class MainActivity : AppCompatActivity() {
         if (requestCode != ShizukuSetupHelper.REQ_CODE_SHIZUKU) return@OnRequestPermissionResultListener
         uiHandler.post {
             if (isFinishing || isDestroyed) return@post
+            val fallbackToSettings = pendingShizukuEnableFallback
+            pendingShizukuEnableFallback = false
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                runShizukuAutoSetup(showProgressToast = true)
+                shizukuFailedThisSession = false
+                runShizukuAutoSetup(
+                    showProgressToast = true,
+                    fallbackToAccessibilitySettings = fallbackToSettings
+                )
             } else {
+                shizukuFailedThisSession = true
                 Toast.makeText(this, getString(R.string.toast_shizuku_denied), Toast.LENGTH_SHORT).show()
                 updateStatus()
+                if (fallbackToSettings) {
+                    openAccessibilitySettingsFallback()
+                }
             }
         }
     }
@@ -412,10 +424,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun enableAccessibilityService() {
         AccessibilityHelper.setUserManuallyDisabled(this, false)
-        if (!AccessibilityHelper.hasSecureSettingsPermission(this) && ShizukuSetupHelper.isShizukuRunning()) {
-            triggerShizukuActivation()
+        val canUseShizuku = ShizukuSetupHelper.isShizukuRunning() &&
+            (ShizukuSetupHelper.hasShizukuPermission() || !ShizukuSetupHelper.isShizukuPermissionPermanentlyDenied())
+        if (!AccessibilityHelper.hasSecureSettingsPermission(this) &&
+            !shizukuFailedThisSession &&
+            canUseShizuku
+        ) {
+            triggerShizukuActivation(fallbackToAccessibilitySettings = true)
             return
         }
+        openAccessibilitySettingsFallback()
+    }
+
+    private fun openAccessibilitySettingsFallback() {
         if (AccessibilityHelper.hasSecureSettingsPermission(this) &&
             AccessibilityHelper.isServiceInSecureSettings(this) &&
             !AccessibilityHelper.isServiceBound(this)
@@ -425,7 +446,7 @@ class MainActivity : AppCompatActivity() {
             }
             Toast.makeText(this, getString(R.string.toast_service_refreshed), Toast.LENGTH_SHORT).show()
         } else {
-            val handled = AccessibilityHelper.setServiceEnabled(this, true)
+            val handled = AccessibilityHelper.setServiceEnabled(this, true, openSettingsFallback = true)
             if (handled && AccessibilityHelper.hasSecureSettingsPermission(this)) {
                 Toast.makeText(this, getString(R.string.toast_service_enabled), Toast.LENGTH_SHORT).show()
             }
@@ -599,29 +620,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun maybeAutoSetupViaShizuku(): Boolean {
-        if (!ShizukuSetupHelper.isShizukuRunning() || !needsDeveloperSetup()) return false
+        if (shizukuFailedThisSession || !ShizukuSetupHelper.isShizukuRunning() || !needsDeveloperSetup()) return false
         if (ShizukuSetupHelper.hasShizukuPermission()) {
-            runShizukuAutoSetup(showProgressToast = false)
+            runShizukuAutoSetup(showProgressToast = false, fallbackToAccessibilitySettings = false)
             return true
         }
-        if (!promptedShizukuThisSession) {
+        if (!promptedShizukuThisSession && !ShizukuSetupHelper.isShizukuPermissionPermanentlyDenied()) {
             promptedShizukuThisSession = true
-            ShizukuSetupHelper.requestShizukuPermission()
-            return true
+            pendingShizukuEnableFallback = false
+            return ShizukuSetupHelper.requestShizukuPermission()
         }
         return false
     }
 
-    private fun triggerShizukuActivation() {
+    private fun triggerShizukuActivation(fallbackToAccessibilitySettings: Boolean = false) {
         if (ShizukuSetupHelper.hasShizukuPermission()) {
-            runShizukuAutoSetup(showProgressToast = true)
+            runShizukuAutoSetup(
+                showProgressToast = true,
+                fallbackToAccessibilitySettings = fallbackToAccessibilitySettings
+            )
         } else {
             promptedShizukuThisSession = true
-            ShizukuSetupHelper.requestShizukuPermission()
+            pendingShizukuEnableFallback = fallbackToAccessibilitySettings
+            val requested = ShizukuSetupHelper.requestShizukuPermission()
+            if (!requested) {
+                pendingShizukuEnableFallback = false
+                shizukuFailedThisSession = true
+                Toast.makeText(this, getString(R.string.toast_shizuku_failed), Toast.LENGTH_SHORT).show()
+                if (fallbackToAccessibilitySettings) {
+                    openAccessibilitySettingsFallback()
+                }
+            }
         }
     }
 
-    private fun runShizukuAutoSetup(showProgressToast: Boolean) {
+    private fun runShizukuAutoSetup(
+        showProgressToast: Boolean,
+        fallbackToAccessibilitySettings: Boolean = false
+    ) {
         if (showProgressToast) {
             Toast.makeText(this, getString(R.string.toast_shizuku_activating), Toast.LENGTH_SHORT).show()
         }
@@ -638,9 +674,24 @@ class MainActivity : AppCompatActivity() {
                 if (!isFinishing && !isDestroyed) updateStatus()
             }, 950L)
             if (success) {
+                shizukuFailedThisSession = false
                 Toast.makeText(this, getString(R.string.toast_shizuku_success), Toast.LENGTH_SHORT).show()
-            } else if (showProgressToast) {
-                Toast.makeText(this, getString(R.string.toast_shizuku_failed), Toast.LENGTH_SHORT).show()
+                if (fallbackToAccessibilitySettings) {
+                    uiHandler.postDelayed({
+                        if (!isFinishing && !isDestroyed && !AccessibilityHelper.isServiceBound(this)) {
+                            shizukuFailedThisSession = true
+                            openAccessibilitySettingsFallback()
+                        }
+                    }, 1250L)
+                }
+            } else {
+                shizukuFailedThisSession = true
+                if (showProgressToast) {
+                    Toast.makeText(this, getString(R.string.toast_shizuku_failed), Toast.LENGTH_SHORT).show()
+                }
+                if (fallbackToAccessibilitySettings && !AccessibilityHelper.isServiceBound(this)) {
+                    openAccessibilitySettingsFallback()
+                }
             }
         }
     }
@@ -747,7 +798,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleAdbOrShizukuClick() {
         if (ShizukuSetupHelper.isShizukuRunning()) {
-            triggerShizukuActivation()
+            shizukuFailedThisSession = false
+            if (!ShizukuSetupHelper.hasShizukuPermission() &&
+                ShizukuSetupHelper.isShizukuPermissionPermanentlyDenied()
+            ) {
+                Toast.makeText(this, getString(R.string.toast_shizuku_denied), Toast.LENGTH_SHORT).show()
+                if (!ShizukuSetupHelper.openShizukuApp(this)) {
+                    showAdbSecureGuideDialog()
+                }
+                return
+            }
+            triggerShizukuActivation(fallbackToAccessibilitySettings = false)
         } else {
             showAdbSecureGuideDialog()
         }

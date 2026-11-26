@@ -10,7 +10,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuRemoteProcess
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -24,9 +26,11 @@ object ShizukuSetupHelper {
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
     const val REQ_CODE_SHIZUKU = 7021
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val worker = Executors.newCachedThreadPool()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val worker by lazy { Executors.newCachedThreadPool() }
+    private val setupLock = Any()
     @Volatile private var setupInFlight = false
+    private val pendingCallbacks = mutableListOf<(Boolean) -> Unit>()
 
     fun isShizukuInstalled(context: Context): Boolean {
         return try {
@@ -54,11 +58,27 @@ object ShizukuSetupHelper {
         }
     }
 
-    fun requestShizukuPermission() {
-        try {
+    /**
+     * In Shizuku API, shouldShowRequestPermissionRationale() returns true when the user
+     * selected "Deny and don't ask again" in Shizuku's permission dialog.
+     */
+    fun isShizukuPermissionPermanentlyDenied(): Boolean {
+        if (!isShizukuRunning()) return false
+        return try {
+            Shizuku.shouldShowRequestPermissionRationale()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun requestShizukuPermission(): Boolean {
+        if (!isShizukuRunning()) return false
+        return try {
             Shizuku.requestPermission(REQ_CODE_SHIZUKU)
+            true
         } catch (t: Throwable) {
             Log.w(TAG, "requestShizukuPermission failed: ${t.message}")
+            false
         }
     }
 
@@ -77,6 +97,7 @@ object ShizukuSetupHelper {
     fun buildDeveloperSetupScript(pkgName: String, enableService: Boolean = true): String {
         val svc = "$pkgName/com.fasha.threefingershot.ThreeFingerAccessibilityService"
         return buildString {
+            append("appops set ").append(pkgName).append(" ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1\n")
             append("pm grant ").append(pkgName).append(" android.permission.WRITE_SECURE_SETTINGS >/dev/null 2>&1\n")
             append("EXIT_SECURE=\$?\n")
             append("pm grant ").append(pkgName).append(" android.permission.CAMERA >/dev/null 2>&1\n")
@@ -86,32 +107,54 @@ object ShizukuSetupHelper {
             append("pm grant ").append(pkgName).append(" android.permission.READ_EXTERNAL_STORAGE >/dev/null 2>&1\n")
             append("pm grant ").append(pkgName).append(" android.permission.WRITE_EXTERNAL_STORAGE >/dev/null 2>&1\n")
             append("appops set ").append(pkgName).append(" GET_USAGE_STATS allow >/dev/null 2>&1\n")
-            append("appops set ").append(pkgName).append(" ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1\n")
             append("appops set ").append(pkgName).append(" REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1\n")
             append("appops set ").append(pkgName).append(" RUN_IN_BACKGROUND allow >/dev/null 2>&1\n")
             append("appops set ").append(pkgName).append(" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1\n")
             append("appops set ").append(pkgName).append(" PROJECT_MEDIA allow >/dev/null 2>&1\n")
             append("dumpsys deviceidle whitelist +").append(pkgName).append(" >/dev/null 2>&1\n")
             append("am set-standby-bucket ").append(pkgName).append(" active >/dev/null 2>&1\n")
+            append("EXIT_ACC=1\n")
             if (enableService) {
-                append("CUR=\$(settings get secure enabled_accessibility_services)\n")
+                append("CUR=\$(settings get secure enabled_accessibility_services 2>/dev/null)\n")
                 append("case \":\$CUR:\" in\n")
-                append("  *\":$svc:\"*) ;;\n")
+                append("  *\":$svc:\"*) EXIT_ACC=0 ;;\n")
                 append("  *)\n")
                 append("    if [ -z \"\$CUR\" ] || [ \"\$CUR\" = \"null\" ]; then\n")
-                append("      settings put secure enabled_accessibility_services \"$svc\"\n")
+                append("      settings put secure enabled_accessibility_services \"$svc\" >/dev/null 2>&1 && EXIT_ACC=0\n")
                 append("    else\n")
-                append("      settings put secure enabled_accessibility_services \"\$CUR:$svc\"\n")
+                append("      settings put secure enabled_accessibility_services \"\$CUR:$svc\" >/dev/null 2>&1 && EXIT_ACC=0\n")
                 append("    fi\n")
                 append("    ;;\n")
                 append("esac\n")
                 append("settings put secure accessibility_enabled 1 >/dev/null 2>&1\n")
             }
-            append("exit \$EXIT_SECURE\n")
+            append("if [ \"\$EXIT_SECURE\" -eq 0 ] || [ \"\$EXIT_ACC\" -eq 0 ]; then exit 0; else exit 1; fi\n")
         }
     }
 
-    private fun runViaNewProcess(script: String, timeoutSec: Long = 10L): Boolean {
+    /**
+     * Waits for a ShizukuRemoteProcess without calling Java's Process.waitFor(long, TimeUnit).
+     * Java's default Process.waitFor(long, TimeUnit) polls exitValue() expecting IllegalThreadStateException,
+     * but Android Binder serializes IllegalThreadStateException as plain IllegalArgumentException,
+     * causing Process.waitFor(long, TimeUnit) to crash immediately on every running remote process!
+     */
+    private fun waitForRemoteProcess(proc: ShizukuRemoteProcess, timeoutSec: Long): Boolean {
+        return try {
+            proc.waitForTimeout(timeoutSec, TimeUnit.SECONDS)
+        } catch (_: Throwable) {
+            val done = CountDownLatch(1)
+            val waiter = Thread {
+                try { proc.waitFor() } catch (_: Throwable) {} finally { done.countDown() }
+            }.apply { isDaemon = true; start() }
+            val finished = done.await(timeoutSec, TimeUnit.SECONDS)
+            if (!finished) {
+                try { waiter.interrupt() } catch (_: Throwable) {}
+            }
+            finished
+        }
+    }
+
+    private fun runViaNewProcess(script: String, timeoutSec: Long = 8L): Boolean {
         return try {
             val method = Shizuku::class.java.getDeclaredMethod(
                 "newProcess",
@@ -120,7 +163,7 @@ object ShizukuSetupHelper {
                 String::class.java
             )
             method.isAccessible = true
-            val proc = method.invoke(null, arrayOf("sh", "-c", script), null, null) as Process
+            val proc = method.invoke(null, arrayOf("sh", "-c", script), null, null) as ShizukuRemoteProcess
             try { proc.outputStream.close() } catch (_: Throwable) {}
             val drainOut = Thread {
                 try { proc.inputStream.readBytes() } catch (_: Throwable) {}
@@ -129,9 +172,9 @@ object ShizukuSetupHelper {
                 try { proc.errorStream.readBytes() } catch (_: Throwable) {}
             }.apply { isDaemon = true; start() }
 
-            val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
+            val finished = waitForRemoteProcess(proc, timeoutSec)
             if (!finished) {
-                try { proc.destroyForcibly() } catch (_: Throwable) {}
+                try { proc.destroy() } catch (_: Throwable) {}
                 false
             } else {
                 drainOut.join(300)
@@ -164,7 +207,7 @@ object ShizukuSetupHelper {
                 "cat > $tmpApk && " +
                 "(nohup sh -c 'pm install -r -g $tmpApk >/dev/null 2>&1 && rm -f $tmpApk && am start -n $pkgName/com.fasha.threefingershot.MainActivity >/dev/null 2>&1; rm -f $tmpApk' >/dev/null 2>&1 &) && " +
                 "echo READY"
-            val proc = method.invoke(null, arrayOf("sh", "-c", script), null, null) as Process
+            val proc = method.invoke(null, arrayOf("sh", "-c", script), null, null) as ShizukuRemoteProcess
             val outSb = StringBuilder()
             val drainOut = Thread {
                 try { outSb.append(proc.inputStream.bufferedReader().readText()) } catch (_: Throwable) {}
@@ -179,9 +222,9 @@ object ShizukuSetupHelper {
                     output.flush()
                 }
             }
-            val finished = proc.waitFor(25, TimeUnit.SECONDS)
+            val finished = waitForRemoteProcess(proc, 25L)
             if (!finished) {
-                try { proc.destroyForcibly() } catch (_: Throwable) {}
+                try { proc.destroy() } catch (_: Throwable) {}
                 return false
             }
             drainOut.join(500)
@@ -193,61 +236,83 @@ object ShizukuSetupHelper {
         }
     }
 
+    private fun dispatchSetupOutcome(success: Boolean) {
+        val callbacks: List<(Boolean) -> Unit>
+        synchronized(setupLock) {
+            setupInFlight = false
+            callbacks = pendingCallbacks.toList()
+            pendingCallbacks.clear()
+        }
+        mainHandler.post {
+            for (cb in callbacks) {
+                try { cb(success) } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun hasAnyActivationEffect(appCtx: Context): Boolean {
+        return AccessibilityHelper.hasSecureSettingsPermission(appCtx) ||
+            AccessibilityHelper.isServiceInSecureSettings(appCtx) ||
+            AccessibilityHelper.isServiceBound(appCtx)
+    }
+
     fun activateAllViaShizuku(context: Context, onResult: (Boolean) -> Unit) {
         if (!hasShizukuPermission()) {
             onResult(false)
             return
         }
-        if (setupInFlight) return
-        setupInFlight = true
+        synchronized(setupLock) {
+            pendingCallbacks.add(onResult)
+            if (setupInFlight) return
+            setupInFlight = true
+        }
 
         val appCtx = context.applicationContext
         AccessibilityHelper.setUserManuallyDisabled(appCtx, false)
 
-        // Fast primary path: direct single-shell execution inside shizuku_server (<300ms, avoids Android 14/15 UserService cold-start issues)
+        // Fast primary path: direct single-shell execution inside shizuku_server (<300ms)
         worker.execute {
             val fastOk = runViaNewProcess(buildDeveloperSetupScript(appCtx.packageName, enableService = true))
-            if (fastOk || AccessibilityHelper.hasSecureSettingsPermission(appCtx)) {
+            if (fastOk || hasAnyActivationEffect(appCtx)) {
                 mainHandler.post {
-                    setupInFlight = false
-                    finalizeAccessibilityBinding(appCtx, onResult)
+                    finalizeAccessibilityBinding(appCtx)
                 }
                 return@execute
             }
 
             // Fallback path: Shizuku UserService AIDL
             mainHandler.post {
-                activateViaUserServiceFallback(appCtx, onResult)
+                activateViaUserServiceFallback(appCtx)
             }
         }
     }
 
-    private fun finalizeAccessibilityBinding(appCtx: Context, onResult: (Boolean) -> Unit) {
+    private fun finalizeAccessibilityBinding(appCtx: Context) {
         AccessibilityHelper.setUserManuallyDisabled(appCtx, false)
         if (AccessibilityHelper.hasSecureSettingsPermission(appCtx)) {
             if (AccessibilityHelper.isServiceInSecureSettings(appCtx) &&
                 !AccessibilityHelper.isServiceBound(appCtx)
             ) {
                 AccessibilityHelper.forceResetAndEnable(appCtx) {
-                    mainHandler.post { onResult(true) }
+                    dispatchSetupOutcome(true)
                 }
             } else {
                 AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
-                onResult(true)
+                dispatchSetupOutcome(true)
             }
         } else {
-            onResult(true)
+            dispatchSetupOutcome(hasAnyActivationEffect(appCtx))
         }
     }
 
-    private fun activateViaUserServiceFallback(appCtx: Context, onResult: (Boolean) -> Unit) {
+    private fun activateViaUserServiceFallback(appCtx: Context) {
         val args = Shizuku.UserServiceArgs(
             ComponentName(appCtx.packageName, ShizukuSetupService::class.java.name)
         )
             .daemon(false)
             .processNameSuffix("shizuku_setup")
             .debuggable(false)
-            .version(2)
+            .version(3)
 
         var completed = false
         lateinit var connection: ServiceConnection
@@ -255,9 +320,12 @@ object ShizukuSetupHelper {
         val timeoutRunnable = Runnable {
             if (!completed) {
                 completed = true
-                setupInFlight = false
                 try { Shizuku.unbindUserService(args, connection, true) } catch (_: Throwable) {}
-                onResult(AccessibilityHelper.hasSecureSettingsPermission(appCtx))
+                if (hasAnyActivationEffect(appCtx)) {
+                    finalizeAccessibilityBinding(appCtx)
+                } else {
+                    dispatchSetupOutcome(false)
+                }
             }
         }
 
@@ -267,8 +335,7 @@ object ShizukuSetupHelper {
                     mainHandler.removeCallbacks(timeoutRunnable)
                     if (!completed) {
                         completed = true
-                        setupInFlight = false
-                        mainHandler.post { onResult(false) }
+                        dispatchSetupOutcome(false)
                     }
                     return
                 }
@@ -287,13 +354,11 @@ object ShizukuSetupHelper {
                         mainHandler.removeCallbacks(timeoutRunnable)
                         if (completed) return@post
                         completed = true
-                        setupInFlight = false
 
-                        val hasSecure = ok || AccessibilityHelper.hasSecureSettingsPermission(appCtx)
-                        if (hasSecure) {
-                            finalizeAccessibilityBinding(appCtx, onResult)
+                        if (ok || hasAnyActivationEffect(appCtx)) {
+                            finalizeAccessibilityBinding(appCtx)
                         } else {
-                            onResult(false)
+                            dispatchSetupOutcome(false)
                         }
                     }
                 }
@@ -302,7 +367,7 @@ object ShizukuSetupHelper {
             override fun onServiceDisconnected(name: ComponentName?) = Unit
         }
 
-        mainHandler.postDelayed(timeoutRunnable, 12000L)
+        mainHandler.postDelayed(timeoutRunnable, 4500L)
         try {
             Shizuku.bindUserService(args, connection)
         } catch (t: Throwable) {
@@ -310,8 +375,7 @@ object ShizukuSetupHelper {
             mainHandler.removeCallbacks(timeoutRunnable)
             if (!completed) {
                 completed = true
-                setupInFlight = false
-                onResult(false)
+                dispatchSetupOutcome(false)
             }
         }
     }
