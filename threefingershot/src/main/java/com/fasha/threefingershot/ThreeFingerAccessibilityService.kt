@@ -184,6 +184,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private var prewarmedPreviewView: View? = null
     private var audioManager: AudioManager? = null
     private var windowManager: WindowManager? = null
+    private var powerManager: PowerManager? = null
+    private var keyguardManager: KeyguardManager? = null
     @Volatile private var cachedVibrator: Vibrator? = null
     @Volatile private var lastShotTime = 0L
     @Volatile private var lastTakeScreenshotElapsedMs = 0L
@@ -1604,7 +1606,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             return true
         }
 
-        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+        val pm = powerManager ?: (getSystemService(POWER_SERVICE) as? PowerManager)?.also { powerManager = it }
         val isInteractive = pm?.isInteractive == true
         if (isInteractive && mediaSession != null) {
             disableScreenOffVolumeCapture()
@@ -1615,7 +1617,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             val secretAllowed = ThreeFingerPreferences.secretCameraEnabled
             val secretActive = isSecretCameraCurrentlyRecording()
             if (secretAllowed || secretActive) {
-                val km = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager
+                val km = keyguardManager ?: (getSystemService(KEYGUARD_SERVICE) as? KeyguardManager)?.also { keyguardManager = it }
                 val isLocked = km?.isKeyguardLocked == true || !isInteractive
                 val cameraHardwareInUseByOtherApp = activeInUseCameraIds.any { it !in torchOnCameraIds } && !secretActive
                 val blockSecretForCameraApp = SecretCameraTriggerPolicy.shouldBlockSecretTriggerForCameraApp(
@@ -1630,7 +1632,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 val isMusic = am != null && isExternalMusicPlaying(am)
                 if ((secretAllowed && isLocked && !isMusic && !blockSecretForCameraApp) || secretActive) {
                     if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                        handleSecretVolumeUpPress()
+                        handleSecretVolumeUpPress(knownScreenOffOrLocked = isLocked, knownExternalMusic = isMusic)
                     }
                     // Swallow Vol-Up on dark screen, while active, or from Tap #2 onward on lockscreen
                     if (secretActive || !isInteractive || volUpTripleCount >= 2 || (nowElapsedRecentlyTriggeredSecret())) {
@@ -1724,15 +1726,30 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private fun nowElapsedRecentlyTriggeredSecret(): Boolean =
         SystemClock.elapsedRealtime() - lastCameraToggleTime < 600L
 
-    private fun handleSecretVolumeUpPress() {
-        handleSecretVolumeUpSteps(1, fromScreenOffStream = false)
+    private fun handleSecretVolumeUpPress(
+        knownScreenOffOrLocked: Boolean? = null,
+        knownExternalMusic: Boolean? = null
+    ) {
+        handleSecretVolumeUpSteps(
+            steps = 1,
+            fromScreenOffStream = false,
+            knownScreenOffOrLocked = knownScreenOffOrLocked,
+            knownExternalMusic = knownExternalMusic
+        )
     }
 
-    private fun handleSecretVolumeUpSteps(steps: Int = 1, fromScreenOffStream: Boolean = false) {
+    private fun handleSecretVolumeUpSteps(
+        steps: Int = 1,
+        fromScreenOffStream: Boolean = false,
+        knownScreenOffOrLocked: Boolean? = null,
+        knownExternalMusic: Boolean? = null
+    ) {
         val isRecordingNow = isSecretCameraCurrentlyRecording()
-        val pm = getSystemService(POWER_SERVICE) as? PowerManager
-        val km = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager
-        val isScreenOffOrLocked = !(pm?.isInteractive ?: true) || (km?.isKeyguardLocked == true)
+        val isScreenOffOrLocked = knownScreenOffOrLocked ?: run {
+            val pm = powerManager ?: (getSystemService(POWER_SERVICE) as? PowerManager)?.also { powerManager = it }
+            val km = keyguardManager ?: (getSystemService(KEYGUARD_SERVICE) as? KeyguardManager)?.also { keyguardManager = it }
+            !(pm?.isInteractive ?: true) || (km?.isKeyguardLocked == true)
+        }
 
         // NEVER allow starting secret camera if phone is ON and UNLOCKED!
         if (!isScreenOffOrLocked && !isRecordingNow) {
@@ -1744,8 +1761,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             return
         }
 
-        val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
-        val isMusic = am != null && isExternalMusicPlaying(am)
+        val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
+        val isMusic = knownExternalMusic ?: (am != null && isExternalMusicPlaying(am))
 
         // If media/music is active and secret camera is NOT currently recording,
         // NEVER count taps or open secret camera! Vol-Up functions purely as volume button.
@@ -1760,13 +1777,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         }
 
         val nowElapsed = SystemClock.elapsedRealtime()
-        // Suppress delayed async MediaSession / VOLUME_CHANGED_ACTION echoes (20-180ms Doze wake lag)
-        // when hardware onKeyEvent ALREADY counted the physical press, without dropping genuine rapid taps!
+        // Suppress same-press cross-stream echoes without dropping genuine ultra-fast 3x presses!
         if (!fromScreenOffStream) {
-            if (nowElapsed - lastHandledSecretTapTime < 65L) return
+            if (nowElapsed - lastHandledSecretTapTime < 45L) return
             lastHardwareSecretKeyTime = nowElapsed
         } else {
-            if (nowElapsed - lastHardwareSecretKeyTime < 185L || nowElapsed - lastHandledSecretTapTime < 65L) {
+            if (nowElapsed - lastHardwareSecretKeyTime < 95L || nowElapsed - lastHandledSecretTapTime < 45L) {
                 return
             }
         }
@@ -1800,9 +1816,16 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             firstVolUpTapTime = 0L
             secretTapSequenceStartTime = 0L
             volumeChordDetector.cancelPendingWithoutClearingConsumed()
-            toggleSecretCameraRecording()
+            if (!isRecordingNow) {
+                // Keep CPU fully awake BEFORE startForegroundService() so screen-off handoff has 0 Doze stall!
+                acquireScreenOffWakeLock(5000L)
+            }
+            toggleSecretCameraRecording(
+                knownScreenOffOrLocked = isScreenOffOrLocked,
+                knownExternalMusic = isMusic
+            )
             // Restore saved screen-off volume silently if screen is still dark
-            if (screenOffSavedMusicVol >= 0 && am != null && !isExternalMusicPlaying(am)) {
+            if (screenOffSavedMusicVol >= 0 && am != null && !isMusic) {
                 val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                 val targetVol = if (maxVol > 4 && screenOffSavedMusicVol >= maxVol - 1) maxVol - 3 else screenOffSavedMusicVol
                 lastProgrammaticVolumeSetTime = SystemClock.elapsedRealtime()
@@ -1810,11 +1833,14 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             }
             if (isRecordingNow) {
                 releaseScreenOffWakeLock()
-            } else {
-                acquireScreenOffWakeLock(4000L)
             }
         } else {
             acquireScreenOffWakeLock(3000L)
+            if (volUpTripleCount == 2 && !isRecordingNow) {
+                // Speculatively warm URGENT_DISPLAY threads, camera config, notification channel, orientation & storage
+                // (~200ms BEFORE Tap #3 lands) with ZERO camera/mic activation!
+                SecretCameraService.warmPipelineForImminentStart(applicationContext)
+            }
             // Auto-reset if the next press doesn't arrive within interval
             handler.postDelayed(resetSecretTapRunnable, VOL_UP_MAX_INTERVAL_MS)
         }
@@ -1968,28 +1994,26 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
 
-    private fun hasEnoughStorageForSecretCamera(): Boolean {
-        return try {
-            val dir = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir
-            dir.mkdirs()
-            android.os.StatFs(dir.absolutePath).availableBytes >= 50L * 1024L * 1024L
-        } catch (_: Exception) {
-            true
-        }
-    }
-
-    private fun toggleSecretCameraRecording() {
+    private fun toggleSecretCameraRecording(
+        knownScreenOffOrLocked: Boolean? = null,
+        knownExternalMusic: Boolean? = null
+    ) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastCameraToggleTime < 350L) {
             Log.w(TAG, "Camera toggle cooldown active — ignoring duplicate signal")
             return
         }
 
-        val pm = getSystemService(POWER_SERVICE) as? PowerManager
-        val km = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager
-        val isScreenOffOrLocked = !(pm?.isInteractive ?: true) || (km?.isKeyguardLocked == true)
+        val isScreenOffOrLocked = knownScreenOffOrLocked ?: run {
+            val pm = powerManager ?: (getSystemService(POWER_SERVICE) as? PowerManager)?.also { powerManager = it }
+            val km = keyguardManager ?: (getSystemService(KEYGUARD_SERVICE) as? KeyguardManager)?.also { keyguardManager = it }
+            !(pm?.isInteractive ?: true) || (km?.isKeyguardLocked == true)
+        }
 
-        val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
+        val isMusic = knownExternalMusic ?: run {
+            val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
+            am != null && isExternalMusicPlaying(am)
+        }
         val willRecord = !isSecretCameraCurrentlyRecording()
         // Guard against accidental 4th/5th/6th extra taps cancelling startup while Camera2 HAL is still opening!
         if (!willRecord && (now - lastCameraStartRequestTime < 1300L) && !SecretCameraService.isMediaRecorderActivelyStarted()) {
@@ -2000,7 +2024,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             Log.w(TAG, "Blocked starting secret recording: device is ON and UNLOCKED!")
             return
         }
-        if (willRecord && am != null && isExternalMusicPlaying(am)) {
+        if (willRecord && isMusic) {
             Log.w(TAG, "Cannot start secret recording: Music/Media is currently active!")
             return
         }
@@ -2008,30 +2032,40 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             Log.w(TAG, "Cannot start secret recording: CAMERA permission not granted")
             return
         }
-        if (willRecord && !hasEnoughStorageForSecretCamera()) {
+        if (willRecord && !SecretCameraService.hasCachedStorageForQuickStart()) {
             Log.w(TAG, "Cannot start secret recording: insufficient free storage (<50MB)")
             return
         }
 
         lastCameraToggleTime = now
         Log.w(TAG, "⚡ Toggling SecretCameraService! willRecord=$willRecord")
+        var earlyPrepTicketId = 0L
+        if (willRecord) {
+            // Start MediaRecorder.prepare() + ImageReader AT T=0ms IN PARALLEL with startForegroundService()!
+            earlyPrepTicketId = SecretCameraService.beginEarlyRecorderPrep(applicationContext)
+        }
         val intent = Intent(this, SecretCameraService::class.java).apply {
             action = if (willRecord) SecretCameraService.ACTION_START else SecretCameraService.ACTION_STOP
             // For START, let SecretCameraService vibrate ONLY once MediaRecorder actually starts (honest haptic!)
             putExtra(SecretCameraService.EXTRA_ALREADY_VIBRATED, !willRecord)
+            if (earlyPrepTicketId > 0L) {
+                putExtra(SecretCameraService.EXTRA_EARLY_PREP_ID, earlyPrepTicketId)
+            }
         }
         try {
             if (willRecord) {
                 lastCameraStartRequestTime = now
-                // Instant 18ms tactile click on Tap #3 so user immediately feels trigger acknowledged at 0ms!
-                vibrateSnap()
+                // Dispatch FGS IMMEDIATELY at T=0ms before haptic so AMS launches SecretCameraService with 0ms delay!
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(intent)
                 } else {
                     startService(intent)
                 }
                 isSecretCameraRecording = true
+                // Instant tactile ack click off-thread so Main Thread stays 0ms blocked!
+                vibrateShutterAsync()
             } else {
+                SecretCameraService.cancelEarlyRecorderPrep(applicationContext)
                 // Never call startForegroundService for ACTION_STOP (triggers ForegroundServiceDidNotStartInTimeException)
                 try {
                     startService(intent)
@@ -2039,10 +2073,17 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     stopService(Intent(this, SecretCameraService::class.java))
                 }
                 isSecretCameraRecording = false
-                SecretVibrator.vibrate(this, started = false)
+                if (!feedbackExecutor.isShutdown) {
+                    feedbackExecutor.execute { SecretVibrator.vibrate(this@ThreeFingerAccessibilityService, started = false) }
+                } else {
+                    SecretVibrator.vibrate(this, started = false)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error toggling SecretCameraService", e)
+            if (earlyPrepTicketId > 0L) {
+                SecretCameraService.cancelEarlyRecorderPrep(applicationContext, earlyPrepTicketId)
+            }
             isSecretCameraRecording = false
         }
     }

@@ -111,7 +111,7 @@ object SecretCameraTriggerPolicy {
 
 object SecretCameraRetryPolicy {
     const val MAX_OPEN_RETRIES = 10
-    const val RETRY_DELAY_MS = 200L
+    const val RETRY_DELAY_MS = 100L
     const val DISCONNECTED_BEFORE_START = -1
 
     fun shouldRetryAccessException(

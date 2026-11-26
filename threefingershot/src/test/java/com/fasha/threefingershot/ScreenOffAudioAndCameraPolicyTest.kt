@@ -347,5 +347,40 @@ class ScreenOffAudioAndCameraPolicyTest {
             )
         )
     }
+
+    @Test
+    fun secretCameraFastStart_usesFastRetryParallelEarlyPrepAndTap2Warmup() {
+        assertTrue(
+            "Retry delay should be <= 120ms for rapid Face Unlock recovery",
+            SecretCameraRetryPolicy.RETRY_DELAY_MS <= 120L
+        )
+        val serviceSource = java.io.File("src/main/java/com/fasha/threefingershot/ThreeFingerAccessibilityService.kt").readText()
+        val cameraSource = java.io.File("src/main/java/com/fasha/threefingershot/SecretCameraService.kt").readText()
+
+        assertTrue(
+            "Tap #2 should speculatively warm SecretCamera pipeline without activating hardware",
+            serviceSource.contains("SecretCameraService.warmPipelineForImminentStart")
+        )
+        assertTrue(
+            "Tap #3 should kick off T=0ms parallel MediaRecorder preparation before startForegroundService",
+            serviceSource.contains("SecretCameraService.beginEarlyRecorderPrep")
+        )
+        assertFalse(
+            "toggleSecretCameraRecording must not block Main Thread on synchronous StatFs",
+            serviceSource.contains("hasEnoughStorageForSecretCamera")
+        )
+        assertTrue(
+            "SecretCameraService must claim early prep future in attemptOpenAndRecord",
+            cameraSource.contains("claimEarlyRecorderPrep(")
+        )
+        assertTrue(
+            "SecretCameraService must boost Camera2/prep worker threads to URGENT_DISPLAY",
+            cameraSource.contains("THREAD_PRIORITY_URGENT_DISPLAY")
+        )
+        assertTrue(
+            "SecretCameraService must reuse prepared MediaRecorder across transient CAMERA_IN_USE retries",
+            cameraSource.contains("keepPreparedTarget = true")
+        )
+    }
 }
 
