@@ -2436,7 +2436,10 @@ class ScreenLensOverlayView(
                         }
                     }
                     if (layout.height + dpF(2f) > eraseBox.height()) {
-                        eraseBox.bottom = min(eraseBox.top + layout.height + dpF(2f), nextObstacleTopY).coerceAtMost(height - dpF(2f))
+                        val minEraseBottom = eraseBox.top + dpF(11f)
+                        val maxEraseBottom = (height - dpF(2f)).coerceAtLeast(minEraseBottom)
+                        eraseBox.bottom = min(eraseBox.top + layout.height + dpF(2f), nextObstacleTopY)
+                            .coerceIn(minEraseBottom, maxEraseBottom)
                     }
                 }
 
@@ -2453,8 +2456,12 @@ class ScreenLensOverlayView(
                     paint.getTextBounds(plainStr, 0, plainStr.length.coerceAtMost(80), tmpGlyphRect)
                     val baseInLayout = layout.getLineBaseline(0).toFloat()
                     val inkCenterInLayout = baseInLayout + (tmpGlyphRect.top + tmpGlyphRect.bottom) * 0.5f
-                    val targetCenterY = ((origTopV + origBotV) * 0.5f).coerceIn(eraseBox.top + dpF(3f), eraseBox.bottom - dpF(3f))
-                    (targetCenterY - inkCenterInLayout).coerceIn(eraseBox.top - paint.textSize * 0.45f, eraseBox.bottom - dpF(6f))
+                    val minCenterY = eraseBox.top + dpF(3f)
+                    val maxCenterY = (eraseBox.bottom - dpF(3f)).coerceAtLeast(minCenterY)
+                    val targetCenterY = ((origTopV + origBotV) * 0.5f).coerceIn(minCenterY, maxCenterY)
+                    val minTopY = eraseBox.top - paint.textSize * 0.45f
+                    val maxTopY = (eraseBox.bottom - dpF(6f)).coerceAtLeast(minTopY)
+                    (targetCenterY - inkCenterInLayout).coerceIn(minTopY, maxTopY)
                 } else {
                     val offsetY = ((eraseBox.height() - layout.height) * 0.5f).coerceIn(-dpF(2f), dpF(2f))
                     eraseBox.top + offsetY
@@ -2576,8 +2583,10 @@ class ScreenLensOverlayView(
 
             if (!showTranslatedBlocks || renderedBlocks.isEmpty()) return
 
-            val selStart = if (hasSelection()) minOf(selAnchor!!, selFocus!!) else null
-            val selEnd = if (hasSelection()) maxOf(selAnchor!!, selFocus!!) else null
+            val anchor = selAnchor
+            val focus = selFocus
+            val selStart = if (anchor != null && focus != null && anchor != focus) minOf(anchor, focus) else null
+            val selEnd = if (anchor != null && focus != null && anchor != focus) maxOf(anchor, focus) else null
             val softR = dpF(2f)
             val vertClipSlack = dpF(1.5f)
 
@@ -2742,17 +2751,19 @@ class ScreenLensOverlayView(
                 MotionEvent.ACTION_DOWN -> {
                     downX = x; downY = y
                     dragKind = DRAG_NONE
-                    if (hasSelection()) {
+                    val anchor = selAnchor
+                    val focus = selFocus
+                    if (anchor != null && focus != null && anchor != focus) {
                         val dStart = hypot((x - startHandleX).toDouble(), (y - (startHandleY + dpF(8f))).toDouble()).toFloat()
                         val dEnd = hypot((x - endHandleX).toDouble(), (y - (endHandleY + dpF(8f))).toDouble()).toFloat()
                         if (dStart <= handleHitR && dStart <= dEnd) {
                             dragKind = DRAG_START_HANDLE
-                            dragFixedPos = maxOf(selAnchor!!, selFocus!!)
+                            dragFixedPos = maxOf(anchor, focus)
                             return true
                         }
                         if (dEnd <= handleHitR) {
                             dragKind = DRAG_END_HANDLE
-                            dragFixedPos = minOf(selAnchor!!, selFocus!!)
+                            dragFixedPos = minOf(anchor, focus)
                             return true
                         }
                     }

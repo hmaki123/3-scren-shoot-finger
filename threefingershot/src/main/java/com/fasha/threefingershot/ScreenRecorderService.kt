@@ -408,8 +408,10 @@ class ScreenRecorderService : Service() {
                 val minW = caps.supportedWidths.lower
                 val minH = caps.supportedHeights.lower
                 val scale = minOf(maxW.toFloat() / outW, maxH.toFloat() / outH, 1f)
-                outW = (((outW * scale).toInt() / 16) * 16).coerceIn(minW.coerceAtLeast(160), maxW)
-                outH = (((outH * scale).toInt() / 16) * 16).coerceIn(minH.coerceAtLeast(160), maxH)
+                val safeMinW = minW.coerceAtLeast(160).coerceAtMost(maxW)
+                val safeMinH = minH.coerceAtLeast(160).coerceAtMost(maxH)
+                outW = (((outW * scale).toInt() / 16) * 16).coerceIn(safeMinW, maxW)
+                outH = (((outH * scale).toInt() / 16) * 16).coerceIn(safeMinH, maxH)
 
                 if (!caps.isSizeSupported(outW, outH)) {
                     // Fallback to safe 720p aspect-matched box (portrait 720x1280 or landscape 1280x720)
@@ -543,8 +545,9 @@ class ScreenRecorderService : Service() {
             }
 
             // 5. Start OpenGL ES 2.0 Cropping Thread at DISPLAY priority
-            glThread = HandlerThread("ScreenRecGLThread", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
-            val handler = Handler(glThread!!.looper)
+            val thread = HandlerThread("ScreenRecGLThread", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+            glThread = thread
+            val handler = Handler(thread.looper)
             glHandler = handler
 
             handler.post {

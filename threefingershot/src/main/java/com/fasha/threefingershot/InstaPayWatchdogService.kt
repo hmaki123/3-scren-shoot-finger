@@ -75,7 +75,10 @@ class WatchdogHeartbeatReceiver : BroadcastReceiver() {
             // Direct zero-FGS restore check whenever Usage Access + WRITE_SECURE_SETTINGS are granted
             if (hasUsage && hasSecure) {
                 val timedOut = elapsedWall >= InstaPayWatchdogService.MAX_WATCH_DURATION_MS
-                val instaExited = elapsedWall >= 2500L && !AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx)
+                val dynamicLookbackMs = (elapsedWall + 15_000L)
+                    .coerceIn(5 * 60_000L, InstaPayWatchdogService.MAX_WATCH_DURATION_MS + 60_000L)
+                val instaExited = elapsedWall >= 2500L &&
+                    !AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx, lookbackMs = dynamicLookbackMs)
                 if (timedOut || instaExited) {
                     Log.w("InstaPayWatchdog", "WatchdogHeartbeatReceiver directly restoring Accessibility (timedOut=$timedOut, elapsed=${elapsedWall}ms)")
                     AccessibilityHelper.setWatchdogActive(appCtx, false)
@@ -186,7 +189,7 @@ class InstaPayWatchdogService : Service() {
         private const val SILENT_AUDIO_CAP_MS = 3 * 60 * 1000L // Strict 3-minute Transsion Usf_Hiber cap
         private const val POLL_INTERVAL_MS = 500L
         private const val HEARTBEAT_INTERVAL_MS = 15_000L
-        private const val USAGE_QUERY_WINDOW_MS = 5 * 60_000L
+        private const val USAGE_QUERY_WINDOW_MS = MAX_WATCH_DURATION_MS + 60_000L
 
         @Volatile var isServiceAliveInProcess = false
         @Volatile var lastActivePollElapsedMs = 0L

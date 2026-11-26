@@ -42,11 +42,16 @@ class ThreeFingerTileService : TileService() {
                                 } catch (_: Throwable) {}
                             } else if (!AccessibilityHelper.isUserManuallyDisabled(appCtx) &&
                                 !AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx) &&
-                                AccessibilityHelper.hasSecureSettingsPermission(appCtx) &&
-                                !AccessibilityHelper.isServiceInSecureSettings(appCtx)
+                                AccessibilityHelper.hasSecureSettingsPermission(appCtx)
                             ) {
-                                AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
-                                handler.post { updateTileState() }
+                                if (AccessibilityHelper.isServiceInSecureSettings(appCtx)) {
+                                    AccessibilityHelper.forceResetAndEnable(appCtx) {
+                                        handler.post { updateTileState() }
+                                    }
+                                } else {
+                                    AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
+                                    handler.post { updateTileState() }
+                                }
                             }
                         }
                     } catch (_: Throwable) {}

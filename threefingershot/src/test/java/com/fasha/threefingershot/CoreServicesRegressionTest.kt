@@ -408,4 +408,51 @@ class CoreServicesRegressionTest {
             serviceSource.contains("AccessibilityHelper.scheduleSelfHealReset(appCtx")
         )
     }
+
+    @Test
+    fun dismissActiveCaptureEffect_clearsRefsAndListenersBeforeCancelingAnimator() {
+        val serviceSource = File("src/main/java/com/fasha/threefingershot/ThreeFingerAccessibilityService.kt").readText()
+        val dismissFn = serviceSource
+            .substringAfter("private fun dismissActiveCaptureEffect()")
+            .substringBefore("private fun computeFloatingPreviewMetrics")
+        val idxClearAnim = dismissFn.indexOf("activeCaptureEffectAnimator = null")
+        val idxClearView = dismissFn.indexOf("activeCaptureEffectView = null")
+        val idxRemoveListeners = dismissFn.indexOf("removeAllListeners()")
+        val idxCancel = dismissFn.indexOf(".cancel()")
+        assertTrue("activeCaptureEffectAnimator must be nulled before cancel() to prevent StackOverflowError", idxClearAnim in 0 until idxCancel)
+        assertTrue("activeCaptureEffectView must be nulled before cancel() to prevent re-entrant onAnimationCancel", idxClearView in 0 until idxCancel)
+        assertTrue("Animator listeners must be detached before cancel()", idxRemoveListeners in 0 until idxCancel)
+    }
+
+    @Test
+    fun instaPayWatchdog_declaresExactAlarmAndUsesDynamicLookbackForLongSessions() {
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        assertTrue(
+            "AndroidManifest.xml must declare SCHEDULE_EXACT_ALARM for timely InstaPay watchdog restore",
+            manifest.contains("android.permission.SCHEDULE_EXACT_ALARM")
+        )
+        val script = ShizukuScriptBuilder.buildDeveloperSetupScript("com.fasha.threefingershot", enableService = true)
+        assertTrue(
+            "Shizuku script must allow SCHEDULE_EXACT_ALARM appop",
+            script.contains("appops set com.fasha.threefingershot SCHEDULE_EXACT_ALARM allow")
+        )
+        val watchdogSource = File("src/main/java/com/fasha/threefingershot/InstaPayWatchdogService.kt").readText()
+        val receiverSection = watchdogSource.substringAfter("class WatchdogHeartbeatReceiver").substringBefore("class InstaPayWatchdogService")
+        assertTrue(
+            "WatchdogHeartbeatReceiver must pass dynamic lookbackMs so >5min InstaPay sessions never restore prematurely",
+            receiverSection.contains("lookbackMs = dynamicLookbackMs")
+        )
+    }
+
+    @Test
+    fun threeFingerTileService_healsZombieAccessibilityStateOnPullDown() {
+        val tileSource = File("src/main/java/com/fasha/threefingershot/ThreeFingerTileService.kt").readText()
+        val startListeningSection = tileSource
+            .substringAfter("override fun onStartListening()")
+            .substringBefore("override fun onStopListening()")
+        assertTrue(
+            "ThreeFingerTileService must call forceResetAndEnable when service is listed in Secure Settings but unbound",
+            startListeningSection.contains("AccessibilityHelper.forceResetAndEnable(appCtx)")
+        )
+    }
 }

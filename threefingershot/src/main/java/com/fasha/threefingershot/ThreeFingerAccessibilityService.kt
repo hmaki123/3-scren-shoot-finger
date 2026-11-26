@@ -1505,22 +1505,22 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     private fun cleanupAllOverlays() {
         scrollSessionToken++
-        try { activeWarmupCleanup?.run() } catch (_: Exception) {}
+        try { activeWarmupCleanup?.run() } catch (_: Throwable) {}
         activeWarmupCleanup = null
-        try { smartLensController?.dismiss() } catch (_: Exception) {}
-        try { dismissActiveCaptureEffect() } catch (_: Exception) {}
-        try { dismissFloatingPreview(animated = false, saveIfPending = false) } catch (_: Exception) {}
-        try { dismissCopiedPopup(animated = false) } catch (_: Exception) {}
+        try { smartLensController?.dismiss() } catch (_: Throwable) {}
+        try { dismissActiveCaptureEffect() } catch (_: Throwable) {}
+        try { dismissFloatingPreview(animated = false, saveIfPending = false) } catch (_: Throwable) {}
+        try { dismissCopiedPopup(animated = false) } catch (_: Throwable) {}
         if (pendingRemovingOverlays.isNotEmpty()) {
             val staleViews = ArrayList(pendingRemovingOverlays)
             pendingRemovingOverlays.clear()
             for (v in staleViews) {
-                try { v.animate().cancel() } catch (_: Exception) {}
-                try { windowManager?.removeViewImmediate(v) } catch (_: Exception) {}
+                try { v.animate().cancel() } catch (_: Throwable) {}
+                try { windowManager?.removeViewImmediate(v) } catch (_: Throwable) {}
             }
         }
         captureBottomBarView?.let { v ->
-            try { windowManager?.removeViewImmediate(v) } catch (_: Exception) {}
+            try { windowManager?.removeViewImmediate(v) } catch (_: Throwable) {}
             captureBottomBarView = null
         }
         isScrollCapturing = false
@@ -2954,16 +2954,21 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         activeCaptureEffectKickstart = null
         activeCaptureEffectCleanup?.let { handler.removeCallbacks(it) }
         activeCaptureEffectCleanup = null
-        activeCaptureEffectAnimator?.let { anim ->
-            try { anim.cancel() } catch (_: Exception) {}
-        }
+        val anim = activeCaptureEffectAnimator
         activeCaptureEffectAnimator = null
-        val effectView = activeCaptureEffectView ?: return
+        val effectView = activeCaptureEffectView
         activeCaptureEffectView = null
-        effectView.release()
-        try {
-            windowManager?.removeViewImmediate(effectView)
-        } catch (_: Exception) {}
+        anim?.let { a ->
+            try { a.removeAllUpdateListeners() } catch (_: Throwable) {}
+            try { a.removeAllListeners() } catch (_: Throwable) {}
+            try { a.cancel() } catch (_: Throwable) {}
+        }
+        effectView?.let { ev ->
+            try { ev.release() } catch (_: Throwable) {}
+            try {
+                windowManager?.removeViewImmediate(ev)
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun computeFloatingPreviewMetrics(wm: WindowManager): FloatingPreviewMetrics {
@@ -3573,10 +3578,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
                                 // Dismiss preview cleanly right after the tactile confirmation beat so user can paste immediately
                                 dismissPreviewRunnable?.let { handler.removeCallbacks(it) }
-                                dismissPreviewRunnable = Runnable {
+                                val dismissTask = Runnable {
                                     dismissFloatingPreview(animated = true, saveIfPending = true)
                                 }
-                                handler.postDelayed(dismissPreviewRunnable!!, 150L)
+                                dismissPreviewRunnable = dismissTask
+                                handler.postDelayed(dismissTask, 150L)
                             }
                             previewLongPressCopyRunnable = holdCopyTask
                             handler.postDelayed(holdCopyTask, longPressHoldMs)
@@ -3675,8 +3681,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                 .start()
 
                             val previewStayMs = ThreeFingerPreferences.previewDurationMs.coerceIn(2000L, 6000L)
-                            dismissPreviewRunnable = Runnable { dismissFloatingPreview(animated = true) }
-                            handler.postDelayed(dismissPreviewRunnable!!, previewStayMs)
+                            val snapBackDismiss = Runnable { dismissFloatingPreview(animated = true) }
+                            dismissPreviewRunnable = snapBackDismiss
+                            handler.postDelayed(snapBackDismiss, previewStayMs)
                         }
                         true
                     }
@@ -3694,10 +3701,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
             // Auto dismiss after user-configured duration (default 4 seconds)
             val previewStayMs = ThreeFingerPreferences.previewDurationMs.coerceIn(2000L, 6000L)
-            dismissPreviewRunnable = Runnable {
+            val autoDismiss = Runnable {
                 dismissFloatingPreview(animated = true)
             }
-            handler.postDelayed(dismissPreviewRunnable!!, previewStayMs)
+            dismissPreviewRunnable = autoDismiss
+            handler.postDelayed(autoDismiss, previewStayMs)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to display floating screenshot preview", t)
             dismissActiveCaptureEffect()

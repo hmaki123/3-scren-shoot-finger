@@ -23,6 +23,7 @@ object ShizukuScriptBuilder {
             append("pm grant ").append(pkgName).append(" android.permission.READ_EXTERNAL_STORAGE >/dev/null 2>&1\n")
             append("pm grant ").append(pkgName).append(" android.permission.WRITE_EXTERNAL_STORAGE >/dev/null 2>&1\n")
             append("appops set ").append(pkgName).append(" GET_USAGE_STATS allow >/dev/null 2>&1\n")
+            append("appops set ").append(pkgName).append(" SCHEDULE_EXACT_ALARM allow >/dev/null 2>&1\n")
             append("appops set ").append(pkgName).append(" REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1\n")
             append("appops set ").append(pkgName).append(" RUN_IN_BACKGROUND allow >/dev/null 2>&1\n")
             append("appops set ").append(pkgName).append(" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1\n")
