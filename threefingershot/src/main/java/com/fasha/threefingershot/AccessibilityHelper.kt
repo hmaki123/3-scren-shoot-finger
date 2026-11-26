@@ -228,11 +228,185 @@ object AccessibilityHelper {
         return isInstaPayLabel(trimmed)
     }
 
+    data class UsageEventSnapshot(
+        val packageName: String,
+        val className: String?,
+        val eventType: Int,
+        val timeStamp: Long
+    )
+
+    const val USAGE_EVENT_RESUMED = 1
+    const val USAGE_EVENT_PAUSED = 2
+    const val USAGE_EVENT_STOPPED = 23
+
     /**
-     * Checks if InstaPay is currently in the foreground by tracking active InstaPay activity
-     * instance counts across [lookbackMs] (handles SplashActivity -> MainActivity transitions cleanly).
+     * Returns true ONLY for transient system/auth/IME overlays that can legitimately sit on top
+     * of InstaPay without the user leaving InstaPay. Full-screen user apps (including our own
+     * MainActivity and Android Accessibility Settings) must NEVER be classified as overlays.
      */
-    fun isInstaPayRecentlyInForeground(context: Context, lookbackMs: Long = 10 * 60_000L): Boolean {
+    fun isOverlayOrTransientEvent(pkg: String, cls: String?, ownPackageName: String = "com.fasha.threefingershot"): Boolean {
+        val l = pkg.lowercase()
+        val c = cls?.lowercase() ?: ""
+
+        if (l == "android") {
+            return c.contains("chooser") ||
+                c.contains("resolver") ||
+                c.contains("biometric") ||
+                c.contains("credential") ||
+                c.contains("confirm") ||
+                c.contains("grant") ||
+                c.contains("applock")
+        }
+
+        if (l == ownPackageName.lowercase()) {
+            // MainActivity is a full-screen user app; only our translucent capture overlays are transient.
+            return c.contains("cropscreenshot") ||
+                c.contains("screenrecordpermission") ||
+                c.contains("smartlens")
+        }
+
+        if (l == "com.android.systemui" ||
+            l == "com.google.android.gms" ||
+            l == "com.fasha.keyboard"
+        ) {
+            return true
+        }
+
+        if (l == "com.android.settings") {
+            if (c.contains("accessibility") || c.contains("subsettings")) {
+                return false
+            }
+            return c.contains("confirmdevicecredential") ||
+                c.contains("confirmlock") ||
+                c.contains("biometric") ||
+                c.contains("fingerprint") ||
+                c.contains("password") ||
+                c.contains("credential") ||
+                c.contains("chooselock") ||
+                c.contains("applock") ||
+                c.contains("usbdialog") ||
+                c.contains("usbmtp") ||
+                c.contains("chooser") ||
+                c.contains("dialog")
+        }
+
+        return l.contains("biometric") ||
+            l.contains("fingerprint") ||
+            l.contains("facelock") ||
+            l.contains("faceunlock") ||
+            l.contains("faceid") ||
+            l.contains("applock") ||
+            l.contains("keyguard") ||
+            l.contains("permissioncontroller") ||
+            l.contains("packageinstaller") ||
+            l.contains("intentresolver") ||
+            l.contains("credentialmanager") ||
+            l.contains("autofill") ||
+            l.contains("documentsui") ||
+            l.contains("photopicker") ||
+            l.contains("mediaprovider") ||
+            l.contains("inputmethod") ||
+            l.contains("keyboard") ||
+            l.contains("latinime") ||
+            l.contains("gboard") ||
+            l.contains("securitycenter") ||
+            c.contains("confirmdevicecredential") ||
+            c.contains("biometricprompt")
+    }
+
+    /**
+     * Pure JVM-testable evaluator that determines if InstaPay is genuinely the active foreground
+     * app from chronological UsageEvents snapshots. Handles dropped ACTIVITY_STOPPED events
+     * (e.g. Recents swipe-kill), stale SplashActivity counts, biometric overlays, and direct
+     * switches to MainActivity or Accessibility Settings cleanly.
+     */
+    fun isInstaPayForegroundFromEvents(
+        events: List<UsageEventSnapshot>,
+        ownPackageName: String,
+        nowMs: Long,
+        treatPausedAsStopped: Boolean = false
+    ): Boolean {
+        val activeInstaCounts = HashMap<String, Int>()
+        val activeOverlays = HashSet<String>()
+        var lastInstaResumed = 0L
+        var lastInstaPaused = 0L
+        var lastInstaStopped = 0L
+        var lastOverlayResumed = 0L
+        var lastOverlayStopped = 0L
+        var lastLauncherOrAppResumed = 0L
+
+        for (event in events) {
+            val pkg = event.packageName
+            val cls = event.className
+            val ts = event.timeStamp
+            if (isInstaPayPackage(pkg)) {
+                val actKey = cls ?: pkg
+                when (event.eventType) {
+                    USAGE_EVENT_RESUMED -> {
+                        activeInstaCounts[actKey] = (activeInstaCounts[actKey] ?: 0) + 1
+                        activeOverlays.clear()
+                        if (ts >= lastInstaResumed) lastInstaResumed = ts
+                    }
+                    USAGE_EVENT_PAUSED -> {
+                        if (ts >= lastInstaPaused) lastInstaPaused = ts
+                        if (treatPausedAsStopped) {
+                            val next = ((activeInstaCounts[actKey] ?: 1) - 1).coerceAtLeast(0)
+                            if (next == 0) activeInstaCounts.remove(actKey) else activeInstaCounts[actKey] = next
+                            if (ts >= lastInstaStopped) lastInstaStopped = ts
+                        }
+                    }
+                    USAGE_EVENT_STOPPED -> {
+                        val next = ((activeInstaCounts[actKey] ?: 1) - 1).coerceAtLeast(0)
+                        if (next == 0) activeInstaCounts.remove(actKey) else activeInstaCounts[actKey] = next
+                        if (ts >= lastInstaStopped) lastInstaStopped = ts
+                    }
+                }
+            } else if (isOverlayOrTransientEvent(pkg, cls, ownPackageName)) {
+                val ovKey = "$pkg/${cls ?: ""}"
+                when (event.eventType) {
+                    USAGE_EVENT_RESUMED -> {
+                        activeOverlays.add(ovKey)
+                        if (ts >= lastOverlayResumed) lastOverlayResumed = ts
+                    }
+                    USAGE_EVENT_PAUSED, USAGE_EVENT_STOPPED -> {
+                        activeOverlays.remove(ovKey)
+                        if (ts >= lastOverlayStopped) lastOverlayStopped = ts
+                    }
+                }
+            } else if (event.eventType == USAGE_EVENT_RESUMED) {
+                activeOverlays.clear()
+                if (ts >= lastLauncherOrAppResumed) {
+                    lastLauncherOrAppResumed = ts
+                }
+            }
+        }
+
+        if (lastInstaResumed <= 0L) return false
+        // Any real full-screen app (Launcher, Settings, MainActivity, WhatsApp, etc.) resumed AFTER InstaPay
+        if (lastLauncherOrAppResumed > lastInstaResumed) return false
+        // All InstaPay activities stopped cleanly after its latest resume
+        if (activeInstaCounts.isEmpty() && lastInstaStopped > lastInstaResumed) return false
+
+        val overlayActive = activeOverlays.isNotEmpty() &&
+            lastOverlayResumed > lastOverlayStopped &&
+            lastOverlayResumed >= lastInstaResumed &&
+            (nowMs - lastOverlayResumed) < 45_000L
+        if (overlayActive) return true
+
+        // InstaPay was paused >1.5s ago with no biometric/system overlay active (e.g. Recents swipe-kill)
+        if (lastInstaPaused > lastInstaResumed && (nowMs - lastInstaPaused) >= 1500L) {
+            return false
+        }
+
+        return true
+    }
+
+    /**
+     * Checks if InstaPay is currently in the foreground by scanning recent UsageEvents across
+     * [lookbackMs] (handles SplashActivity -> MainActivity transitions, biometric prompts, and
+     * Recents swipe-kills cleanly).
+     */
+    fun isInstaPayRecentlyInForeground(context: Context, lookbackMs: Long = 5 * 60_000L): Boolean {
         if (!hasUsageStatsPermission(context)) return false
         return try {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
@@ -240,63 +414,24 @@ object AccessibilityHelper {
             val now = System.currentTimeMillis()
             val events = usm.queryEvents(now - lookbackMs, now) ?: return false
             val event = android.app.usage.UsageEvents.Event()
-            val activeInstaCounts = HashMap<String, Int>()
-            var lastInstaResumed = 0L
-            var lastInstaStopped = 0L
-            var lastLauncherOrAppResumed = 0L
+            val snapshots = ArrayList<UsageEventSnapshot>(64)
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val pkg = event.packageName ?: continue
-                val cls = event.className
-                val ts = event.timeStamp
-                if (isInstaPayPackage(pkg)) {
-                    val actKey = cls ?: pkg
-                    when (event.eventType) {
-                        android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
-                            activeInstaCounts[actKey] = (activeInstaCounts[actKey] ?: 0) + 1
-                            if (ts >= lastInstaResumed) lastInstaResumed = ts
-                        }
-                        android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED -> {
-                            val next = ((activeInstaCounts[actKey] ?: 1) - 1).coerceAtLeast(0)
-                            if (next == 0) activeInstaCounts.remove(actKey) else activeInstaCounts[actKey] = next
-                            if (ts >= lastInstaStopped) lastInstaStopped = ts
-                        }
-                        android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED -> {
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                                val next = ((activeInstaCounts[actKey] ?: 1) - 1).coerceAtLeast(0)
-                                if (next == 0) activeInstaCounts.remove(actKey) else activeInstaCounts[actKey] = next
-                                if (ts >= lastInstaStopped) lastInstaStopped = ts
-                            }
-                        }
-                    }
-                } else if (event.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED) {
-                    val l = pkg.lowercase()
-                    val c = cls?.lowercase() ?: ""
-                    val isSettingsCredential = l == "com.android.settings" && (
-                        c.contains("confirm") || c.contains("biometric") || c.contains("credential") ||
-                            c.contains("password") || c.contains("fingerprint") || c.contains("lock") ||
-                            c.contains("dialog") || c.contains("chooser")
-                    )
-                    val isOverlayPkg = l == "android" ||
-                        l == context.packageName.lowercase() ||
-                        l == "com.android.systemui" ||
-                        l == "com.google.android.gms" ||
-                        l == "com.fasha.keyboard" ||
-                        isSettingsCredential ||
-                        l.contains("biometric") ||
-                        l.contains("fingerprint") ||
-                        l.contains("permissioncontroller") ||
-                        l.contains("inputmethod") ||
-                        l.contains("keyboard") ||
-                        l.contains("gboard")
-                    if (!isOverlayPkg && ts >= lastLauncherOrAppResumed) {
-                        lastLauncherOrAppResumed = ts
-                    }
+                val mappedType = when (event.eventType) {
+                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> USAGE_EVENT_RESUMED
+                    android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED -> USAGE_EVENT_PAUSED
+                    android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED -> USAGE_EVENT_STOPPED
+                    else -> continue
                 }
+                snapshots.add(UsageEventSnapshot(pkg, event.className, mappedType, event.timeStamp))
             }
-            lastInstaResumed > 0L &&
-                lastInstaResumed >= lastLauncherOrAppResumed &&
-                (activeInstaCounts.isNotEmpty() || lastInstaResumed >= lastInstaStopped)
+            isInstaPayForegroundFromEvents(
+                events = snapshots,
+                ownPackageName = context.packageName,
+                nowMs = now,
+                treatPausedAsStopped = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+            )
         } catch (_: Exception) {
             false
         }

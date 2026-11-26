@@ -1069,6 +1069,13 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Clear any leftover InstaPay watchdog & manual-resume notification once service is genuinely bound
+        try {
+            AccessibilityHelper.setWatchdogActive(this, false)
+            stopService(Intent(this, InstaPayWatchdogService::class.java))
+            (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(InstaPayWatchdogService.NOTIF_RESUME_PROMPT_ID)
+        } catch (_: Throwable) {}
+
         audioManager = getSystemService(AUDIO_SERVICE) as? AudioManager
         windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
         cachedMinSwipePx = 10f * resources.displayMetrics.density
@@ -2277,6 +2284,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
             // STEP 2: Launch InstaPayWatchdogService (:watchdog process) to auto-restore when InstaPay exits
             try {
+                AccessibilityHelper.setWatchdogActive(applicationContext, true)
                 val watchdogIntent = Intent(applicationContext, InstaPayWatchdogService::class.java).apply {
                     action = InstaPayWatchdogService.ACTION_START_WATCH
                     putExtra(InstaPayWatchdogService.EXTRA_TRIGGER_WALL_TIME, nowWall)
@@ -2288,6 +2296,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     startService(watchdogIntent)
                 }
             } catch (e: Exception) {
+                AccessibilityHelper.setWatchdogActive(applicationContext, false)
                 Log.e(TAG, "Failed to start InstaPayWatchdogService", e)
             }
 
@@ -2320,6 +2329,14 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     Toast.makeText(
                         applicationContext,
                         getString(R.string.toast_instapay_paused_no_usage),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else if (!hasSecure) {
+                handler.post {
+                    Toast.makeText(
+                        applicationContext,
+                        getString(R.string.toast_instapay_paused_no_adb),
                         Toast.LENGTH_LONG
                     ).show()
                 }

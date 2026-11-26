@@ -106,6 +106,7 @@
     <string name="chooser_open_with">Open with</string>
     <string name="chooser_share_screenshot">Share Screenshot</string>
     <string name="toast_instapay_paused_no_usage">Paused for InstaPay — enable Usage Access in the app for automatic resume</string>
+    <string name="toast_instapay_paused_no_adb">Paused for InstaPay — enable Instant Bank Mode (Shizuku/ADB) in the app for automatic resume</string>
     <string name="toast_scroll_reached_end">Reached end of page</string>
     <string name="toast_scroll_max_length">Reached maximum scroll length</string>
     <string name="toast_scroll_cancelled">Scroll capture cancelled</string>

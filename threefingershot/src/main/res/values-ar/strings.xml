@@ -106,6 +106,7 @@
     <string name="chooser_open_with">فتح بواسطة</string>
     <string name="chooser_share_screenshot">مشاركة السكرين شوت</string>
     <string name="toast_instapay_paused_no_usage">تم إيقاف الخدمة مع InstaPay — فعّل صلاحية Usage Access من التطبيق للعودة التلقائية</string>
+    <string name="toast_instapay_paused_no_adb">تم إيقاف الخدمة مع InstaPay — فعّل التبديل الفوري (Shizuku/ADB) من التطبيق للعودة التلقائية</string>
     <string name="toast_scroll_reached_end">تم الوصول لنهاية الصفحة</string>
     <string name="toast_scroll_max_length">تم الوصول للحد الأقصى للتصوير المطوّل</string>
     <string name="toast_scroll_cancelled">تم إلغاء التصوير المطوّل</string>

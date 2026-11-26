@@ -71,7 +71,7 @@ class InstaPayWatchdogService : Service() {
         private const val NOTIF_CHANNEL_ID = "fasha_instapay_watchdog"
         private const val NOTIF_MANUAL_RESUME_CHANNEL_ID = "fasha_instapay_manual_resume"
         private const val NOTIF_ID = 7701
-        private const val NOTIF_RESUME_PROMPT_ID = 7702
+        const val NOTIF_RESUME_PROMPT_ID = 7702
 
         const val PREFS_NAME = "instapay_watchdog_prefs"
         const val KEY_WATCH_ACTIVE = "watch_active"
@@ -89,7 +89,7 @@ class InstaPayWatchdogService : Service() {
         private const val MAX_WATCH_DURATION_MS = 30 * 60 * 1000L // 30 minutes safety cap
         private const val POLL_INTERVAL_MS = 1200L
         private const val HEARTBEAT_INTERVAL_MS = 60_000L
-        private const val USAGE_QUERY_WINDOW_MS = 60_000L
+        private const val USAGE_QUERY_WINDOW_MS = 5 * 60_000L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -561,72 +561,13 @@ class InstaPayWatchdogService : Service() {
     }
 
     private fun isSystemOrOverlayEvent(pkg: String, cls: String?): Boolean {
-        val l = pkg.lowercase()
-        val c = cls?.lowercase() ?: ""
-
-        if (l == "android") {
-            return c.contains("chooser") ||
-                c.contains("resolver") ||
-                c.contains("biometric") ||
-                c.contains("credential") ||
-                c.contains("confirm") ||
-                c.contains("grant") ||
-                c.contains("applock")
-        }
-
-        if (l == packageName.lowercase() ||
-            l == "com.android.systemui" ||
-            l == "com.google.android.gms" ||
-            l == "com.fasha.keyboard"
-        ) {
-            return true
-        }
-
-        if (l == "com.android.settings" && (
-                c.contains("confirmdevicecredential") ||
-                c.contains("confirmlock") ||
-                c.contains("biometric") ||
-                c.contains("fingerprint") ||
-                c.contains("password") ||
-                c.contains("credential") ||
-                c.contains("chooselock") ||
-                c.contains("applock") ||
-                c.contains("usbdialog") ||
-                c.contains("usbmtp") ||
-                c.contains("chooser") ||
-                c.contains("dialog")
-            )
-        ) {
-            return true
-        }
-
-        return l.contains("biometric") ||
-            l.contains("fingerprint") ||
-            l.contains("facelock") ||
-            l.contains("faceunlock") ||
-            l.contains("faceid") ||
-            l.contains("applock") ||
-            l.contains("keyguard") ||
-            l.contains("permissioncontroller") ||
-            l.contains("packageinstaller") ||
-            l.contains("intentresolver") ||
-            l.contains("credentialmanager") ||
-            l.contains("autofill") ||
-            l.contains("documentsui") ||
-            l.contains("photopicker") ||
-            l.contains("mediaprovider") ||
-            l.contains("inputmethod") ||
-            l.contains("keyboard") ||
-            l.contains("latinime") ||
-            l.contains("gboard") ||
-            l.contains("securitycenter") ||
-            c.contains("confirmdevicecredential") ||
-            c.contains("biometricprompt")
+        return AccessibilityHelper.isOverlayOrTransientEvent(pkg, cls, packageName)
     }
 
     /**
-     * Bounded rolling UsageEvents scan (capped to recent 3 minutes max so Binder cost stays minimal)
-     * with per-activity reference counting so Activity recreations never trigger premature restores.
+     * Bounded rolling UsageEvents scan (5-minute window) with ACTIVITY_PAUSED fallback so
+     * Recents swipe-kills, stale SplashActivity counts, or direct switches to MainActivity /
+     * Accessibility Settings ALWAYS trigger reliable restore when InstaPay exits.
      */
     private fun isInstaPayStillActive(usagePermissionAlreadyVerified: Boolean = false): Boolean {
         if (!usagePermissionAlreadyVerified && !AccessibilityHelper.hasUsageStatsPermission(this)) {
@@ -646,6 +587,7 @@ class InstaPayWatchdogService : Service() {
             val activeInstaCounts = HashMap<String, Int>()
             val activeOverlayActivities = HashSet<String>()
             var latestInstaResumedTime = 0L
+            var latestInstaPausedTime = 0L
             var latestInstaStoppedTime = 0L
             var latestOverlayResumedTime = 0L
             var latestOverlayStoppedTime = 0L
@@ -671,6 +613,11 @@ class InstaPayWatchdogService : Service() {
                                 }
                                 if (ts >= triggerWallTime - 5000L) {
                                     hasSeenInstaPayActive = true
+                                }
+                            }
+                            UsageEvents.Event.ACTIVITY_PAUSED -> {
+                                if (ts >= latestInstaPausedTime) {
+                                    latestInstaPausedTime = ts
                                 }
                             }
                             UsageEvents.Event.ACTIVITY_STOPPED -> {
@@ -702,7 +649,7 @@ class InstaPayWatchdogService : Service() {
                         }
                     } else if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
                         activeOverlayActivities.clear()
-                        if (ts > triggerWallTime && ts >= latestOtherAppResumedTime) {
+                        if (ts >= triggerWallTime - 1500L && ts >= latestOtherAppResumedTime) {
                             latestOtherAppPkg = pkg
                             latestOtherAppResumedTime = ts
                         }
@@ -722,7 +669,10 @@ class InstaPayWatchdogService : Service() {
                 latestOtherAppPkg != null &&
                 latestOtherAppResumedTime > latestInstaResumedTime &&
                 latestOtherAppResumedTime >= latestOverlayResumedTime &&
-                (activeInstaCounts.isEmpty() || latestInstaStoppedTime >= latestOtherAppResumedTime - 1500L) &&
+                (activeInstaCounts.isEmpty() ||
+                    latestInstaStoppedTime >= latestOtherAppResumedTime - 1500L ||
+                    latestInstaPausedTime >= latestInstaResumedTime ||
+                    (now - latestOtherAppResumedTime) >= 1000L) &&
                 (now - latestOtherAppResumedTime) >= 350L &&
                 elapsedSinceStart >= 900L
             ) {
@@ -746,13 +696,15 @@ class InstaPayWatchdogService : Service() {
                 return true
             }
 
-            if (hasSeenInstaPayActive &&
-                activeInstaCounts.isEmpty() &&
-                latestInstaStoppedTime > latestInstaResumedTime &&
-                (now - latestInstaStoppedTime) >= 650L &&
-                elapsedSinceStart >= 1200L
-            ) {
-                Log.w(TAG, "All InstaPay activities stopped while unlocked -> InstaPay closed!")
+            val instaExitedWhileUnlocked = hasSeenInstaPayActive && (
+                (activeInstaCounts.isEmpty() &&
+                    latestInstaStoppedTime > latestInstaResumedTime &&
+                    (now - latestInstaStoppedTime) >= 650L) ||
+                (latestInstaPausedTime > latestInstaResumedTime &&
+                    (now - latestInstaPausedTime) >= 1800L)
+            )
+            if (instaExitedWhileUnlocked && elapsedSinceStart >= 1200L) {
+                Log.w(TAG, "All InstaPay activities stopped/paused while unlocked -> InstaPay closed!")
                 return false
             }
 

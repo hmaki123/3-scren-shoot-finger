@@ -362,6 +362,8 @@ class MainActivity : AppCompatActivity() {
         try {
             AccessibilityHelper.setWatchdogActive(this, false)
             stopService(Intent(this, InstaPayWatchdogService::class.java))
+            (getSystemService(NOTIFICATION_SERVICE) as? android.app.NotificationManager)
+                ?.cancel(InstaPayWatchdogService.NOTIF_RESUME_PROMPT_ID)
         } catch (_: Exception) {}
 
         if (AccessibilityHelper.isServiceBound(this)) {
@@ -370,7 +372,7 @@ class MainActivity : AppCompatActivity() {
             AccessibilityHelper.hasSecureSettingsPermission(this)
         ) {
             if (AccessibilityHelper.isServiceInSecureSettings(this)) {
-                AccessibilityHelper.forceResetAndEnable(this) {
+                AccessibilityHelper.forceResetAndEnable(this, ignoreInstaPayCheck = true) {
                     uiHandler.post { if (!isFinishing && !isDestroyed) updateStatus() }
                 }
             } else {
