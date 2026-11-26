@@ -26,6 +26,7 @@ object AccessibilityHelper {
     private const val PREFS_CONTROL = "fasha_service_control"
     private const val KEY_USER_MANUALLY_DISABLED = "user_manually_disabled"
     private const val MARKER_WATCH_ACTIVE = "fasha_watchdog_active.flag"
+    private const val MARKER_WATCH_TRIGGER = "fasha_watchdog_trigger.txt"
     private const val MARKER_MANUAL_DISABLED = "fasha_manual_disabled.flag"
 
     private val appHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
@@ -45,6 +46,8 @@ object AccessibilityHelper {
                 if (!file.exists()) file.writeText("1")
             } else {
                 if (file.exists()) file.delete()
+                val triggerFile = File(appCtx.filesDir, MARKER_WATCH_TRIGGER)
+                if (triggerFile.exists()) triggerFile.delete()
             }
         } catch (e: Exception) {
             Log.w(TAG, "setWatchdogActive marker failed: ${e.message}")
@@ -55,6 +58,23 @@ object AccessibilityHelper {
                 .putBoolean(InstaPayWatchdogService.KEY_WATCH_ACTIVE, active)
                 .apply()
         } catch (_: Exception) {}
+    }
+
+    fun saveWatchdogTriggerTime(context: Context, wallTimeMs: Long) {
+        val appCtx = context.applicationContext
+        try {
+            File(appCtx.filesDir, MARKER_WATCH_TRIGGER).writeText(wallTimeMs.toString())
+        } catch (_: Throwable) {}
+    }
+
+    fun getWatchdogTriggerTime(context: Context): Long {
+        val appCtx = context.applicationContext
+        return try {
+            val f = File(appCtx.filesDir, MARKER_WATCH_TRIGGER)
+            if (f.exists()) f.readText().trim().toLongOrNull() ?: 0L else 0L
+        } catch (_: Throwable) {
+            0L
+        }
     }
 
     fun isWatchdogActive(context: Context): Boolean {

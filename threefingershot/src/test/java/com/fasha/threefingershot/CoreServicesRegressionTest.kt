@@ -336,4 +336,28 @@ class CoreServicesRegressionTest {
             enableSection.contains("triggerShizukuActivation")
         )
     }
+
+    @Test
+    fun instaPayPause_startsWatchdogAndAlarmBeforeStrippingSettingsAndSupportsZeroFgsRestore() {
+        val serviceSource = File("src/main/java/com/fasha/threefingershot/ThreeFingerAccessibilityService.kt").readText()
+        val pauseSection = serviceSource.substringAfter("private fun pauseForInstaPay").substringBefore("fun resumeFromInstaPayDormant")
+        val idxAlarm = pauseSection.indexOf("InstaPayWatchdogService.scheduleHeartbeatAlarm")
+        val idxStartFgs = pauseSection.indexOf("startForegroundService(watchdogIntent)")
+        val idxStrip = pauseSection.indexOf("AccessibilityHelper.setServiceEnabled")
+        val idxDisableSelf = pauseSection.indexOf("disableSelf()")
+        assertTrue("pauseForInstaPay must arm AlarmManager failsafe before stripping Settings.Secure", idxAlarm in 0 until idxStrip)
+        assertTrue("pauseForInstaPay must call startForegroundService BEFORE stripping Settings.Secure", idxStartFgs in 0 until idxStrip)
+        assertTrue("pauseForInstaPay must strip Settings.Secure before disableSelf()", idxStrip in 0 until idxDisableSelf)
+
+        val watchdogSource = File("src/main/java/com/fasha/threefingershot/InstaPayWatchdogService.kt").readText()
+        val receiverSection = watchdogSource.substringAfter("class WatchdogHeartbeatReceiver").substringBefore("class InstaPayWatchdogService")
+        assertTrue(
+            "WatchdogHeartbeatReceiver must directly restore Accessibility via Settings.Secure without needing FGS",
+            receiverSection.contains("AccessibilityHelper.setServiceEnabled(appCtx, true")
+        )
+        assertTrue(
+            "InstaPayWatchdogService must mark Bank Mode notification FOREGROUND_SERVICE_IMMEDIATE",
+            watchdogSource.contains("FOREGROUND_SERVICE_IMMEDIATE")
+        )
+    }
 }

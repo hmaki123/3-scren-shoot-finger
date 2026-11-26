@@ -1072,6 +1072,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         // Clear any leftover InstaPay watchdog & manual-resume notification once service is genuinely bound
         try {
             AccessibilityHelper.setWatchdogActive(this, false)
+            InstaPayWatchdogService.cancelHeartbeatAlarm(this)
             stopService(Intent(this, InstaPayWatchdogService::class.java))
             (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(InstaPayWatchdogService.NOTIF_RESUME_PROMPT_ID)
         } catch (_: Throwable) {}
@@ -2266,7 +2267,38 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             ScreenRecordPermissionActivity.onPermissionResult = null
             val hasSecure = AccessibilityHelper.hasSecureSettingsPermission(applicationContext)
 
-            // STEP 1 (< 0.5ms): IMMEDIATELY STRIP ACCESSIBILITY FROM SETTINGS.SECURE FIRST!
+            // STEP 1 (FIRST — while AccessibilityService is STILL bound & holding KeepAlive FGS!):
+            // Arm cross-process watchdog state + AlarmManager failsafe + launch :watchdog BEFORE
+            // stripping Settings.Secure or calling disableSelf(), so Android 14/15 never rejects
+            // startForegroundService() with ForegroundServiceStartNotAllowedException!
+            AccessibilityHelper.setWatchdogActive(applicationContext, true)
+            AccessibilityHelper.saveWatchdogTriggerTime(applicationContext, nowWall)
+            InstaPayWatchdogService.scheduleHeartbeatAlarm(applicationContext, delayMs = 4500L)
+
+            try {
+                val watchdogIntent = Intent(applicationContext, InstaPayWatchdogService::class.java).apply {
+                    action = InstaPayWatchdogService.ACTION_START_WATCH
+                    putExtra(InstaPayWatchdogService.EXTRA_TRIGGER_WALL_TIME, nowWall)
+                    putExtra(InstaPayWatchdogService.EXTRA_TRIGGER_REASON, reason)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    try {
+                        startForegroundService(watchdogIntent)
+                    } catch (fgsErr: Throwable) {
+                        Log.w(TAG, "startForegroundService denied, trying startService fallback: ${fgsErr.message}")
+                        try {
+                            startService(watchdogIntent)
+                        } catch (_: Throwable) {}
+                    }
+                } else {
+                    startService(watchdogIntent)
+                }
+            } catch (t: Throwable) {
+                // Keep watchdog flag & AlarmManager failsafe active so WatchdogHeartbeatReceiver still restores!
+                Log.e(TAG, "Failed to start InstaPayWatchdogService (AlarmManager failsafe armed)", t)
+            }
+
+            // STEP 2 (< 0.5ms): IMMEDIATELY STRIP ACCESSIBILITY FROM SETTINGS.SECURE!
             // When InstaPay's Olive / RASP security scanner queries Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
             // we are ALREADY completely removed before their scan even starts!
             if (hasSecure) {
@@ -2280,24 +2312,6 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 } catch (e: Exception) {
                     Log.e(TAG, "InstaPay: setServiceEnabled(false) failed", e)
                 }
-            }
-
-            // STEP 2: Launch InstaPayWatchdogService (:watchdog process) to auto-restore when InstaPay exits
-            try {
-                AccessibilityHelper.setWatchdogActive(applicationContext, true)
-                val watchdogIntent = Intent(applicationContext, InstaPayWatchdogService::class.java).apply {
-                    action = InstaPayWatchdogService.ACTION_START_WATCH
-                    putExtra(InstaPayWatchdogService.EXTRA_TRIGGER_WALL_TIME, nowWall)
-                    putExtra(InstaPayWatchdogService.EXTRA_TRIGGER_REASON, reason)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(watchdogIntent)
-                } else {
-                    startService(watchdogIntent)
-                }
-            } catch (e: Exception) {
-                AccessibilityHelper.setWatchdogActive(applicationContext, false)
-                Log.e(TAG, "Failed to start InstaPayWatchdogService", e)
             }
 
             // STEP 3: Always unbind service from system_server so AccessibilityManager reports 0 active services to InstaPay

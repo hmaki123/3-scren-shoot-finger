@@ -361,6 +361,7 @@ class MainActivity : AppCompatActivity() {
         // Cancel any active InstaPay watchdog cleanly using cross-process marker
         try {
             AccessibilityHelper.setWatchdogActive(this, false)
+            InstaPayWatchdogService.cancelHeartbeatAlarm(this)
             stopService(Intent(this, InstaPayWatchdogService::class.java))
             (getSystemService(NOTIFICATION_SERVICE) as? android.app.NotificationManager)
                 ?.cancel(InstaPayWatchdogService.NOTIF_RESUME_PROMPT_ID)
