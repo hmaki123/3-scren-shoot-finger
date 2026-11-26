@@ -380,18 +380,38 @@ object AccessibilityHelper {
                 return true
             } catch (e: Exception) {
                 Log.e(TAG, "Error updating secure settings", e)
+                if (enabled && openSettingsFallback) {
+                    openAccessibilitySettings(context)
+                }
                 return false
             }
         } else {
             if (enabled && openSettingsFallback) {
-                try {
-                    val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    }
-                    context.startActivity(intent)
-                } catch (_: Exception) {}
+                openAccessibilitySettings(context)
             }
             return false
+        }
+    }
+
+    /** Opens Android Accessibility Settings directly with safe fallback to general Settings. */
+    fun openAccessibilitySettings(context: Context): Boolean {
+        return try {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            try {
+                context.startActivity(
+                    Intent(Settings.ACTION_SETTINGS).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                )
+                true
+            } catch (_: Throwable) {
+                false
+            }
         }
     }
 

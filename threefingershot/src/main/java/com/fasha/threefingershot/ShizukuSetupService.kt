@@ -19,12 +19,14 @@ class ShizukuSetupService : IShizukuSetupService.Stub {
     constructor(@Suppress("UNUSED_PARAMETER") context: Context) : super()
 
     override fun destroy() {
-        exitProcess(0)
+        try {
+            exitProcess(0)
+        } catch (_: Throwable) {}
     }
 
     override fun grantDeveloperPermissions(pkgName: String?): Boolean {
         if (pkgName != "com.fasha.threefingershot") return false
-        val script = ShizukuSetupHelper.buildDeveloperSetupScript(pkgName, enableService = true)
+        val script = ShizukuScriptBuilder.buildDeveloperSetupScript(pkgName, enableService = true)
         return try {
             val proc = ProcessBuilder("sh", "-c", script)
                 .redirectErrorStream(true)

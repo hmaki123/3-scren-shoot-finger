@@ -32,7 +32,8 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val REQ_RUNTIME_PERMS = 101
         private const val KEY_PROMPTED_USAGE = "key_prompted_usage"
-        private const val KEY_PROMPTED_SHIZUKU = "key_prompted_shizuku"
+        private const val KEY_ATTEMPTED_AUTO_SHIZUKU = "key_attempted_auto_shizuku"
+        private const val KEY_SHIZUKU_FAILED = "key_shizuku_failed"
     }
 
     private lateinit var layoutStatusBadge: View
@@ -83,8 +84,9 @@ class MainActivity : AppCompatActivity() {
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var promptedUsageThisSession = false
-    private var promptedShizukuThisSession = false
+    private var attemptedAutoShizukuThisSession = false
     private var shizukuFailedThisSession = false
+    private var awaitingShizukuPermissionDialog = false
     private var pendingShizukuEnableFallback = false
     private var isBindingControls = false
     private var usageDialog: AlertDialog? = null
@@ -104,6 +106,8 @@ class MainActivity : AppCompatActivity() {
     private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
         uiHandler.post {
             if (!isFinishing && !isDestroyed) {
+                shizukuFailedThisSession = true
+                awaitingShizukuPermissionDialog = false
                 updateStatus()
             }
         }
@@ -113,6 +117,7 @@ class MainActivity : AppCompatActivity() {
         if (requestCode != ShizukuSetupHelper.REQ_CODE_SHIZUKU) return@OnRequestPermissionResultListener
         uiHandler.post {
             if (isFinishing || isDestroyed) return@post
+            awaitingShizukuPermissionDialog = false
             val fallbackToSettings = pendingShizukuEnableFallback
             pendingShizukuEnableFallback = false
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
@@ -138,7 +143,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         promptedUsageThisSession = savedInstanceState?.getBoolean(KEY_PROMPTED_USAGE, false) == true
-        promptedShizukuThisSession = savedInstanceState?.getBoolean(KEY_PROMPTED_SHIZUKU, false) == true
+        attemptedAutoShizukuThisSession = savedInstanceState?.getBoolean(KEY_ATTEMPTED_AUTO_SHIZUKU, false) == true
+        shizukuFailedThisSession = savedInstanceState?.getBoolean(KEY_SHIZUKU_FAILED, false) == true
         AppUpdateHelper.cleanupStaleApks(this)
 
         try {
@@ -231,7 +237,7 @@ class MainActivity : AppCompatActivity() {
         btnCopyCrash.setOnClickListener { copyActiveCrashReport() }
         btnDismissCrash.setOnClickListener { dismissActiveCrashReport() }
         btnPrimaryAction.setOnClickListener { handlePrimaryActionClick() }
-        rowSetupAccessibility.setOnClickListener { enableAccessibilityService() }
+        rowSetupAccessibility.setOnClickListener { enableAccessibilityService(allowShizukuShortcut = false) }
         rowSetupUsage.setOnClickListener { openUsageAccessSettings() }
         rowSetupAdb.setOnClickListener { handleAdbOrShizukuClick() }
         rowSetupBattery.setOnClickListener { requestBatteryExemption() }
@@ -301,7 +307,8 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(KEY_PROMPTED_USAGE, promptedUsageThisSession)
-        outState.putBoolean(KEY_PROMPTED_SHIZUKU, promptedShizukuThisSession)
+        outState.putBoolean(KEY_ATTEMPTED_AUTO_SHIZUKU, attemptedAutoShizukuThisSession)
+        outState.putBoolean(KEY_SHIZUKU_FAILED, shizukuFailedThisSession)
     }
 
     override fun onDestroy() {
@@ -334,6 +341,23 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // If Shizuku Manager crashed/closed during requestPermission() without delivering a callback,
+        // detect the orphaned request cleanly after returning to MainActivity and stop looping into Shizuku.
+        if (awaitingShizukuPermissionDialog) {
+            uiHandler.postDelayed({
+                if (isFinishing || isDestroyed || !awaitingShizukuPermissionDialog) return@postDelayed
+                awaitingShizukuPermissionDialog = false
+                val fallbackToSettings = pendingShizukuEnableFallback
+                pendingShizukuEnableFallback = false
+                if (!ShizukuSetupHelper.hasShizukuPermission()) {
+                    shizukuFailedThisSession = true
+                    updateStatus()
+                    if (fallbackToSettings && !AccessibilityHelper.isServiceBound(this)) {
+                        openAccessibilitySettingsFallback()
+                    }
+                }
+            }, 500L)
+        }
         // Cancel any active InstaPay watchdog cleanly using cross-process marker
         try {
             AccessibilityHelper.setWatchdogActive(this, false)
@@ -422,15 +446,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun enableAccessibilityService() {
+    private fun enableAccessibilityService(allowShizukuShortcut: Boolean = true) {
         AccessibilityHelper.setUserManuallyDisabled(this, false)
-        val canUseShizuku = ShizukuSetupHelper.isShizukuRunning() &&
-            (ShizukuSetupHelper.hasShizukuPermission() || !ShizukuSetupHelper.isShizukuPermissionPermanentlyDenied())
-        if (!AccessibilityHelper.hasSecureSettingsPermission(this) &&
+        // Only use the instant Shizuku shortcut when Shizuku is ALREADY authorized and healthy in
+        // this session; never hijack Enable into Shizuku's permission UI (which may error/stop on
+        // some devices) and always fall back directly to Android Accessibility Settings.
+        if (allowShizukuShortcut &&
+            !AccessibilityHelper.hasSecureSettingsPermission(this) &&
             !shizukuFailedThisSession &&
-            canUseShizuku
+            ShizukuSetupHelper.isShizukuRunning() &&
+            ShizukuSetupHelper.hasShizukuPermission()
         ) {
-            triggerShizukuActivation(fallbackToAccessibilitySettings = true)
+            runShizukuAutoSetup(
+                showProgressToast = true,
+                fallbackToAccessibilitySettings = true
+            )
             return
         }
         openAccessibilitySettingsFallback()
@@ -445,13 +475,15 @@ class MainActivity : AppCompatActivity() {
                 uiHandler.post { if (!isFinishing && !isDestroyed) updateStatus() }
             }
             Toast.makeText(this, getString(R.string.toast_service_refreshed), Toast.LENGTH_SHORT).show()
-        } else {
+        } else if (AccessibilityHelper.hasSecureSettingsPermission(this)) {
             val handled = AccessibilityHelper.setServiceEnabled(this, true, openSettingsFallback = true)
-            if (handled && AccessibilityHelper.hasSecureSettingsPermission(this)) {
+            if (handled) {
                 Toast.makeText(this, getString(R.string.toast_service_enabled), Toast.LENGTH_SHORT).show()
             }
+        } else {
+            AccessibilityHelper.openAccessibilitySettings(this)
         }
-        uiHandler.postDelayed({ updateStatus() }, 450L)
+        uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) updateStatus() }, 450L)
         updateStatus()
     }
 
@@ -564,7 +596,8 @@ class MainActivity : AppCompatActivity() {
         if (hasAdbSecure) {
             applyBadgeState(badgeAdb, true)
         } else {
-            badgeAdb.setText(if (ShizukuSetupHelper.isShizukuRunning()) R.string.badge_shizuku else R.string.badge_optional)
+            val shizukuHealthy = !shizukuFailedThisSession && ShizukuSetupHelper.isShizukuRunning()
+            badgeAdb.setText(if (shizukuHealthy) R.string.badge_shizuku else R.string.badge_optional)
             badgeAdb.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
             badgeAdb.setBackgroundResource(R.drawable.bg_badge_setup)
         }
@@ -620,17 +653,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun maybeAutoSetupViaShizuku(): Boolean {
-        if (shizukuFailedThisSession || !ShizukuSetupHelper.isShizukuRunning() || !needsDeveloperSetup()) return false
-        if (ShizukuSetupHelper.hasShizukuPermission()) {
-            runShizukuAutoSetup(showProgressToast = false, fallbackToAccessibilitySettings = false)
-            return true
-        }
-        if (!promptedShizukuThisSession && !ShizukuSetupHelper.isShizukuPermissionPermanentlyDenied()) {
-            promptedShizukuThisSession = true
-            pendingShizukuEnableFallback = false
-            return ShizukuSetupHelper.requestShizukuPermission()
-        }
-        return false
+        if (attemptedAutoShizukuThisSession || shizukuFailedThisSession) return false
+        if (!ShizukuSetupHelper.isShizukuRunning() || !needsDeveloperSetup()) return false
+        // Never auto-launch Shizuku's permission Activity on app open: if Shizuku Manager is
+        // broken or crashing on the device, prompting automatically blocks the user on launch.
+        if (!ShizukuSetupHelper.hasShizukuPermission()) return false
+        attemptedAutoShizukuThisSession = true
+        runShizukuAutoSetup(showProgressToast = false, fallbackToAccessibilitySettings = false)
+        return true
     }
 
     private fun triggerShizukuActivation(fallbackToAccessibilitySettings: Boolean = false) {
@@ -640,15 +670,19 @@ class MainActivity : AppCompatActivity() {
                 fallbackToAccessibilitySettings = fallbackToAccessibilitySettings
             )
         } else {
-            promptedShizukuThisSession = true
             pendingShizukuEnableFallback = fallbackToAccessibilitySettings
+            awaitingShizukuPermissionDialog = true
             val requested = ShizukuSetupHelper.requestShizukuPermission()
             if (!requested) {
+                awaitingShizukuPermissionDialog = false
                 pendingShizukuEnableFallback = false
                 shizukuFailedThisSession = true
+                updateStatus()
                 Toast.makeText(this, getString(R.string.toast_shizuku_failed), Toast.LENGTH_SHORT).show()
                 if (fallbackToAccessibilitySettings) {
                     openAccessibilitySettingsFallback()
+                } else {
+                    showAdbSecureGuideDialog()
                 }
             }
         }
@@ -797,8 +831,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleAdbOrShizukuClick() {
-        if (ShizukuSetupHelper.isShizukuRunning()) {
-            shizukuFailedThisSession = false
+        if (!shizukuFailedThisSession && ShizukuSetupHelper.isShizukuRunning()) {
             if (!ShizukuSetupHelper.hasShizukuPermission() &&
                 ShizukuSetupHelper.isShizukuPermissionPermanentlyDenied()
             ) {

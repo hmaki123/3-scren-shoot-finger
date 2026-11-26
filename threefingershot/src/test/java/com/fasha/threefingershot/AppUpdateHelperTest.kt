@@ -31,6 +31,11 @@ class AppUpdateHelperTest {
                 "https://raw.githubusercontent.com/hmaki123/3-scren-shoot-finger/main/version.json"
             )
         )
+        assertTrue(
+            AppUpdateHelper.isTrustedApkUrl(
+                "https://raw.githubusercontent.com/hmaki123/3-scren-shoot-finger-apk/main/ThreeFingerShot-release.apk"
+            )
+        )
 
         // Reject plaintext HTTP, spoofed subdomains, arbitrary third-party hosts, and malformed strings
         assertFalse(AppUpdateHelper.isTrustedApkUrl("http://github.com/hmaki123/repo/releases/download/latest/app.apk"))

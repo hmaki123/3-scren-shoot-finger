@@ -293,4 +293,47 @@ class CoreServicesRegressionTest {
             serviceSource.contains("captureCleanFinalScrollFrame")
         )
     }
+
+    @Test
+    fun proguardRules_keepShizukuServerAidlAndScriptBuilder() {
+        val proguard = File("proguard-rules.pro").readText()
+        assertTrue("proguard-rules.pro must keep moe.shizuku.**", proguard.contains("-keep class moe.shizuku.**"))
+        assertTrue("proguard-rules.pro must keep rikka.shizuku.**", proguard.contains("-keep class rikka.shizuku.**"))
+        assertTrue("proguard-rules.pro must keep ShizukuScriptBuilder", proguard.contains("com.fasha.threefingershot.ShizukuScriptBuilder"))
+    }
+
+    @Test
+    fun shizukuScriptBuilder_buildsCompleteScriptWithoutAndroidLooper() {
+        val script = ShizukuScriptBuilder.buildDeveloperSetupScript("com.fasha.threefingershot", enableService = true)
+        assertTrue(script.contains("appops set com.fasha.threefingershot ACCESS_RESTRICTED_SETTINGS allow"))
+        assertTrue(script.contains("pm grant com.fasha.threefingershot android.permission.WRITE_SECURE_SETTINGS"))
+        assertTrue(script.contains("com.fasha.threefingershot/com.fasha.threefingershot.ThreeFingerAccessibilityService"))
+        assertTrue(script.contains("settings put secure accessibility_enabled 1"))
+
+        val noEnable = ShizukuScriptBuilder.buildDeveloperSetupScript("com.fasha.threefingershot", enableService = false)
+        assertFalse(noEnable.contains("settings put secure enabled_accessibility_services"))
+    }
+
+    @Test
+    fun mainActivity_neverAutoRequestsShizukuPermissionOrTrapsAccessibilityRow() {
+        val mainSource = File("src/main/java/com/fasha/threefingershot/MainActivity.kt").readText()
+        assertTrue(
+            "Accessibility row must bypass Shizuku shortcut",
+            mainSource.contains("rowSetupAccessibility.setOnClickListener { enableAccessibilityService(allowShizukuShortcut = false) }")
+        )
+        assertTrue(
+            "MainActivity must open Android Accessibility Settings directly as fallback",
+            mainSource.contains("AccessibilityHelper.openAccessibilitySettings(this)")
+        )
+        val autoSetupSection = mainSource.substringAfter("private fun maybeAutoSetupViaShizuku()").substringBefore("private fun triggerShizukuActivation")
+        assertFalse(
+            "maybeAutoSetupViaShizuku must never auto-launch Shizuku permission dialog on app open",
+            autoSetupSection.contains("requestShizukuPermission")
+        )
+        val enableSection = mainSource.substringAfter("private fun enableAccessibilityService").substringBefore("private fun openAccessibilitySettingsFallback")
+        assertFalse(
+            "enableAccessibilityService must never hijack Enable into Shizuku permission prompt",
+            enableSection.contains("triggerShizukuActivation")
+        )
+    }
 }

@@ -28,9 +28,10 @@ import java.util.concurrent.Executors
 object AppUpdateHelper {
 
     private const val TAG = "AppUpdateHelper"
+    private const val PUBLIC_APK_MIRROR_REPO = "hmaki123/3-scren-shoot-finger-apk"
     private const val PUBLIC_RELEASES_REPO = "hmaki123/3-scren-shoot-finger-releases"
     private const val SOURCE_REPO = "hmaki123/3-scren-shoot-finger"
-    private val RELEASE_REPOS = listOf(PUBLIC_RELEASES_REPO, SOURCE_REPO)
+    private val RELEASE_REPOS = listOf(PUBLIC_APK_MIRROR_REPO, PUBLIC_RELEASES_REPO, SOURCE_REPO)
 
     private val ALLOWED_APK_HOSTS = setOf(
         "github.com",
@@ -205,11 +206,22 @@ object AppUpdateHelper {
 
     private fun fetchRemoteVersionInfo(): UpdateInfo? {
         for (repo in RELEASE_REPOS) {
-            val defaultApkUrl = "https://github.com/$repo/releases/download/latest/ThreeFingerShot-release.apk"
-            val versionJsonUrls = listOf(
-                "https://github.com/$repo/releases/download/latest/version.json",
-                "https://raw.githubusercontent.com/$repo/main/version.json"
-            )
+            val defaultApkUrl = if (repo == PUBLIC_APK_MIRROR_REPO) {
+                "https://raw.githubusercontent.com/$repo/main/ThreeFingerShot-release.apk"
+            } else {
+                "https://github.com/$repo/releases/download/latest/ThreeFingerShot-release.apk"
+            }
+            val versionJsonUrls = if (repo == PUBLIC_APK_MIRROR_REPO) {
+                listOf(
+                    "https://raw.githubusercontent.com/$repo/main/version.json",
+                    "https://github.com/$repo/releases/download/latest/version.json"
+                )
+            } else {
+                listOf(
+                    "https://github.com/$repo/releases/download/latest/version.json",
+                    "https://raw.githubusercontent.com/$repo/main/version.json"
+                )
+            }
             val releaseApiUrl = "https://api.github.com/repos/$repo/releases/tags/latest"
 
             for (versionJsonUrl in versionJsonUrls) {

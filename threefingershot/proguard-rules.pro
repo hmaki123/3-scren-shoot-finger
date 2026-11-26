@@ -37,6 +37,7 @@
 
 # Keep Shizuku UserService, AIDL binder entry points & ALL Shizuku API/server binder classes
 -keep class com.fasha.threefingershot.ShizukuSetupService { *; }
+-keep class com.fasha.threefingershot.ShizukuScriptBuilder { *; }
 -keep class com.fasha.threefingershot.ShizukuSetupHelper { *; }
 -keep interface com.fasha.threefingershot.IShizukuSetupService { *; }
 -keep class com.fasha.threefingershot.IShizukuSetupService** { *; }
