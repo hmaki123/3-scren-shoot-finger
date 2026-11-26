@@ -340,7 +340,12 @@ class CoreServicesRegressionTest {
     @Test
     fun instaPayPause_startsWatchdogAndAlarmBeforeStrippingSettingsAndSupportsZeroFgsRestore() {
         val serviceSource = File("src/main/java/com/fasha/threefingershot/ThreeFingerAccessibilityService.kt").readText()
-        val pauseSection = serviceSource.substringAfter("private fun pauseForInstaPay").substringBefore("fun resumeFromInstaPayDormant")
+        val pauseSection = serviceSource
+            .substringAfter("private fun pauseForInstaPay")
+            .substringBefore("fun resumeFromInstaPayDormant")
+            .lines()
+            .filterNot { it.trimStart().startsWith("//") }
+            .joinToString("\n")
         val idxAlarm = pauseSection.indexOf("InstaPayWatchdogService.scheduleHeartbeatAlarm")
         val idxStartFgs = pauseSection.indexOf("startForegroundService(watchdogIntent)")
         val idxStrip = pauseSection.indexOf("AccessibilityHelper.setServiceEnabled")
