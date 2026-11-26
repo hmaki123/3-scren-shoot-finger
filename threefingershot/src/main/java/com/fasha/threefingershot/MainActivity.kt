@@ -369,6 +369,7 @@ class MainActivity : AppCompatActivity() {
 
         if (AccessibilityHelper.isServiceBound(this)) {
             AccessibilityHelper.setUserManuallyDisabled(this, false)
+            ThreeFingerAccessibilityService.instance?.ensureLiveAfterAppForeground()
         } else if (!AccessibilityHelper.isUserManuallyDisabled(this) &&
             AccessibilityHelper.hasSecureSettingsPermission(this)
         ) {
@@ -379,7 +380,8 @@ class MainActivity : AppCompatActivity() {
             } else {
                 AccessibilityHelper.setServiceEnabled(this, true, openSettingsFallback = false)
             }
-            uiHandler.postDelayed({ updateStatus() }, 500L)
+            uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) updateStatus() }, 500L)
+            uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) updateStatus() }, 1200L)
         }
         updateStatus()
         refreshCrashDiagnosticsBanner()

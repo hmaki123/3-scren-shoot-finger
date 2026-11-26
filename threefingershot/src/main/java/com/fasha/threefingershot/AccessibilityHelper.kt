@@ -28,6 +28,7 @@ object AccessibilityHelper {
     private const val MARKER_WATCH_ACTIVE = "fasha_watchdog_active.flag"
     private const val MARKER_WATCH_TRIGGER = "fasha_watchdog_trigger.txt"
     private const val MARKER_MANUAL_DISABLED = "fasha_manual_disabled.flag"
+    private const val MARKER_SERVICE_CONNECTED = "fasha_service_connected.txt"
 
     private val appHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val resetLock = Any()
@@ -74,6 +75,50 @@ object AccessibilityHelper {
             if (f.exists()) f.readText().trim().toLongOrNull() ?: 0L else 0L
         } catch (_: Throwable) {
             0L
+        }
+    }
+
+    /**
+     * Cross-process live connection marker written by [ThreeFingerAccessibilityService.onServiceConnected]
+     * and deleted on pause/unbind/destroy, so `:watchdog` can verify genuine binding instead of
+     * being fooled by a stale zombie entry in AccessibilityManager.
+     */
+    fun setServiceConnectedMarker(context: Context, connected: Boolean, wallTimeMs: Long = System.currentTimeMillis()) {
+        val appCtx = context.applicationContext
+        try {
+            val file = File(appCtx.filesDir, MARKER_SERVICE_CONNECTED)
+            if (connected) {
+                file.writeText(wallTimeMs.toString())
+            } else if (file.exists()) {
+                file.delete()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    fun getServiceConnectedMarkerTime(context: Context): Long {
+        val appCtx = context.applicationContext
+        return try {
+            val file = File(appCtx.filesDir, MARKER_SERVICE_CONNECTED)
+            if (file.exists()) file.readText().trim().toLongOrNull() ?: 0L else 0L
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    fun hasServiceConnectedMarker(context: Context): Boolean {
+        return getServiceConnectedMarkerTime(context) > 0L
+    }
+
+    fun isMainProcess(context: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val proc = android.app.Application.getProcessName()
+                proc.isNullOrEmpty() || proc == context.packageName
+            } else {
+                true
+            }
+        } catch (_: Throwable) {
+            true
         }
     }
 
@@ -126,15 +171,23 @@ object AccessibilityHelper {
     }
 
     /**
-     * Checks if AccessibilityManagerService in system_server currently has
-     * ThreeFingerAccessibilityService bound and active (works across :main and :watchdog processes).
+     * Checks if [ThreeFingerAccessibilityService] is genuinely bound and active.
+     * - Inside the main process (`:main`), [ThreeFingerAccessibilityService.instance] is the ground
+     *   truth so a zombie entry in Settings.Secure NEVER fools MainActivity into showing "Ready"
+     *   or skipping auto-recovery!
+     * - From sibling processes (`:watchdog`, `:lens`, `:recorder`), verifies BOTH Android's
+     *   AccessibilityManager list AND our cross-process live connection marker.
      */
     fun isServiceBound(context: Context): Boolean {
         val inst = ThreeFingerAccessibilityService.instance
         if (inst != null) {
             return !inst.isPausedForBanking()
         }
+        if (isMainProcess(context)) {
+            return false
+        }
         return try {
+            if (!hasServiceConnectedMarker(context)) return false
             val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
                 ?: return isServiceInSecureSettings(context)
             val expectedPkg = context.packageName
@@ -147,8 +200,30 @@ object AccessibilityHelper {
             }
         } catch (e: Exception) {
             Log.w(TAG, "Error checking bound accessibility services", e)
-            isServiceInSecureSettings(context)
+            hasServiceConnectedMarker(context) && isServiceInSecureSettings(context)
         }
+    }
+
+    /**
+     * Schedules an application-scoped self-heal OFF -> ON reset if the OS silently detached
+     * our AccessibilityService into a zombie state while Settings.Secure still lists it enabled.
+     */
+    fun scheduleSelfHealReset(context: Context, delayMs: Long = 800L) {
+        val appCtx = context.applicationContext
+        appHandler.postDelayed({
+            try {
+                if (!isServiceBound(appCtx) &&
+                    !isUserManuallyDisabled(appCtx) &&
+                    !isWatchdogActive(appCtx) &&
+                    hasSecureSettingsPermission(appCtx) &&
+                    isServiceInSecureSettings(appCtx) &&
+                    !isInstaPayRecentlyInForeground(appCtx)
+                ) {
+                    Log.w(TAG, "Self-healing zombie AccessibilityService via OFF -> ON edge reset")
+                    forceResetAndEnable(appCtx)
+                }
+            } catch (_: Throwable) {}
+        }, delayMs)
     }
 
     fun isServiceInSecureSettings(context: Context): Boolean {

@@ -365,4 +365,47 @@ class CoreServicesRegressionTest {
             watchdogSource.contains("FOREGROUND_SERVICE_IMMEDIATE")
         )
     }
+
+    @Test
+    fun serviceConnectedMarker_persistsCrossProcessAndZombieDetectionGuardsMainProcess() {
+        val tempDir = Files.createTempDirectory("fasha_connected_marker_test").toFile()
+        try {
+            val mainCtx = FakeProcessContext(tempDir)
+            val watchdogCtx = FakeProcessContext(tempDir)
+
+            assertFalse(AccessibilityHelper.hasServiceConnectedMarker(watchdogCtx))
+            assertEquals(0L, AccessibilityHelper.getServiceConnectedMarkerTime(watchdogCtx))
+
+            AccessibilityHelper.setServiceConnectedMarker(mainCtx, true, wallTimeMs = 123456789L)
+            assertTrue(AccessibilityHelper.hasServiceConnectedMarker(watchdogCtx))
+            assertEquals(123456789L, AccessibilityHelper.getServiceConnectedMarkerTime(watchdogCtx))
+
+            AccessibilityHelper.setServiceConnectedMarker(mainCtx, false)
+            assertFalse(AccessibilityHelper.hasServiceConnectedMarker(watchdogCtx))
+            assertEquals(0L, AccessibilityHelper.getServiceConnectedMarkerTime(watchdogCtx))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+
+        val helperSource = File("src/main/java/com/fasha/threefingershot/AccessibilityHelper.kt").readText()
+        val isBoundSection = helperSource
+            .substringAfter("fun isServiceBound(")
+            .substringBefore("fun scheduleSelfHealReset(")
+        assertTrue(
+            "isServiceBound must return false in :main when ThreeFingerAccessibilityService.instance is null",
+            isBoundSection.contains("if (isMainProcess(context))")
+        )
+
+        val watchdogSource = File("src/main/java/com/fasha/threefingershot/InstaPayWatchdogService.kt").readText()
+        assertTrue(
+            "Watchdog restore must verify live :main connection timestamp",
+            watchdogSource.contains("getServiceConnectedMarkerTime(applicationContext) >= restoreStartWall")
+        )
+
+        val serviceSource = File("src/main/java/com/fasha/threefingershot/ThreeFingerAccessibilityService.kt").readText()
+        assertTrue(
+            "onUnbind must schedule zombie self-heal on unexpected OS detach",
+            serviceSource.contains("AccessibilityHelper.scheduleSelfHealReset(appCtx")
+        )
+    }
 }

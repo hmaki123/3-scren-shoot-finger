@@ -92,6 +92,7 @@ class WatchdogHeartbeatReceiver : BroadcastReceiver() {
                     val mainHandler = Handler(Looper.getMainLooper())
                     mainHandler.postDelayed({ finishOnce() }, 5500L)
 
+                    val restoreStartWall = System.currentTimeMillis()
                     AccessibilityHelper.wakeMainProcess(appCtx)
                     if (AccessibilityHelper.isServiceInSecureSettings(appCtx) &&
                         !AccessibilityHelper.isServiceBound(appCtx)
@@ -103,9 +104,9 @@ class WatchdogHeartbeatReceiver : BroadcastReceiver() {
                         AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
                         mainHandler.postDelayed({
                             try {
-                                if (!AccessibilityHelper.isUserManuallyDisabled(appCtx) &&
-                                    !AccessibilityHelper.isServiceBound(appCtx)
-                                ) {
+                                val confirmedLive = AccessibilityHelper.getServiceConnectedMarkerTime(appCtx) >= restoreStartWall
+                                if (!confirmedLive && !AccessibilityHelper.isUserManuallyDisabled(appCtx)) {
+                                    AccessibilityHelper.wakeMainProcess(appCtx)
                                     AccessibilityHelper.forceResetAndEnable(appCtx, ignoreInstaPayCheck = true) {
                                         finishOnce()
                                     }
@@ -115,7 +116,7 @@ class WatchdogHeartbeatReceiver : BroadcastReceiver() {
                             } catch (_: Throwable) {
                                 finishOnce()
                             }
-                        }, 1200L)
+                        }, 1400L)
                     }
                     return
                 }
@@ -348,7 +349,17 @@ class InstaPayWatchdogService : Service() {
         ) {
             val fgOk = startForegroundNotification(hasUsageAccess = hasUsage)
             if (!fgOk) {
-                Log.w(TAG, "FGS notification unavailable in onStartCommand — continuing with poller + AlarmManager failsafe")
+                Log.w(TAG, "FGS notification denied in onStartCommand — handing off to AlarmManager direct restorer cleanly")
+                if (action == ACTION_START_WATCH) {
+                    val trigger = intent.getLongExtra(EXTRA_TRIGGER_WALL_TIME, System.currentTimeMillis())
+                    AccessibilityHelper.setWatchdogActive(this, true)
+                    AccessibilityHelper.saveWatchdogTriggerTime(this, trigger)
+                }
+                if (hasUsage && AccessibilityHelper.isWatchdogActive(this)) {
+                    scheduleHeartbeatAlarm(this, delayMs = 4_000L, allowWakeup = true)
+                }
+                stopSelf(startId)
+                return START_NOT_STICKY
             }
             if (!receiversRegistered) {
                 registerWatchdogReceivers()
@@ -948,6 +959,7 @@ class InstaPayWatchdogService : Service() {
         }
 
         Log.w(TAG, "Restoring ThreeFingerAccessibilityService now...")
+        val restoreStartWall = System.currentTimeMillis()
         AccessibilityHelper.wakeMainProcess(applicationContext)
 
         if (AccessibilityHelper.isServiceInSecureSettings(applicationContext) &&
@@ -970,9 +982,9 @@ class InstaPayWatchdogService : Service() {
         val verifyBindRunnable = object : Runnable {
             override fun run() {
                 pollTick++
-                val bound = AccessibilityHelper.isServiceBound(applicationContext)
-                if (bound) {
-                    Log.w(TAG, "ThreeFingerAccessibilityService confirmed BOUND and active!")
+                val confirmedLive = AccessibilityHelper.getServiceConnectedMarkerTime(applicationContext) >= restoreStartWall
+                if (confirmedLive) {
+                    Log.w(TAG, "ThreeFingerAccessibilityService confirmed LIVE in :main!")
                     cleanupAndStop()
                     return
                 }
@@ -984,7 +996,9 @@ class InstaPayWatchdogService : Service() {
                     return
                 }
 
-                if (pollTick == 12) {
+                if (pollTick == 6 || pollTick == 16) {
+                    Log.w(TAG, "Service not yet confirmed live at tick=$pollTick -> forcing wake + OFF->ON reset")
+                    AccessibilityHelper.wakeMainProcess(applicationContext)
                     AccessibilityHelper.forceResetAndEnable(applicationContext, ignoreInstaPayCheck = true)
                 }
 

@@ -109,6 +109,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         @Volatile var lastOurScreenshotTime = 0L
         @Volatile var isMediaProjectionPending = false
         @Volatile var currentTopPackage: String = ""
+        @Volatile private var lastUnexpectedUnbindHealElapsedMs = 0L
 
         private val screenshotSaveGen = java.util.concurrent.atomic.AtomicInteger(0)
         private val ownSaveHandler = Handler(Looper.getMainLooper())
@@ -935,7 +936,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         Log.w(TAG, "Device UNLOCKED (USER_PRESENT)")
                         tranRegisterFailureCount = 0
                         lastTranRegisterAttemptElapsed = 0L
-                        if (!isInstaPayPaused && !isTranMonitorAlive()) {
+                        if (!isInstaPayPaused) {
+                            if (isTranssionDevice()) {
+                                unregisterTranThreeFingerMonitor()
+                            }
                             registerTranThreeFingerMonitor()
                         }
                         if (!isInstaPayPaused && (!hasWarmedWindowSurface || !hasWarmedScreenshotCapture)) {
@@ -1140,8 +1144,29 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         }
 
         startAccessibilityKeepAliveForeground()
+        AccessibilityHelper.setServiceConnectedMarker(this, true)
         prewarmScreenshotPipeline()
         Log.w(TAG, "onServiceConnected complete — Bank-Safe, Low Overhead & Screen-Off Ready.")
+    }
+
+    /**
+     * Called when MainActivity resumes while this service is bound: ensures the KeepAlive FGS is
+     * active (now that :main is TOP foreground) and refreshes the Transsion 3-finger monitor in case
+     * XOS silently evicted it without killing system_server.
+     */
+    fun ensureLiveAfterAppForeground() {
+        if (isInstaPayPaused) return
+        AccessibilityHelper.setServiceConnectedMarker(this, true)
+        handler.post {
+            if (isInstaPayPaused) return@post
+            startAccessibilityKeepAliveForeground()
+            tranRegisterFailureCount = 0
+            lastTranRegisterAttemptElapsed = 0L
+            if (isTranssionDevice()) {
+                unregisterTranThreeFingerMonitor()
+                registerTranThreeFingerMonitor()
+            }
+        }
     }
 
     private var callStateListenerRegistered = false
@@ -1369,7 +1394,23 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 try { stopService(Intent(this, SecretCameraService::class.java)) } catch (_: Exception) {}
             }
         }
+        val wasInstaPayPaused = isInstaPayPaused
+        val appCtx = applicationContext
+        AccessibilityHelper.setServiceConnectedMarker(appCtx, false)
         instance = null
+        if (!wasInstaPayPaused &&
+            !AccessibilityHelper.isWatchdogActive(appCtx) &&
+            !AccessibilityHelper.isUserManuallyDisabled(appCtx) &&
+            AccessibilityHelper.hasSecureSettingsPermission(appCtx) &&
+            AccessibilityHelper.isServiceInSecureSettings(appCtx)
+        ) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (nowElapsed - lastUnexpectedUnbindHealElapsedMs >= 30_000L) {
+                lastUnexpectedUnbindHealElapsedMs = nowElapsed
+                Log.w(TAG, "Unexpected OS unbind while still enabled in Settings.Secure -> scheduling self-heal")
+                AccessibilityHelper.scheduleSelfHealReset(appCtx, delayMs = 800L)
+            }
+        }
         return super.onUnbind(intent)
     }
 
@@ -2271,6 +2312,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             // Arm cross-process watchdog state + AlarmManager failsafe + launch :watchdog BEFORE
             // stripping Settings.Secure or calling disableSelf(), so Android 14/15 never rejects
             // startForegroundService() with ForegroundServiceStartNotAllowedException!
+            AccessibilityHelper.setServiceConnectedMarker(applicationContext, false)
             AccessibilityHelper.setWatchdogActive(applicationContext, true)
             AccessibilityHelper.saveWatchdogTriggerTime(applicationContext, nowWall)
             InstaPayWatchdogService.scheduleHeartbeatAlarm(applicationContext, delayMs = 4500L)
@@ -2577,6 +2619,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         try { feedbackExecutor.shutdownNow() } catch (_: Exception) {}
         try { imageSaveExecutor.shutdownNow() } catch (_: Exception) {}
         if (instance == this) instance = null
+        AccessibilityHelper.setServiceConnectedMarker(applicationContext, false)
         Log.w(TAG, "Service DESTROYED")
     }
 
