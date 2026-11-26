@@ -110,6 +110,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         @Volatile var isMediaProjectionPending = false
         @Volatile var currentTopPackage: String = ""
         @Volatile private var lastUnexpectedUnbindHealElapsedMs = 0L
+        @Volatile private var lastPoisonedConnectionHealElapsedMs = 0L
 
         private val screenshotSaveGen = java.util.concurrent.atomic.AtomicInteger(0)
         private val ownSaveHandler = Handler(Looper.getMainLooper())
@@ -1072,6 +1073,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             pauseForInstaPay("connect:instapay_active")
             return
         }
+
+        // Write live connection marker IMMEDIATELY so :watchdog never misinterprets heavy cold-start
+        // monitor/FGS setup (~1.5-2s) as a stalled bind and interrupts it with an OFF->ON reset!
+        AccessibilityHelper.setServiceConnectedMarker(this, true)
 
         // Clear any leftover InstaPay watchdog & manual-resume notification once service is genuinely bound
         try {
@@ -2818,7 +2823,23 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
                         Log.e(TAG, "takeScreenshot FAILED ($errorCode), falling back to global action")
                         handler.post {
-                            try { performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) } catch (_: Throwable) {}
+                            val globalOk = try {
+                                performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            if (!globalOk &&
+                                errorCode == ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR &&
+                                !isInstaPayPaused &&
+                                AccessibilityHelper.hasSecureSettingsPermission(applicationContext)
+                            ) {
+                                val nowElapsed = SystemClock.elapsedRealtime()
+                                if (nowElapsed - lastPoisonedConnectionHealElapsedMs >= 15_000L) {
+                                    lastPoisonedConnectionHealElapsedMs = nowElapsed
+                                    Log.e(TAG, "⚡ Poisoned AccessibilityService connection detected (takeScreenshot=1 & performGlobalAction=false) -> auto-healing via OFF -> ON reset")
+                                    AccessibilityHelper.forceResetAndEnable(applicationContext)
+                                }
+                            }
                         }
                     }
                 }

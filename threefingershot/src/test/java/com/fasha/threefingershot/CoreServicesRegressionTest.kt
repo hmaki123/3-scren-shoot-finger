@@ -455,4 +455,36 @@ class CoreServicesRegressionTest {
             startListeningSection.contains("AccessibilityHelper.forceResetAndEnable(appCtx)")
         )
     }
+
+    @Test
+    fun instaPayRestore_neverInterruptsColdBindAndUsesSafeResetGapAndSelfHealsPoisonedConnection() {
+        val helperSource = File("src/main/java/com/fasha/threefingershot/AccessibilityHelper.kt").readText()
+        val resetFn = helperSource.substringAfter("fun forceResetAndEnable(")
+        assertTrue(
+            "forceResetAndEnable must wait >= 750ms between OFF and ON so Android 15/16 finishes unbind cleanly",
+            resetFn.contains("appHandler.postDelayed(r, 750L)")
+        )
+
+        val serviceSource = File("src/main/java/com/fasha/threefingershot/ThreeFingerAccessibilityService.kt").readText()
+        val onConnSection = serviceSource
+            .substringAfter("override fun onServiceConnected()")
+            .substringBefore("fun ensureLiveAfterAppForeground()")
+        val idxMarker = onConnSection.indexOf("AccessibilityHelper.setServiceConnectedMarker(this, true)")
+        val idxTranReg = onConnSection.indexOf("registerTranThreeFingerMonitor()")
+        assertTrue(
+            "onServiceConnected must write live marker BEFORE heavy monitor registration so watchdog never aborts cold bind",
+            idxMarker in 0 until idxTranReg
+        )
+        assertTrue(
+            "takeScreenshot.onFailure must self-heal when both takeScreenshot=INTERNAL_ERROR and performGlobalAction fail",
+            serviceSource.contains("ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR") &&
+                serviceSource.contains("lastPoisonedConnectionHealElapsedMs")
+        )
+
+        val watchdogSource = File("src/main/java/com/fasha/threefingershot/InstaPayWatchdogService.kt").readText()
+        assertFalse(
+            "InstaPayWatchdogService must not trigger premature OFF->ON reset at pollTick == 6 (~1.5s)",
+            watchdogSource.contains("pollTick == 6")
+        )
+    }
 }

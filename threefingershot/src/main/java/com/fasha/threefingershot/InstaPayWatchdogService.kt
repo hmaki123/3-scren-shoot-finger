@@ -93,7 +93,7 @@ class WatchdogHeartbeatReceiver : BroadcastReceiver() {
                         }
                     }
                     val mainHandler = Handler(Looper.getMainLooper())
-                    mainHandler.postDelayed({ finishOnce() }, 5500L)
+                    mainHandler.postDelayed({ finishOnce() }, 8500L)
 
                     val restoreStartWall = System.currentTimeMillis()
                     AccessibilityHelper.wakeMainProcess(appCtx)
@@ -119,7 +119,7 @@ class WatchdogHeartbeatReceiver : BroadcastReceiver() {
                             } catch (_: Throwable) {
                                 finishOnce()
                             }
-                        }, 1400L)
+                        }, 3800L)
                     }
                     return
                 }
@@ -992,14 +992,16 @@ class InstaPayWatchdogService : Service() {
                     return
                 }
 
-                if (pollTick >= 32) {
-                    Log.e(TAG, "Restore bind verification timed out after 8s; leaving enabled in Settings.Secure")
+                if (pollTick >= 40) {
+                    Log.e(TAG, "Restore bind verification timed out after 10s; leaving enabled in Settings.Secure")
                     AccessibilityHelper.setServiceEnabled(applicationContext, true, openSettingsFallback = false)
                     cleanupAndStop()
                     return
                 }
 
-                if (pollTick == 6 || pollTick == 16) {
+                // Wait ~4.5s (pollTick=18) before issuing a fallback OFF->ON reset so we NEVER abort
+                // a legitimate cold process startup & onServiceConnected() mid-bind on Android 15/16!
+                if (pollTick == 18) {
                     Log.w(TAG, "Service not yet confirmed live at tick=$pollTick -> forcing wake + OFF->ON reset")
                     AccessibilityHelper.wakeMainProcess(applicationContext)
                     AccessibilityHelper.forceResetAndEnable(applicationContext, ignoreInstaPayCheck = true)

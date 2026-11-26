@@ -660,8 +660,10 @@ object AccessibilityHelper {
     }
 
     /**
-     * Forces a clean Settings.Secure edge transition (OFF -> 180ms -> ON) on an application-scoped
-     * Handler so Activity destruction NEVER orphans the service in the OFF state.
+     * Forces a clean Settings.Secure edge transition (OFF -> 750ms -> ON) on an application-scoped
+     * Handler so Android 15/16 AccessibilityManagerService finishes unbinding cleanly before
+     * re-binding (avoiding duplicate ConnectionRecords / Crashed services poisoning) and Activity
+     * destruction NEVER orphans the service in the OFF state.
      */
     fun forceResetAndEnable(
         context: Context,
@@ -703,6 +705,6 @@ object AccessibilityHelper {
             pendingResetRunnable = r
             pendingResetOnComplete = onComplete
         }
-        appHandler.postDelayed(r, 180L)
+        appHandler.postDelayed(r, 750L)
     }
 }
