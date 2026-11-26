@@ -245,4 +245,10 @@
     <string name="lens_feat_entities">✦ Phones &amp; EGP Prices</string>
     <string name="lens_feat_offline">✦ Hybrid Online + Offline</string>
     <string name="lens_btn_launch_now">Launch Smart Lens Now</string>
+
+    <!-- Crash Diagnostics Banner (hidden unless a crash occurred) -->
+    <string name="crash_banner_title">Last Crash Report Detected</string>
+    <string name="crash_banner_copy">Copy Details</string>
+    <string name="crash_banner_dismiss">Dismiss</string>
+    <string name="toast_crash_copied">Crash details copied</string>
 </resources>

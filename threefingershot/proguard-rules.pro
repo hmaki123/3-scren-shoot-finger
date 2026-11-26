@@ -1,7 +1,8 @@
 # ProGuard / R8 keep rules for threefingershot
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Keep Android service/activity/receiver entry points
+# Keep Android application/service/activity/receiver entry points
+-keep class com.fasha.threefingershot.ThreeFingerApplication { *; }
 -keep class com.fasha.threefingershot.ThreeFingerAccessibilityService { *; }
 -keep class com.fasha.threefingershot.InstaPayWatchdogService { *; }
 -keep class com.fasha.threefingershot.WatchdogHeartbeatReceiver { *; }
@@ -37,6 +38,6 @@
 # Keep Shizuku UserService, AIDL binder entry points & Shizuku API methods
 -keep class com.fasha.threefingershot.ShizukuSetupService { *; }
 -keep interface com.fasha.threefingershot.IShizukuSetupService { *; }
--keep class com.fasha.threefingershot.IShizukuSetupService$Stub { *; }
+-keep class com.fasha.threefingershot.IShizukuSetupService** { *; }
 -keep class rikka.shizuku.** { *; }
 -dontwarn rikka.shizuku.**

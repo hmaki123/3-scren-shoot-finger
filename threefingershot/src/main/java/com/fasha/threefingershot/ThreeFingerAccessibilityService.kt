@@ -259,43 +259,48 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private var screenStateReceiverRegistered = false
     private val serviceControlReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                SecretCameraService.ACTION_CAMERA_STATE_CHANGED -> {
-                    val active = intent.getBooleanExtra(SecretCameraService.EXTRA_IS_RECORDING, false)
-                    onSecretCameraStateSync(active)
-                    Log.d(TAG, "Received SECRET_CAMERA_STATE_CHANGED: active=$active")
-                }
-                AccessibilityHelper.ACTION_RESUME_FROM_INSTAPAY_DORMANT -> {
-                    Log.w(TAG, "Received ACTION_RESUME_FROM_INSTAPAY_DORMANT broadcast")
-                    resumeFromInstaPayDormant()
-                }
-                com.fasha.threefingershot.screenlens.SmartLensActivity.ACTION_SCROLL_STEP -> {
-                    if (isInstaPayPaused) return
-                    val scrollDown = intent.getBooleanExtra(
-                        com.fasha.threefingershot.screenlens.SmartLensActivity.EXTRA_SCROLL_DOWN,
-                        true
-                    )
-                    val tx = intent.getFloatExtra(
-                        com.fasha.threefingershot.screenlens.SmartLensActivity.EXTRA_PILL_TX,
-                        0f
-                    )
-                    val ty = intent.getFloatExtra(
-                        com.fasha.threefingershot.screenlens.SmartLensActivity.EXTRA_PILL_TY,
-                        0f
-                    )
-                    getOrCreateSmartLensController().handleScrollStepRequest(scrollDown, tx, ty)
-                }
-                ThreeFingerPreferences.ACTION_SETTINGS_CHANGED -> {
-                    ThreeFingerPreferences.reloadFromDisk(this@ThreeFingerAccessibilityService)
-                    recomputeInteractiveWindowsState()
-                    val pm = getSystemService(POWER_SERVICE) as? PowerManager
-                    if (!ThreeFingerPreferences.secretCameraEnabled && !isSecretCameraCurrentlyRecording()) {
-                        disableScreenOffVolumeCapture()
-                        releaseScreenOffWakeLock()
-                    } else if (pm?.isInteractive == false && ThreeFingerPreferences.secretCameraEnabled) {
-                        enableScreenOffVolumeCapture()
+            try {
+                when (intent?.action) {
+                    SecretCameraService.ACTION_CAMERA_STATE_CHANGED -> {
+                        val active = intent.getBooleanExtra(SecretCameraService.EXTRA_IS_RECORDING, false)
+                        onSecretCameraStateSync(active)
+                        Log.d(TAG, "Received SECRET_CAMERA_STATE_CHANGED: active=$active")
+                    }
+                    AccessibilityHelper.ACTION_RESUME_FROM_INSTAPAY_DORMANT -> {
+                        Log.w(TAG, "Received ACTION_RESUME_FROM_INSTAPAY_DORMANT broadcast")
+                        resumeFromInstaPayDormant()
+                    }
+                    com.fasha.threefingershot.screenlens.SmartLensActivity.ACTION_SCROLL_STEP -> {
+                        if (isInstaPayPaused) return
+                        val scrollDown = intent.getBooleanExtra(
+                            com.fasha.threefingershot.screenlens.SmartLensActivity.EXTRA_SCROLL_DOWN,
+                            true
+                        )
+                        val tx = intent.getFloatExtra(
+                            com.fasha.threefingershot.screenlens.SmartLensActivity.EXTRA_PILL_TX,
+                            0f
+                        )
+                        val ty = intent.getFloatExtra(
+                            com.fasha.threefingershot.screenlens.SmartLensActivity.EXTRA_PILL_TY,
+                            0f
+                        )
+                        getOrCreateSmartLensController().handleScrollStepRequest(scrollDown, tx, ty)
+                    }
+                    ThreeFingerPreferences.ACTION_SETTINGS_CHANGED -> {
+                        ThreeFingerPreferences.reloadFromDisk(this@ThreeFingerAccessibilityService)
+                        prewarmedPreviewView = null
+                        recomputeInteractiveWindowsState()
+                        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+                        if (!ThreeFingerPreferences.secretCameraEnabled && !isSecretCameraCurrentlyRecording()) {
+                            disableScreenOffVolumeCapture()
+                            releaseScreenOffWakeLock()
+                        } else if (pm?.isInteractive == false && ThreeFingerPreferences.secretCameraEnabled) {
+                            enableScreenOffVolumeCapture()
+                        }
                     }
                 }
+            } catch (t: Throwable) {
+                Log.e(TAG, "serviceControlReceiver.onReceive failed", t)
             }
         }
     }
@@ -380,15 +385,19 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private var audioPlaybackCallback: AudioManager.AudioPlaybackCallback? = null
     private var screenOffTailRetryCount = 0
     private val rearmScreenOffRunnable = Runnable {
-        if (isInstaPayPaused) return@Runnable
-        ThreeFingerPreferences.ensureLoaded(this)
-        if (!ThreeFingerPreferences.secretCameraEnabled && !isSecretCameraCurrentlyRecording()) return@Runnable
-        val pm = getSystemService(POWER_SERVICE) as? PowerManager
-        val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
-        if (pm?.isInteractive == false && am != null && (!isExternalMusicPlaying(am) || isSecretCameraCurrentlyRecording())) {
-            startScreenOffAudioKeepAlive()
-            startMediaSessionVolumeControl(forceRefresh = true)
-            scheduleScreenOffHealthCheck(SCREEN_OFF_HEALTH_PERIODIC_MS)
+        try {
+            if (isInstaPayPaused) return@Runnable
+            ThreeFingerPreferences.ensureLoaded(this)
+            if (!ThreeFingerPreferences.secretCameraEnabled && !isSecretCameraCurrentlyRecording()) return@Runnable
+            val pm = getSystemService(POWER_SERVICE) as? PowerManager
+            val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
+            if (pm?.isInteractive == false && am != null && (!isExternalMusicPlaying(am) || isSecretCameraCurrentlyRecording())) {
+                startScreenOffAudioKeepAlive()
+                startMediaSessionVolumeControl(forceRefresh = true)
+                scheduleScreenOffHealthCheck(SCREEN_OFF_HEALTH_PERIODIC_MS)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "rearmScreenOffRunnable failed", t)
         }
     }
 
@@ -396,37 +405,41 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     // 1. Recovers after short audio/call tails active at ACTION_SCREEN_OFF (even if AudioPlaybackCallback didn't fire).
     // 2. Self-heals if AudioFlinger/OEM power manager stopped silentScreenOffTrack or dropped MediaSession priority.
     private val screenOffHealthCheckRunnable = Runnable {
-        if (isInstaPayPaused) return@Runnable
-        ThreeFingerPreferences.ensureLoaded(this)
-        if (!ThreeFingerPreferences.secretCameraEnabled && !isSecretCameraCurrentlyRecording()) return@Runnable
-        val pm = getSystemService(POWER_SERVICE) as? PowerManager
-        if (pm?.isInteractive != false) return@Runnable
-        val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
-        val externalPlaying = am != null && isExternalMusicPlaying(am)
-        val isRec = isSecretCameraCurrentlyRecording()
-        if (externalPlaying && !isRec) {
-            // Audio/call tail still active; re-check briefly up to 6 times (~15s), then back off to periodic check
-            val nextDelay = if (screenOffTailRetryCount < 6) {
-                screenOffTailRetryCount++
-                SCREEN_OFF_HEALTH_RETRY_MS
-            } else {
-                SCREEN_OFF_HEALTH_PERIODIC_MS
+        try {
+            if (isInstaPayPaused) return@Runnable
+            ThreeFingerPreferences.ensureLoaded(this)
+            if (!ThreeFingerPreferences.secretCameraEnabled && !isSecretCameraCurrentlyRecording()) return@Runnable
+            val pm = getSystemService(POWER_SERVICE) as? PowerManager
+            if (pm?.isInteractive != false) return@Runnable
+            val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
+            val externalPlaying = am != null && isExternalMusicPlaying(am)
+            val isRec = isSecretCameraCurrentlyRecording()
+            if (externalPlaying && !isRec) {
+                // Audio/call tail still active; re-check briefly up to 6 times (~15s), then back off to periodic check
+                val nextDelay = if (screenOffTailRetryCount < 6) {
+                    screenOffTailRetryCount++
+                    SCREEN_OFF_HEALTH_RETRY_MS
+                } else {
+                    SCREEN_OFF_HEALTH_PERIODIC_MS
+                }
+                scheduleScreenOffHealthCheck(nextDelay)
+                return@Runnable
             }
-            scheduleScreenOffHealthCheck(nextDelay)
-            return@Runnable
+            screenOffTailRetryCount = 0
+            val trackAlive = isSilentAudioKeepAlivePlaying()
+            val sessionAlive = isMediaSessionActive()
+            if (!trackAlive || !sessionAlive) {
+                Log.w(TAG, "Screen-off health check healing listener (trackAlive=$trackAlive, sessionAlive=$sessionAlive)")
+                startScreenOffAudioKeepAlive()
+                startMediaSessionVolumeControl(forceRefresh = true)
+            } else {
+                // Periodically refresh PlaybackState timestamp so MediaSessionService keeps priority across long idle stretches
+                startMediaSessionVolumeControl(forceRefresh = false)
+            }
+            scheduleScreenOffHealthCheck(SCREEN_OFF_HEALTH_PERIODIC_MS)
+        } catch (t: Throwable) {
+            Log.e(TAG, "screenOffHealthCheckRunnable failed", t)
         }
-        screenOffTailRetryCount = 0
-        val trackAlive = isSilentAudioKeepAlivePlaying()
-        val sessionAlive = isMediaSessionActive()
-        if (!trackAlive || !sessionAlive) {
-            Log.w(TAG, "Screen-off health check healing listener (trackAlive=$trackAlive, sessionAlive=$sessionAlive)")
-            startScreenOffAudioKeepAlive()
-            startMediaSessionVolumeControl(forceRefresh = true)
-        } else {
-            // Periodically refresh PlaybackState timestamp so MediaSessionService keeps priority across long idle stretches
-            startMediaSessionVolumeControl(forceRefresh = false)
-        }
-        scheduleScreenOffHealthCheck(SCREEN_OFF_HEALTH_PERIODIC_MS)
     }
 
     private fun scheduleScreenOffHealthCheck(delayMs: Long) {
@@ -543,8 +556,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             track.play()
             silentScreenOffTrack = track
             Log.w(TAG, "Screen-off silent DEEP_BUFFER 48kHz AudioTrack started (playState=${track.playState})")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed starting screen-off AudioTrack keep-alive", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed starting screen-off AudioTrack keep-alive", t)
             stopScreenOffAudioKeepAlive(restoreVolume = false)
         }
     }
@@ -578,37 +591,41 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager) ?: return
         val cb = object : AudioManager.AudioPlaybackCallback() {
             override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-                val list = configs ?: emptyList()
-                val samples = samplePlaybackConfigs(list)
-                val silentActive = isSilentAudioKeepAlivePlaying()
-                val externalPlaying = ScreenOffAudioPolicy.hasExternalMediaSample(
-                    activeSamples = samples,
-                    expectedOwnCount = if (silentActive) 1 else 0
-                )
-                val isRec = isSecretCameraCurrentlyRecording()
-                if ((silentActive || mediaSession != null) && externalPlaying && !isRec) {
-                    Log.w(TAG, "External media playback started while screen off -> yielding audio & MediaSession")
-                    handler.removeCallbacks(rearmScreenOffRunnable)
-                    stopMediaSessionVolumeControl()
-                    stopScreenOffAudioKeepAlive()
-                    volUpTripleCount = 0
-                    firstVolUpTapTime = 0L
-                    secretTapSequenceStartTime = 0L
-                } else {
-                    val pm = getSystemService(POWER_SERVICE) as? PowerManager
-                    val screenInteractive = pm?.isInteractive != false
-                    if (ScreenOffAudioPolicy.shouldRearmScreenOffCapture(
-                            screenInteractive = screenInteractive,
-                            externalMediaPlaying = externalPlaying,
-                            isRecording = isRec,
-                            isInstaPayPaused = isInstaPayPaused,
-                            silentTrackPlaying = silentActive,
-                            mediaSessionActive = isMediaSessionActive()
-                        )
-                    ) {
+                try {
+                    val list = configs ?: emptyList()
+                    val samples = samplePlaybackConfigs(list)
+                    val silentActive = isSilentAudioKeepAlivePlaying()
+                    val externalPlaying = ScreenOffAudioPolicy.hasExternalMediaSample(
+                        activeSamples = samples,
+                        expectedOwnCount = if (silentActive) 1 else 0
+                    )
+                    val isRec = isSecretCameraCurrentlyRecording()
+                    if ((silentActive || mediaSession != null) && externalPlaying && !isRec) {
+                        Log.w(TAG, "External media playback started while screen off -> yielding audio & MediaSession")
                         handler.removeCallbacks(rearmScreenOffRunnable)
-                        handler.postDelayed(rearmScreenOffRunnable, 250L)
+                        stopMediaSessionVolumeControl()
+                        stopScreenOffAudioKeepAlive()
+                        volUpTripleCount = 0
+                        firstVolUpTapTime = 0L
+                        secretTapSequenceStartTime = 0L
+                    } else {
+                        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+                        val screenInteractive = pm?.isInteractive != false
+                        if (ScreenOffAudioPolicy.shouldRearmScreenOffCapture(
+                                screenInteractive = screenInteractive,
+                                externalMediaPlaying = externalPlaying,
+                                isRecording = isRec,
+                                isInstaPayPaused = isInstaPayPaused,
+                                silentTrackPlaying = silentActive,
+                                mediaSessionActive = isMediaSessionActive()
+                            )
+                        ) {
+                            handler.removeCallbacks(rearmScreenOffRunnable)
+                            handler.postDelayed(rearmScreenOffRunnable, 250L)
+                        }
                     }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "onPlaybackConfigChanged failed", t)
                 }
             }
         }
@@ -687,41 +704,49 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     @Volatile private var lastAudioRoutingChangeTime = 0L
     private val audioDeviceCallback = object : android.media.AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>?) {
-            val hasExternal = addedDevices?.any { isExternalAutoRouteDevice(it.type) } == true
-            if (!hasExternal) return
-            lastAudioRoutingChangeTime = SystemClock.elapsedRealtime()
-            volUpTripleCount = 0
-            firstVolUpTapTime = 0L
-            secretTapSequenceStartTime = 0L
-            handler.removeCallbacks(resetSecretTapRunnable)
-            val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
-            if (am != null) {
-                lastObservedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            try {
+                val hasExternal = addedDevices?.any { isExternalAutoRouteDevice(it.type) } == true
+                if (!hasExternal) return
+                lastAudioRoutingChangeTime = SystemClock.elapsedRealtime()
+                volUpTripleCount = 0
+                firstVolUpTapTime = 0L
+                secretTapSequenceStartTime = 0L
+                handler.removeCallbacks(resetSecretTapRunnable)
+                val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
+                if (am != null) {
+                    lastObservedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                }
+                val pm = getSystemService(POWER_SERVICE) as? PowerManager
+                if (pm?.isInteractive == false) {
+                    scheduleScreenOffHealthCheck(650L)
+                }
+                Log.w(TAG, "External audio device connected -> Reset tap sequence & updated baseline volume")
+            } catch (t: Throwable) {
+                Log.e(TAG, "onAudioDevicesAdded failed", t)
             }
-            val pm = getSystemService(POWER_SERVICE) as? PowerManager
-            if (pm?.isInteractive == false) {
-                scheduleScreenOffHealthCheck(650L)
-            }
-            Log.w(TAG, "External audio device connected -> Reset tap sequence & updated baseline volume")
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>?) {
-            val hasExternal = removedDevices?.any { isExternalAutoRouteDevice(it.type) } == true
-            if (!hasExternal) return
-            lastAudioRoutingChangeTime = SystemClock.elapsedRealtime()
-            volUpTripleCount = 0
-            firstVolUpTapTime = 0L
-            secretTapSequenceStartTime = 0L
-            handler.removeCallbacks(resetSecretTapRunnable)
-            val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
-            if (am != null) {
-                lastObservedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            try {
+                val hasExternal = removedDevices?.any { isExternalAutoRouteDevice(it.type) } == true
+                if (!hasExternal) return
+                lastAudioRoutingChangeTime = SystemClock.elapsedRealtime()
+                volUpTripleCount = 0
+                firstVolUpTapTime = 0L
+                secretTapSequenceStartTime = 0L
+                handler.removeCallbacks(resetSecretTapRunnable)
+                val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
+                if (am != null) {
+                    lastObservedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                }
+                val pm = getSystemService(POWER_SERVICE) as? PowerManager
+                if (pm?.isInteractive == false) {
+                    scheduleScreenOffHealthCheck(650L)
+                }
+                Log.w(TAG, "External audio device disconnected -> Reset tap sequence & updated baseline volume")
+            } catch (t: Throwable) {
+                Log.e(TAG, "onAudioDevicesRemoved failed", t)
             }
-            val pm = getSystemService(POWER_SERVICE) as? PowerManager
-            if (pm?.isInteractive == false) {
-                scheduleScreenOffHealthCheck(650L)
-            }
-            Log.w(TAG, "External audio device disconnected -> Reset tap sequence & updated baseline volume")
         }
     }
 
@@ -738,58 +763,62 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
         volumeChangedReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: android.content.Context?, intent: Intent?) {
-                if (intent?.action != "android.media.VOLUME_CHANGED_ACTION") return
-                val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
-                if (streamType != AudioManager.STREAM_MUSIC) return
-                val newVol = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
-                val prevVol = intent.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1)
+                try {
+                    if (intent?.action != "android.media.VOLUME_CHANGED_ACTION") return
+                    val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                    if (streamType != AudioManager.STREAM_MUSIC) return
+                    val newVol = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
+                    val prevVol = intent.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1)
 
-                val pm = getSystemService(POWER_SERVICE) as? PowerManager
-                val nowElapsed = SystemClock.elapsedRealtime()
-                val inGrace = secretTapSequenceStartTime > 0L &&
-                    nowElapsed - secretTapSequenceStartTime < SECRET_TAP_GRACE_MS
-                val isScreenDark = !(pm?.isInteractive ?: true)
-                val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
+                    val pm = getSystemService(POWER_SERVICE) as? PowerManager
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val inGrace = secretTapSequenceStartTime > 0L &&
+                        nowElapsed - secretTapSequenceStartTime < SECRET_TAP_GRACE_MS
+                    val isScreenDark = !(pm?.isInteractive ?: true)
+                    val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
 
-                Log.d(TAG, "VOLUME_CHANGED_ACTION: stream=$streamType new=$newVol prev=$prevVol screenDark=$isScreenDark grace=$inGrace isRecording=${isSecretCameraCurrentlyRecording()}")
+                    Log.d(TAG, "VOLUME_CHANGED_ACTION: stream=$streamType new=$newVol prev=$prevVol screenDark=$isScreenDark grace=$inGrace isRecording=${isSecretCameraCurrentlyRecording()}")
 
-                if ((isScreenDark || inGrace) && (nowElapsed - lastAudioRoutingChangeTime >= 600L)) {
-                    if (nowElapsed - lastProgrammaticVolumeSetTime < 80L && newVol <= prevVol) {
-                        return
-                    }
-                    if (am != null && isExternalMusicPlaying(am) && !isSecretCameraCurrentlyRecording()) {
-                        lastObservedVolume = newVol
-                        return
-                    }
-                    val delta = newVol - prevVol
-                    val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: -1
-                    if (delta >= 1) {
-                        lastObservedVolume = newVol
-                        // Keep headroom below maxVol so subsequent screen-off Vol-Up presses never hit ceiling
-                        if (am != null && maxVol > 4 && newVol >= maxVol - 1 && !isExternalMusicPlaying(am)) {
-                            lastProgrammaticVolumeSetTime = SystemClock.elapsedRealtime()
-                            val resetTarget = if (screenOffSavedMusicVol in 1..(maxVol - 3)) {
-                                screenOffSavedMusicVol
-                            } else {
-                                (maxVol - 4).coerceAtLeast(1)
+                    if ((isScreenDark || inGrace) && (nowElapsed - lastAudioRoutingChangeTime >= 600L)) {
+                        if (nowElapsed - lastProgrammaticVolumeSetTime < 80L && newVol <= prevVol) {
+                            return
+                        }
+                        if (am != null && isExternalMusicPlaying(am) && !isSecretCameraCurrentlyRecording()) {
+                            lastObservedVolume = newVol
+                            return
+                        }
+                        val delta = newVol - prevVol
+                        val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: -1
+                        if (delta >= 1) {
+                            lastObservedVolume = newVol
+                            // Keep headroom below maxVol so subsequent screen-off Vol-Up presses never hit ceiling
+                            if (am != null && maxVol > 4 && newVol >= maxVol - 1 && !isExternalMusicPlaying(am)) {
+                                lastProgrammaticVolumeSetTime = SystemClock.elapsedRealtime()
+                                val resetTarget = if (screenOffSavedMusicVol in 1..(maxVol - 3)) {
+                                    screenOffSavedMusicVol
+                                } else {
+                                    (maxVol - 4).coerceAtLeast(1)
+                                }
+                                try { am.setStreamVolume(AudioManager.STREAM_MUSIC, resetTarget, 0) } catch (_: Exception) {}
                             }
-                            try { am.setStreamVolume(AudioManager.STREAM_MUSIC, resetTarget, 0) } catch (_: Exception) {}
-                        }
-                        handler.postAtFrontOfQueue {
-                            handleSecretVolumeUpSteps(1, fromScreenOffStream = true)
-                        }
-                    } else if (maxVol > 0 && newVol == maxVol && prevVol == maxVol &&
-                        nowElapsed - lastMaxVolBroadcastUptime > 80L
-                    ) {
-                        lastMaxVolBroadcastUptime = nowElapsed
-                        if (am != null && maxVol > 4 && !isExternalMusicPlaying(am)) {
-                            lastProgrammaticVolumeSetTime = SystemClock.elapsedRealtime()
-                            try { am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol - 4).coerceAtLeast(1), 0) } catch (_: Exception) {}
-                        }
-                        handler.postAtFrontOfQueue {
-                            handleSecretVolumeUpSteps(1, fromScreenOffStream = true)
+                            handler.postAtFrontOfQueue {
+                                handleSecretVolumeUpSteps(1, fromScreenOffStream = true)
+                            }
+                        } else if (maxVol > 0 && newVol == maxVol && prevVol == maxVol &&
+                            nowElapsed - lastMaxVolBroadcastUptime > 80L
+                        ) {
+                            lastMaxVolBroadcastUptime = nowElapsed
+                            if (am != null && maxVol > 4 && !isExternalMusicPlaying(am)) {
+                                lastProgrammaticVolumeSetTime = SystemClock.elapsedRealtime()
+                                try { am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol - 4).coerceAtLeast(1), 0) } catch (_: Exception) {}
+                            }
+                            handler.postAtFrontOfQueue {
+                                handleSecretVolumeUpSteps(1, fromScreenOffStream = true)
+                            }
                         }
                     }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "volumeChangedReceiver.onReceive failed", t)
                 }
             }
         }
@@ -812,7 +841,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         volumeChangedReceiver = null
     }
 
-    // Ã¢â€â‚¬Ã¢â€â‚¬ External Screenshot Observer (detects native Infinix 3-finger swipe) Ã¢â€â‚¬Ã¢â€â‚¬
+    // Ã¢â€ â‚¬Ã¢â€ â‚¬ External Screenshot Observer (detects native Infinix 3-finger swipe) Ã¢â€ â‚¬Ã¢â€ â‚¬
     private fun registerScreenshotObserver() = Unit
     private fun unregisterScreenshotObserver() = Unit
 
@@ -850,77 +879,81 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     @Volatile private var lastScreenOnTime  = 0L
     private val screenStateReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(ctx: android.content.Context?, intent: Intent?) {
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF, Intent.ACTION_DREAMING_STARTED -> {
-                    lastScreenOffTime = SystemClock.elapsedRealtime()
-                    resetVolumeKeyTracking()
-                    screenRecordRegionView?.let { try { it.visibility = View.GONE } catch (_: Exception) {} }
-                    screenRecordBarView?.let { try { it.visibility = View.GONE } catch (_: Exception) {} }
-                    handler.post {
-                        if (isScreenRecordActive) {
-                            dismissScreenRecordOverlay(stopService = true, saveRecording = true)
-                        } else if (screenRecordRegionView != null || screenRecordBarView != null) {
-                            dismissScreenRecordOverlay(stopService = false, saveRecording = false)
-                        }
-                    }
-                    if (isScrollCapturing || isScrollActive) {
-                        handler.post { cancelScrollCapture() }
-                    }
-                    Log.w(TAG, "Screen OFF - enabling passive lockscreen volume listener")
-                    enableScreenOffVolumeCapture(forceRefreshSession = true)
-                    try {
-                        val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
-                        if (am != null) {
-                            lastObservedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                        }
-                    } catch (_: Exception) {}
-                }
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_DREAMING_STOPPED -> {
-                    lastScreenOnTime = SystemClock.elapsedRealtime()
-                    if (!isInstaPayPaused && !isTranMonitorAlive()) {
-                        registerTranThreeFingerMonitor()
-                    }
-                    val pmImmediate = getSystemService(POWER_SERVICE) as? PowerManager
-                    Log.w(TAG, "Screen ON / Dream stopped (action=${intent.action}, interactive=${pmImmediate?.isInteractive}, tapCount=$volUpTripleCount, isRecording=${isSecretCameraCurrentlyRecording()})")
-                    if (pmImmediate?.isInteractive != false) {
-                        disableScreenOffVolumeCapture()
-                    }
-                    handler.postDelayed({
-                        val pm = getSystemService(POWER_SERVICE) as? PowerManager
-                        val km = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager
-                        val isScreenOn = pm?.isInteractive == true
-                        val isLocked = km?.isKeyguardLocked == true
-                        if (isScreenOn) {
-                            disableScreenOffVolumeCapture()
-                            if (!isLocked && !isSecretCameraCurrentlyRecording()) {
-                                volUpTripleCount = 0
-                                firstVolUpTapTime = 0L
-                                secretTapSequenceStartTime = 0L
-                                releaseScreenOffWakeLock()
+            try {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF, Intent.ACTION_DREAMING_STARTED -> {
+                        lastScreenOffTime = SystemClock.elapsedRealtime()
+                        resetVolumeKeyTracking()
+                        screenRecordRegionView?.let { try { it.visibility = View.GONE } catch (_: Exception) {} }
+                        screenRecordBarView?.let { try { it.visibility = View.GONE } catch (_: Exception) {} }
+                        handler.post {
+                            if (isScreenRecordActive) {
+                                dismissScreenRecordOverlay(stopService = true, saveRecording = true)
+                            } else if (screenRecordRegionView != null || screenRecordBarView != null) {
+                                dismissScreenRecordOverlay(stopService = false, saveRecording = false)
                             }
                         }
-                    }, 350L)
+                        if (isScrollCapturing || isScrollActive) {
+                            handler.post { cancelScrollCapture() }
+                        }
+                        Log.w(TAG, "Screen OFF - enabling passive lockscreen volume listener")
+                        enableScreenOffVolumeCapture(forceRefreshSession = true)
+                        try {
+                            val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
+                            if (am != null) {
+                                lastObservedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_DREAMING_STOPPED -> {
+                        lastScreenOnTime = SystemClock.elapsedRealtime()
+                        if (!isInstaPayPaused && !isTranMonitorAlive()) {
+                            registerTranThreeFingerMonitor()
+                        }
+                        val pmImmediate = getSystemService(POWER_SERVICE) as? PowerManager
+                        Log.w(TAG, "Screen ON / Dream stopped (action=${intent.action}, interactive=${pmImmediate?.isInteractive}, tapCount=$volUpTripleCount, isRecording=${isSecretCameraCurrentlyRecording()})")
+                        if (pmImmediate?.isInteractive != false) {
+                            disableScreenOffVolumeCapture()
+                        }
+                        handler.postDelayed({
+                            val pm = getSystemService(POWER_SERVICE) as? PowerManager
+                            val km = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager
+                            val isScreenOn = pm?.isInteractive == true
+                            val isLocked = km?.isKeyguardLocked == true
+                            if (isScreenOn) {
+                                disableScreenOffVolumeCapture()
+                                if (!isLocked && !isSecretCameraCurrentlyRecording()) {
+                                    volUpTripleCount = 0
+                                    firstVolUpTapTime = 0L
+                                    secretTapSequenceStartTime = 0L
+                                    releaseScreenOffWakeLock()
+                                }
+                            }
+                        }, 350L)
+                    }
+                    Intent.ACTION_USER_PRESENT -> {
+                        Log.w(TAG, "Device UNLOCKED (USER_PRESENT)")
+                        tranRegisterFailureCount = 0
+                        lastTranRegisterAttemptElapsed = 0L
+                        if (!isInstaPayPaused && !isTranMonitorAlive()) {
+                            registerTranThreeFingerMonitor()
+                        }
+                        if (!isInstaPayPaused && (!hasWarmedWindowSurface || !hasWarmedScreenshotCapture)) {
+                            prewarmScreenshotPipeline()
+                        }
+                        resetVolumeKeyTracking()
+                        disableScreenOffVolumeCapture()
+                        if (!isSecretCameraCurrentlyRecording()) {
+                            volUpTripleCount = 0
+                            firstVolUpTapTime = 0L
+                            secretTapSequenceStartTime = 0L
+                            handler.removeCallbacks(resetSecretTapRunnable)
+                            releaseScreenOffWakeLock()
+                        }
+                    }
                 }
-                Intent.ACTION_USER_PRESENT -> {
-                    Log.w(TAG, "Device UNLOCKED (USER_PRESENT)")
-                    tranRegisterFailureCount = 0
-                    lastTranRegisterAttemptElapsed = 0L
-                    if (!isInstaPayPaused && !isTranMonitorAlive()) {
-                        registerTranThreeFingerMonitor()
-                    }
-                    if (!isInstaPayPaused && (!hasWarmedWindowSurface || !hasWarmedScreenshotCapture)) {
-                        prewarmScreenshotPipeline()
-                    }
-                    resetVolumeKeyTracking()
-                    disableScreenOffVolumeCapture()
-                    if (!isSecretCameraCurrentlyRecording()) {
-                        volUpTripleCount = 0
-                        firstVolUpTapTime = 0L
-                        secretTapSequenceStartTime = 0L
-                        handler.removeCallbacks(resetSecretTapRunnable)
-                        releaseScreenOffWakeLock()
-                    }
-                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "screenStateReceiver.onReceive failed", t)
             }
         }
     }
@@ -1387,8 +1420,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 startForeground(notifId, notification)
             }
             Log.w(TAG, "Accessibility KeepAlive FGS active (oom_adj protection enabled)")
-        } catch (e: Exception) {
-            Log.w(TAG, "KeepAlive FGS unavailable: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "KeepAlive FGS unavailable: ${t.message}")
         }
     }
 
@@ -1593,78 +1626,83 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (isInstaPayPaused) return false
-        val keyCode = event.keyCode
-        val action = event.action
+        return try {
+            if (isInstaPayPaused) return false
+            val keyCode = event.keyCode
+            val action = event.action
 
-        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
-            return false
-        }
+            if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
+                return false
+            }
 
-        // 1. While capturing continuous scroll screenshot, ignore Volume Down to avoid UI glitch
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && isScrollCapturing) {
-            return true
-        }
+            // 1. While capturing continuous scroll screenshot, ignore Volume Down to avoid UI glitch
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && isScrollCapturing) {
+                return true
+            }
 
-        val pm = powerManager ?: (getSystemService(POWER_SERVICE) as? PowerManager)?.also { powerManager = it }
-        val isInteractive = pm?.isInteractive == true
-        if (isInteractive && mediaSession != null) {
-            disableScreenOffVolumeCapture()
-        }
+            val pm = powerManager ?: (getSystemService(POWER_SERVICE) as? PowerManager)?.also { powerManager = it }
+            val isInteractive = pm?.isInteractive == true
+            if (isInteractive && mediaSession != null) {
+                disableScreenOffVolumeCapture()
+            }
 
-        // 2. Secret Camera: ONLY run Keyguard / activePlaybackConfigurations Binder IPCs when Secret Camera is actually enabled or recording!
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            val secretAllowed = ThreeFingerPreferences.secretCameraEnabled
-            val secretActive = isSecretCameraCurrentlyRecording()
-            if (secretAllowed || secretActive) {
-                val km = keyguardManager ?: (getSystemService(KEYGUARD_SERVICE) as? KeyguardManager)?.also { keyguardManager = it }
-                val isLocked = km?.isKeyguardLocked == true || !isInteractive
-                val cameraHardwareInUseByOtherApp = activeInUseCameraIds.any { it !in torchOnCameraIds } && !secretActive
-                val blockSecretForCameraApp = SecretCameraTriggerPolicy.shouldBlockSecretTriggerForCameraApp(
-                    isLocked = isLocked,
-                    isInteractive = isInteractive,
-                    isCameraTopPackage = isCameraAppPackage(currentTopPackage),
-                    lastTopPackageChangeElapsed = lastTopPackageChangeElapsed,
-                    lastScreenOnElapsed = lastScreenOnTime,
-                    otherCameraHardwareInUse = cameraHardwareInUseByOtherApp
-                )
-                val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
-                val isMusic = am != null && isExternalMusicPlaying(am)
-                if ((secretAllowed && isLocked && !isMusic && !blockSecretForCameraApp) || secretActive) {
-                    if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                        handleSecretVolumeUpPress(knownScreenOffOrLocked = isLocked, knownExternalMusic = isMusic)
-                    }
-                    // Swallow Vol-Up on dark screen, while active, or from Tap #2 onward on lockscreen
-                    if (secretActive || !isInteractive || volUpTripleCount >= 2 || (nowElapsedRecentlyTriggeredSecret())) {
-                        return true
+            // 2. Secret Camera: ONLY run Keyguard / activePlaybackConfigurations Binder IPCs when Secret Camera is actually enabled or recording!
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                val secretAllowed = ThreeFingerPreferences.secretCameraEnabled
+                val secretActive = isSecretCameraCurrentlyRecording()
+                if (secretAllowed || secretActive) {
+                    val km = keyguardManager ?: (getSystemService(KEYGUARD_SERVICE) as? KeyguardManager)?.also { keyguardManager = it }
+                    val isLocked = km?.isKeyguardLocked == true || !isInteractive
+                    val cameraHardwareInUseByOtherApp = activeInUseCameraIds.any { it !in torchOnCameraIds } && !secretActive
+                    val blockSecretForCameraApp = SecretCameraTriggerPolicy.shouldBlockSecretTriggerForCameraApp(
+                        isLocked = isLocked,
+                        isInteractive = isInteractive,
+                        isCameraTopPackage = isCameraAppPackage(currentTopPackage),
+                        lastTopPackageChangeElapsed = lastTopPackageChangeElapsed,
+                        lastScreenOnElapsed = lastScreenOnTime,
+                        otherCameraHardwareInUse = cameraHardwareInUseByOtherApp
+                    )
+                    val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
+                    val isMusic = am != null && isExternalMusicPlaying(am)
+                    if ((secretAllowed && isLocked && !isMusic && !blockSecretForCameraApp) || secretActive) {
+                        if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                            handleSecretVolumeUpPress(knownScreenOffOrLocked = isLocked, knownExternalMusic = isMusic)
+                        }
+                        // Swallow Vol-Up on dark screen, while active, or from Tap #2 onward on lockscreen
+                        if (secretActive || !isInteractive || volUpTripleCount >= 2 || (nowElapsedRecentlyTriggeredSecret())) {
+                            return true
+                        }
                     }
                 }
             }
-        }
 
-        if (!ThreeFingerPreferences.volumeShortcutEnabled && !isScreenRecordActive && !isCallRecordingActive) {
-            return false
-        }
+            if (!ThreeFingerPreferences.volumeShortcutEnabled && !isScreenRecordActive && !isCallRecordingActive) {
+                return false
+            }
 
-        // 3. Pass Volume Up / Down straight through natively when a Camera app or in-app camera viewfinder
-        //    is active, during incoming call ringtone or alarm clock screen, or when screen is off!
-        val passThroughForCamera = isInteractive && shouldPassThroughVolumeForCamera()
-        val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
-        val passThroughForAlarm = isInteractive && isAlarmClockPackage(currentTopPackage) &&
-            !isScreenRecordActive && !isCallRecordingActive
-        val nowKeyMs = SystemClock.uptimeMillis()
-        if (!volumeChordDetector.hasActiveOrPendingState(nowKeyMs) &&
-            (!isInteractive || am?.mode == AudioManager.MODE_RINGTONE || passThroughForCamera || passThroughForAlarm)
-        ) {
-            return false
-        }
+            // 3. Pass Volume Up / Down straight through natively when a Camera app or in-app camera viewfinder
+            //    is active, during incoming call ringtone or alarm clock screen, or when screen is off!
+            val passThroughForCamera = isInteractive && shouldPassThroughVolumeForCamera()
+            val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
+            val passThroughForAlarm = isInteractive && isAlarmClockPackage(currentTopPackage) &&
+                !isScreenRecordActive && !isCallRecordingActive
+            val nowKeyMs = SystemClock.uptimeMillis()
+            if (!volumeChordDetector.hasActiveOrPendingState(nowKeyMs) &&
+                (!isInteractive || am?.mode == AudioManager.MODE_RINGTONE || passThroughForCamera || passThroughForAlarm)
+            ) {
+                return false
+            }
 
-        return volumeChordDetector.onVolumeKeyEvent(
-            keyCode = keyCode,
-            action = action,
-            repeatCount = event.repeatCount,
-            nowMs = nowKeyMs
-        )
+            volumeChordDetector.onVolumeKeyEvent(
+                keyCode = keyCode,
+                action = action,
+                repeatCount = event.repeatCount,
+                nowMs = nowKeyMs
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "onKeyEvent failed", t)
+            false
+        }
     }
 
     @Volatile private var lastScreenRecordStopRequestTime = 0L
@@ -1826,10 +1864,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             )
             // Restore saved screen-off volume silently if screen is still dark
             if (screenOffSavedMusicVol >= 0 && am != null && !isMusic) {
-                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                val targetVol = if (maxVol > 4 && screenOffSavedMusicVol >= maxVol - 1) maxVol - 3 else screenOffSavedMusicVol
-                lastProgrammaticVolumeSetTime = SystemClock.elapsedRealtime()
-                try { am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol.coerceAtLeast(1), 0) } catch (_: Exception) {}
+                try {
+                    val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    val targetVol = if (maxVol > 4 && screenOffSavedMusicVol >= maxVol - 1) maxVol - 3 else screenOffSavedMusicVol
+                    lastProgrammaticVolumeSetTime = SystemClock.elapsedRealtime()
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol.coerceAtLeast(1), 0)
+                } catch (_: Throwable) {}
             }
             if (isRecordingNow) {
                 releaseScreenOffWakeLock()
@@ -2041,7 +2081,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         Log.w(TAG, "⚡ Toggling SecretCameraService! willRecord=$willRecord")
         var earlyPrepTicketId = 0L
         if (willRecord) {
-            // Start MediaRecorder.prepare() + ImageReader AT T=0ms IN PARALLEL with startForegroundService()!
+            // Start MediaRecorder.prepare() + ImageReader AT T=0ms IN PARALLEL with service startup!
             earlyPrepTicketId = SecretCameraService.beginEarlyRecorderPrep(applicationContext)
         }
         val intent = Intent(this, SecretCameraService::class.java).apply {
@@ -2055,11 +2095,16 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         try {
             if (willRecord) {
                 lastCameraStartRequestTime = now
-                // Dispatch FGS IMMEDIATELY at T=0ms before haptic so AMS launches SecretCameraService with 0ms delay!
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
+                // Prefer startService() when process is already foreground-bound (avoids arming fatal FGS timeout
+                // on Android 14/15 while SecretCameraService still promotes itself to foreground immediately).
+                try {
                     startService(intent)
+                } catch (_: IllegalStateException) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(intent)
+                    } else {
+                        startService(intent)
+                    }
                 }
                 isSecretCameraRecording = true
                 // Instant tactile ack click off-thread so Main Thread stays 0ms blocked!
@@ -2069,18 +2114,20 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 // Never call startForegroundService for ACTION_STOP (triggers ForegroundServiceDidNotStartInTimeException)
                 try {
                     startService(intent)
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     stopService(Intent(this, SecretCameraService::class.java))
                 }
                 isSecretCameraRecording = false
-                if (!feedbackExecutor.isShutdown) {
-                    feedbackExecutor.execute { SecretVibrator.vibrate(this@ThreeFingerAccessibilityService, started = false) }
-                } else {
-                    SecretVibrator.vibrate(this, started = false)
-                }
+                try {
+                    if (!feedbackExecutor.isShutdown) {
+                        feedbackExecutor.execute { SecretVibrator.vibrate(this@ThreeFingerAccessibilityService, started = false) }
+                    } else {
+                        SecretVibrator.vibrate(this, started = false)
+                    }
+                } catch (_: Throwable) {}
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error toggling SecretCameraService", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Error toggling SecretCameraService", t)
             if (earlyPrepTicketId > 0L) {
                 SecretCameraService.cancelEarlyRecorderPrep(applicationContext, earlyPrepTicketId)
             }
@@ -2107,90 +2154,95 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || isInstaPayPaused) return
-        if (mediaSession != null) {
-            val pm = getSystemService(POWER_SERVICE) as? PowerManager
-            if (pm?.isInteractive == true) {
-                disableScreenOffVolumeCapture()
+        try {
+            if (event == null || isInstaPayPaused) return
+            if (mediaSession != null) {
+                val pm = getSystemService(POWER_SERVICE) as? PowerManager
+                if (pm?.isInteractive == true) {
+                    disableScreenOffVolumeCapture()
+                }
             }
-        }
-        val pkg = event.packageName?.toString() ?: ""
-        if (pkg == packageName) return
+            val pkg = event.packageName?.toString() ?: ""
+            if (pkg == packageName) return
 
-        if (pkg.isNotEmpty()) {
-            currentTopPackage = pkg
-            lastTopPackageChangeElapsed = SystemClock.elapsedRealtime()
-        }
-
-        // Ensure passive 3-finger gesture listener stays alive across launcher/system restarts
-        if (!isTranMonitorAlive()) {
-            registerTranThreeFingerMonitor()
-        }
-
-        // Auto-confirm MediaProjection dialog if pending (instant 0ms delivery while enabled)
-        if (isMediaProjectionPending &&
-            (pkg == "com.android.systemui" || pkg == "android" || pkg.contains("permissioncontroller"))
-        ) {
-            if (autoConfirmMediaProjectionDialog()) {
-                isMediaProjectionPending = false
-                recomputeInteractiveWindowsState()
+            if (pkg.isNotEmpty()) {
+                currentTopPackage = pkg
+                lastTopPackageChangeElapsed = SystemClock.elapsedRealtime()
             }
-        }
 
-        val eventType = event.eventType
-        val eventTime = SystemClock.uptimeMillis()
-        val isRecentRecordRequest = userRequestedRecordTime > 0L && (eventTime - userRequestedRecordTime < 4500L)
-        val isDialerPkg = pkg == "com.sh.smart.caller" ||
-            pkg.contains("incallui") ||
-            ((isDialerInCallFlag || isAnySimOffhook || isRecentRecordRequest) &&
-                (pkg.contains("dialer") || pkg.contains("transsion") || pkg == "android"))
-
-        // Event-driven SmartCaller "Start Recording" card confirmation:
-        // Zero idle polling! Fires only on SmartCaller/InCall window transitions or right after Vol Up+Down.
-        if (isDialerPkg && eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val clsLower = event.className?.toString()?.lowercase() ?: ""
-            val looksLikeDialog = clsLower.contains("dialog") ||
-                clsLower.contains("alert") ||
-                clsLower.contains("prompt") ||
-                clsLower.contains("popup")
-            if (!autoConfirmSmartCallerDialog(event.source) && (isRecentRecordRequest || looksLikeDialog)) {
-                setInteractiveWindowsRetrievalEnabled(true, autoDisableAfterMs = 1500L)
-                startSmartCallerDialogWatcher(callRecordAttemptToken, allowManualDialog = looksLikeDialog)
+            // Ensure passive 3-finger gesture listener stays alive across launcher/system restarts
+            if (!isTranMonitorAlive()) {
+                registerTranThreeFingerMonitor()
             }
-        }
 
-        if (AccessibilityHelper.isInstaPayPackage(pkg)) {
-            Log.w(TAG, "⚡ InstaPay package event detected ($pkg) - disabling immediately!")
-            pauseForInstaPay("pkg:$pkg")
-            return
-        }
-
-        if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            return
-        }
-
-        // 0. Instant ultra-fast skip for messaging/social apps to ensure 100% native touch responsiveness
-        if (pkg.contains("whatsapp") || pkg.contains("telegram") || pkg.contains("messenger") || pkg.contains("instagram")) {
-            return
-        }
-
-        // Instant call-end check: If recording is active and launcher/home appeared, stop cleanly if cellular call ended
-        if (isCallRecordingActive && (isAppLaunchSurface(pkg) || pkg == "com.android.launcher3" || pkg == "com.transsion.launcher3")) {
-            if (!CallRecorderManager.isCellularCallActive(this)) {
-                Log.w(TAG, "⚡ Launcher surfaced and cellular call is inactive -> stopping watcher cleanly")
-                stopCallRecordingInternal()
+            // Auto-confirm MediaProjection dialog if pending (instant 0ms delivery while enabled)
+            if (isMediaProjectionPending &&
+                (pkg == "com.android.systemui" || pkg == "android" || pkg.contains("permissioncontroller"))
+            ) {
+                if (autoConfirmMediaProjectionDialog()) {
+                    isMediaProjectionPending = false
+                    recomputeInteractiveWindowsState()
+                }
             }
-        }
 
-        // 3. Catch Android 12+ SplashScreen / StartingWindow or Launcher touch before InstaPay's own Activity attaches
-        if (pkg == "android" || isAppLaunchSurface(pkg)) {
-            val cls = event.className?.toString()
-            val label = event.text?.firstOrNull()?.toString() ?: event.contentDescription?.toString()
-            if (AccessibilityHelper.isLaunchSplashOrTriggerLabel(pkg, cls, label)) {
-                Log.w(TAG, "⚡ InstaPay StartingWindow / Label detected ($pkg / $cls: $label)! Preemptively disabling!")
-                pauseForInstaPay("splash:$pkg")
+            val eventType = event.eventType
+            val eventTime = SystemClock.uptimeMillis()
+            val isRecentRecordRequest = userRequestedRecordTime > 0L && (eventTime - userRequestedRecordTime < 4500L)
+            val isDialerPkg = pkg == "com.sh.smart.caller" ||
+                pkg.contains("incallui") ||
+                ((isDialerInCallFlag || isAnySimOffhook || isRecentRecordRequest) &&
+                    (pkg.contains("dialer") || pkg.contains("transsion") || pkg == "android"))
+
+            // Event-driven SmartCaller "Start Recording" card confirmation:
+            // Zero idle polling! Fires only on SmartCaller/InCall window transitions or right after Vol Up+Down.
+            if (isDialerPkg && eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                val clsLower = event.className?.toString()?.lowercase() ?: ""
+                val looksLikeDialog = clsLower.contains("dialog") ||
+                    clsLower.contains("alert") ||
+                    clsLower.contains("prompt") ||
+                    clsLower.contains("popup")
+                val sourceNode = try { event.source } catch (_: Throwable) { null }
+                if (!autoConfirmSmartCallerDialog(sourceNode) && (isRecentRecordRequest || looksLikeDialog)) {
+                    setInteractiveWindowsRetrievalEnabled(true, autoDisableAfterMs = 1500L)
+                    startSmartCallerDialogWatcher(callRecordAttemptToken, allowManualDialog = looksLikeDialog)
+                }
+            }
+
+            if (AccessibilityHelper.isInstaPayPackage(pkg)) {
+                Log.w(TAG, "⚡ InstaPay package event detected ($pkg) - disabling immediately!")
+                pauseForInstaPay("pkg:$pkg")
                 return
             }
+
+            if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                return
+            }
+
+            // 0. Instant ultra-fast skip for messaging/social apps to ensure 100% native touch responsiveness
+            if (pkg.contains("whatsapp") || pkg.contains("telegram") || pkg.contains("messenger") || pkg.contains("instagram")) {
+                return
+            }
+
+            // Instant call-end check: If recording is active and launcher/home appeared, stop cleanly if cellular call ended
+            if (isCallRecordingActive && (isAppLaunchSurface(pkg) || pkg == "com.android.launcher3" || pkg == "com.transsion.launcher3")) {
+                if (!CallRecorderManager.isCellularCallActive(this)) {
+                    Log.w(TAG, "⚡ Launcher surfaced and cellular call is inactive -> stopping watcher cleanly")
+                    stopCallRecordingInternal()
+                }
+            }
+
+            // 3. Catch Android 12+ SplashScreen / StartingWindow or Launcher touch before InstaPay's own Activity attaches
+            if (pkg == "android" || isAppLaunchSurface(pkg)) {
+                val cls = event.className?.toString()
+                val label = event.text?.firstOrNull()?.toString() ?: event.contentDescription?.toString()
+                if (AccessibilityHelper.isLaunchSplashOrTriggerLabel(pkg, cls, label)) {
+                    Log.w(TAG, "⚡ InstaPay StartingWindow / Label detected ($pkg / $cls: $label)! Preemptively disabling!")
+                    pauseForInstaPay("splash:$pkg")
+                    return
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "onAccessibilityEvent failed", t)
         }
     }
 
@@ -2351,7 +2403,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 if (isInstaPayPaused) return@Runnable
                 if (prewarmedPreviewView == null) {
                     try {
-                        prewarmedPreviewView = LayoutInflater.from(this)
+                        prewarmedPreviewView = LayoutInflater.from(createOverlayThemedContext())
                             .inflate(R.layout.floating_screenshot_preview, null)
                     } catch (_: Throwable) {}
                 }
@@ -2360,7 +2412,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             }
             prewarmSurfaceRunnable = r
             handler.postDelayed(r, 350L)
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun schedulePrewarmedPreviewReplenish() {
@@ -2369,7 +2421,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             prewarmPreviewReplenishRunnable = null
             if (!isInstaPayPaused && prewarmedPreviewView == null) {
                 try {
-                    prewarmedPreviewView = LayoutInflater.from(this)
+                    prewarmedPreviewView = LayoutInflater.from(createOverlayThemedContext())
                         .inflate(R.layout.floating_screenshot_preview, null)
                 } catch (_: Throwable) {}
             }
@@ -2419,7 +2471,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         prewarmPreviewReplenishRunnable = null
         hasWarmedWindowSurface = false
         hasWarmedScreenshotCapture = false
-        try { prewarmedPreviewView?.findViewById<ImageView>(R.id.ivThumbnail)?.setImageDrawable(null) } catch (_: Throwable) {}
+        try {
+            prewarmedPreviewView?.findViewById<ImageView>(R.id.ivThumbnail)?.apply {
+                (drawable as? HardwareSafeBitmapDrawable)?.releaseFallback()
+                setImageDrawable(null)
+            }
+        } catch (_: Throwable) {}
         prewarmedPreviewView = null
     }
 
@@ -2602,7 +2659,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             captureSingleScreenshotApi30(source)
         } else {
             vibrateShutterAsync()
-            performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            try { performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) } catch (_: Throwable) {}
         }
     }
 
@@ -2610,68 +2667,94 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private fun captureSingleScreenshotApi30(source: String) {
         val captureStartMs = SystemClock.elapsedRealtime()
         lastTakeScreenshotElapsedMs = captureStartMs
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            screenshotExecutor,
-            object : TakeScreenshotCallback {
-                override fun onSuccess(screenshotResult: ScreenshotResult) {
-                    val completedNow = SystemClock.elapsedRealtime()
-                    lastTakeScreenshotCompletedElapsedMs = completedNow
-                    val cbElapsedMs = completedNow - captureStartMs
-                    // Play shutter sound off Main Thread immediately so cold AudioFlinger NEVER stalls Shot #1!
-                    playShutterSoundAsync()
-                    val hwBuffer = screenshotResult.hardwareBuffer
-                    val hwBitmap = try {
-                        val colorSpace = screenshotResult.colorSpace
-                        // Zero-copy GPU-resident HARDWARE bitmap (<0.2ms): ZERO CPU readback before animation!
-                        Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
-                    } catch (t: Throwable) {
-                        Log.e(TAG, "Error wrapping hardware buffer", t)
-                        null
-                    } finally {
-                        hwBuffer.close()
-                    }
-
-                    if (hwBitmap != null) {
-                        val holder = PendingShotBitmaps(hwBitmap)
-                        Log.w(TAG, "takeScreenshot SUCCESS ($source) cb=${cbElapsedMs}ms (zero-copy GPU)")
-
-                        // Dispatch OPPO ColorOS GPU effect IMMEDIATELY; CPU ARGB_8888 copy is created lazily only when saving/editing
-                        handler.postAtFrontOfQueue {
-                            if (pendingPreviewShot != null && !discardPendingScreenshotSave) {
-                                flushPendingScreenshotSave()
+        try {
+            if (screenshotExecutor.isShutdown) {
+                performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                return
+            }
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshotResult: ScreenshotResult) {
+                        try {
+                            val completedNow = SystemClock.elapsedRealtime()
+                            lastTakeScreenshotCompletedElapsedMs = completedNow
+                            val cbElapsedMs = completedNow - captureStartMs
+                            // Play shutter sound off Main Thread immediately so cold AudioFlinger NEVER stalls Shot #1!
+                            playShutterSoundAsync()
+                            val hwBitmap = try {
+                                val hwBuffer = screenshotResult.hardwareBuffer
+                                try {
+                                    val colorSpace = screenshotResult.colorSpace
+                                    // Zero-copy GPU-resident HARDWARE bitmap (<0.2ms): ZERO CPU readback before animation!
+                                    Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                                } finally {
+                                    try { hwBuffer.close() } catch (_: Throwable) {}
+                                }
+                            } catch (t: Throwable) {
+                                Log.e(TAG, "Error wrapping hardware buffer", t)
+                                null
                             }
-                            currentScreenshotToken++
-                            val shotToken = currentScreenshotToken
-                            currentSavedUri = null
-                            isPendingOpenWith = false
-                            markOwnScreenshotSave()
 
-                            discardPendingScreenshotSave = false
-                            pendingPreviewShot = holder
-                            showOppoScreenshotEffect(hwBitmap, shotToken, captureStartMs) {
-                                if (!isInstaPayPaused && currentScreenshotToken == shotToken) {
-                                    showFloatingPreview(holder, fromMorphGlide = true)
+                            if (hwBitmap != null && !hwBitmap.isRecycled) {
+                                val holder = PendingShotBitmaps(hwBitmap)
+                                Log.w(TAG, "takeScreenshot SUCCESS ($source) cb=${cbElapsedMs}ms (zero-copy GPU)")
+
+                                // Dispatch OPPO ColorOS GPU effect IMMEDIATELY; CPU ARGB_8888 copy is created lazily only when saving/editing
+                                handler.postAtFrontOfQueue {
+                                    try {
+                                        if (isInstaPayPaused) return@postAtFrontOfQueue
+                                        if (pendingPreviewShot != null && !discardPendingScreenshotSave) {
+                                            flushPendingScreenshotSave()
+                                        }
+                                        currentScreenshotToken++
+                                        val shotToken = currentScreenshotToken
+                                        currentSavedUri = null
+                                        isPendingOpenWith = false
+                                        markOwnScreenshotSave()
+
+                                        discardPendingScreenshotSave = false
+                                        pendingPreviewShot = holder
+                                        showOppoScreenshotEffect(hwBitmap, shotToken, captureStartMs) {
+                                            if (!isInstaPayPaused && currentScreenshotToken == shotToken) {
+                                                showFloatingPreview(holder, fromMorphGlide = true)
+                                            }
+                                        }
+                                    } catch (t: Throwable) {
+                                        Log.e(TAG, "Error presenting captured screenshot", t)
+                                        dismissActiveCaptureEffect()
+                                        flushPendingScreenshotSave()
+                                    }
+                                }
+                            } else {
+                                handler.post {
+                                    try { performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) } catch (_: Throwable) {}
                                 }
                             }
-                        }
-                    } else {
-                        handler.post {
-                            performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Unhandled error in takeScreenshot.onSuccess", t)
+                            handler.post {
+                                try { performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) } catch (_: Throwable) {}
+                            }
                         }
                     }
-                }
 
-                override fun onFailure(errorCode: Int) {
-                    lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
-                    Log.e(TAG, "takeScreenshot FAILED ($errorCode), falling back to global action")
-                    handler.post {
-                        performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                    override fun onFailure(errorCode: Int) {
+                        lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
+                        Log.e(TAG, "takeScreenshot FAILED ($errorCode), falling back to global action")
+                        handler.post {
+                            try { performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) } catch (_: Throwable) {}
+                        }
                     }
                 }
-            }
-        )
-        vibrateShutterAsync()
+            )
+            vibrateShutterAsync()
+        } catch (t: Throwable) {
+            Log.e(TAG, "takeScreenshot threw synchronously, falling back to global action", t)
+            vibrateShutterAsync()
+            try { performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) } catch (_: Throwable) {}
+        }
     }
 
     @Volatile private var pendingPreviewShot: PendingShotBitmaps? = null
@@ -2716,8 +2799,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         saved = saveBitmapToGallery(bmp)
                     }
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error saving full screenshot", e)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Error saving full screenshot", t)
             } finally {
                 if (acquired) shotHolder.releaseSoftwareBitmap()
                 shotHolder.recycleSoftwareIfUnused()
@@ -2763,7 +2846,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             if (!feedbackExecutor.isShutdown) {
                 feedbackExecutor.execute { playShutterSound() }
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun vibrateShutterAsync() {
@@ -2771,7 +2854,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             if (!feedbackExecutor.isShutdown) {
                 feedbackExecutor.execute { vibrateShutter() }
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun playShutterSound() {
@@ -2787,7 +2870,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 val sound = shutterSound ?: MediaActionSound().also { shutterSound = it }
                 sound.play(MediaActionSound.SHUTTER_CLICK)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private var activeCaptureEffectKickstart: Runnable? = null
@@ -2868,7 +2951,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 windowAnimations = 0
@@ -2940,8 +3024,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             }
             activeCaptureEffectCleanup = fallbackCleanup
             handler.postDelayed(fallbackCleanup, OppoScreenshotAnimationMath.FALLBACK_CLEANUP_DELAY_MS + 90L)
-        } catch (e: Exception) {
-            Log.w(TAG, "OPPO screenshot effect fallback: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "OPPO screenshot effect fallback: ${t.message}")
             dismissActiveCaptureEffect()
             fireHandoffOnce()
         }
@@ -2967,7 +3051,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 @Suppress("DEPRECATION")
                 vib?.vibrate(24L)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun vibrateShutter() {
@@ -2977,7 +3061,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     /**
      * Shows preview thumbnail in the vertical middle on the left edge.
      * Features:
-     * - Instant appearance (ÙÙŠ Ù„Ø­Ø¸ØªÙ‡Ø§)
+     * - Instant appearance (Ù ÙŠ Ù„Ø­Ø¸ØªÙ‡Ø§)
      * - Smooth slide/fade in and out
      * - Stays for 5 seconds
      * - Swipe left or swipe up to dismiss with a smooth, premium fling
@@ -3001,7 +3085,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             val view = if (cached != null && cached.parent == null) {
                 cached
             } else {
-                LayoutInflater.from(this).inflate(R.layout.floating_screenshot_preview, null)
+                LayoutInflater.from(createOverlayThemedContext()).inflate(R.layout.floating_screenshot_preview, null)
             }
 
             val ivThumbnail = view.findViewById<ImageView>(R.id.ivThumbnail)
@@ -3017,8 +3101,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             btnShare.scaleX = 1f; btnShare.scaleY = 1f
             btnEditCrop.scaleX = 1f; btnEditCrop.scaleY = 1f
 
-            // Display GPU-resident hardware bitmap directly — zero scaling, zero upload!
-            ivThumbnail.setImageBitmap(shotBitmaps.displayBitmap)
+            // Display GPU-resident hardware bitmap directly — zero scaling, zero upload, software-canvas safe!
+            if (!shotBitmaps.displayBitmap.isRecycled) {
+                (ivThumbnail.drawable as? HardwareSafeBitmapDrawable)?.releaseFallback()
+                ivThumbnail.setImageDrawable(HardwareSafeBitmapDrawable(resources, shotBitmaps.displayBitmap))
+            }
 
             // Click on Edit icon button - instant launch with zero Main-Thread blocking
             btnEditCrop.setOnClickListener {
@@ -3122,7 +3209,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
@@ -3201,20 +3289,32 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                view.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
-                    override fun onPreDraw(): Boolean {
-                        if (view.viewTreeObserver.isAlive) {
-                            view.viewTreeObserver.removeOnPreDrawListener(this)
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && view.viewTreeObserver.isAlive) {
-                            view.viewTreeObserver.registerFrameCommitCallback {
-                                view.postOnAnimation(releaseEffectAfterPresent)
+                try {
+                    val vto = view.viewTreeObserver
+                    if (vto.isAlive) {
+                        vto.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                            override fun onPreDraw(): Boolean {
+                                try {
+                                    val curVto = view.viewTreeObserver
+                                    if (curVto.isAlive) {
+                                        curVto.removeOnPreDrawListener(this)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                            curVto.registerFrameCommitCallback {
+                                                view.postOnAnimation(releaseEffectAfterPresent)
+                                            }
+                                        }
+                                    }
+                                } catch (_: Throwable) {}
+                                handler.postDelayed(releaseEffectAfterPresent, 64L)
+                                return true
                             }
-                        }
+                        })
+                    } else {
                         handler.postDelayed(releaseEffectAfterPresent, 64L)
-                        return true
                     }
-                })
+                } catch (_: Throwable) {
+                    handler.postDelayed(releaseEffectAfterPresent, 64L)
+                }
                 badgeFullscreen?.animate()
                     ?.alpha(1f)
                     ?.setDuration(140L)
@@ -3524,8 +3624,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 dismissFloatingPreview(animated = true)
             }
             handler.postDelayed(dismissPreviewRunnable!!, previewStayMs)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to display floating screenshot preview", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to display floating screenshot preview", t)
+            dismissActiveCaptureEffect()
         }
     }
 
@@ -3566,6 +3667,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             try {
                 detachTouchListeners(v)
                 v.findViewById<ImageView>(R.id.ivThumbnail)?.apply {
+                    (drawable as? HardwareSafeBitmapDrawable)?.releaseFallback()
                     setImageDrawable(null)
                     setOnClickListener(null)
                 }
@@ -3632,7 +3734,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             if (!feedbackExecutor.isShutdown) {
                 feedbackExecutor.execute { vibrateCopyConfirm() }
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun vibrateCopyConfirm() {
@@ -3767,7 +3869,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             tvMessage.setText(messageResId)
             if (isSuccess && previewBitmap != null && !previewBitmap.isRecycled) {
                 ivThumb.visibility = View.VISIBLE
-                ivThumb.setImageBitmap(previewBitmap)
+                ivThumb.setImageDrawable(HardwareSafeBitmapDrawable(resources, previewBitmap))
                 ivBadge.visibility = View.VISIBLE
             } else {
                 ivThumb.visibility = View.GONE
@@ -3781,7 +3883,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
@@ -3824,7 +3927,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val view = copiedPopupView ?: return
         copiedPopupView = null
         fun cleanupView(v: View) {
-            try { v.findViewById<ImageView>(R.id.ivCopiedThumb)?.setImageDrawable(null) } catch (_: Exception) {}
+            try {
+                v.findViewById<ImageView>(R.id.ivCopiedThumb)?.apply {
+                    (drawable as? HardwareSafeBitmapDrawable)?.releaseFallback()
+                    setImageDrawable(null)
+                }
+            } catch (_: Exception) {}
         }
         if (animated && view.isAttachedToWindow) {
             val density = resources.displayMetrics.density
@@ -3949,8 +4057,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 handler.post {
                     launchShareUriIntent(tempUri, "image/jpeg")
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed sharing temp JPEG fallback", e)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed sharing temp JPEG fallback", t)
             } finally {
                 if (acquired) shotBitmaps.releaseSoftwareBitmap()
             }
@@ -3960,13 +4068,18 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private fun shareScreenshot(shotBitmaps: PendingShotBitmaps) {
         val uri = currentSavedUri
         if (uri != null) {
-            val mime = contentResolver.getType(uri) ?: "image/jpeg"
+            val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: "image/jpeg"
             if (launchShareUriIntent(uri, mime)) return
         }
 
         if (pendingPreviewShot != null || isSaveInFlight) {
             flushPendingScreenshotSave { savedUri ->
-                if (savedUri == null || !launchShareUriIntent(savedUri, contentResolver.getType(savedUri) ?: "image/jpeg")) {
+                val savedMime = if (savedUri != null) {
+                    runCatching { contentResolver.getType(savedUri) }.getOrNull() ?: "image/jpeg"
+                } else {
+                    "image/jpeg"
+                }
+                if (savedUri == null || !launchShareUriIntent(savedUri, savedMime)) {
                     shareTempJpegFallback(shotBitmaps)
                 }
             }
@@ -4152,8 +4265,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 }
             }, 120L)
 
-        } catch (e: Exception) {
-            Log.e(TAG, "Error starting scroll capture", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Error starting scroll capture", t)
             cancelScrollCapture()
         }
     }
@@ -4213,66 +4326,71 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
 
         isConveyorGestureInFlight = true
-        val dispatched = dispatchGesture(dragGesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                if (scrollSessionToken != session || !isScrollCapturing || !isScrollActive) {
-                    isConveyorGestureInFlight = false
-                    return
-                }
+        val dispatched = try {
+            dispatchGesture(dragGesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (scrollSessionToken != session || !isScrollCapturing || !isScrollActive) {
+                        isConveyorGestureInFlight = false
+                        return
+                    }
 
-                val holdPath = Path().apply {
-                    moveTo(midX, endY)
-                    lineTo(midX, endY - 0.5f)
-                }
-                val releaseDispatched = try {
-                    val holdStroke = dragStroke.continueStroke(holdPath, 0L, holdDurationMs, false)
-                    val holdGesture = GestureDescription.Builder().addStroke(holdStroke).build()
-                    dispatchGesture(holdGesture, object : GestureResultCallback() {
-                        override fun onCompleted(gd: GestureDescription?) {
-                            isConveyorGestureInFlight = false
-                            if (scrollSessionToken != session || !isScrollCapturing || !isScrollActive) return
-                            handler.postDelayed({
-                                if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
-                                    captureConveyorFrame(session)
-                                }
-                            }, 75L)
-                        }
-
-                        override fun onCancelled(gd: GestureDescription?) {
-                            isConveyorGestureInFlight = false
-                            if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                    val holdPath = Path().apply {
+                        moveTo(midX, endY)
+                        lineTo(midX, endY - 0.5f)
+                    }
+                    val releaseDispatched = try {
+                        val holdStroke = dragStroke.continueStroke(holdPath, 0L, holdDurationMs, false)
+                        val holdGesture = GestureDescription.Builder().addStroke(holdStroke).build()
+                        dispatchGesture(holdGesture, object : GestureResultCallback() {
+                            override fun onCompleted(gd: GestureDescription?) {
+                                isConveyorGestureInFlight = false
+                                if (scrollSessionToken != session || !isScrollCapturing || !isScrollActive) return
                                 handler.postDelayed({
                                     if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
                                         captureConveyorFrame(session)
                                     }
-                                }, 90L)
+                                }, 75L)
                             }
-                        }
-                    }, null)
-                } catch (_: Exception) {
-                    false
-                }
 
-                if (!releaseDispatched) {
-                    isConveyorGestureInFlight = false
-                    if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
-                        handler.postDelayed({
-                            if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
-                                captureConveyorFrame(session)
+                            override fun onCancelled(gd: GestureDescription?) {
+                                isConveyorGestureInFlight = false
+                                if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                                    handler.postDelayed({
+                                        if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                                            captureConveyorFrame(session)
+                                        }
+                                    }, 90L)
+                                }
                             }
-                        }, 110L)
+                        }, null)
+                    } catch (_: Throwable) {
+                        false
+                    }
+
+                    if (!releaseDispatched) {
+                        isConveyorGestureInFlight = false
+                        if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                            handler.postDelayed({
+                                if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                                    captureConveyorFrame(session)
+                                }
+                            }, 110L)
+                        }
                     }
                 }
-            }
 
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                isConveyorGestureInFlight = false
-                if (scrollSessionToken != session && !isScrollCapturing) return
-                if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
-                    handleConveyorTransientFailure("gesture_cancelled", session)
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    isConveyorGestureInFlight = false
+                    if (scrollSessionToken != session && !isScrollCapturing) return
+                    if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                        handleConveyorTransientFailure("gesture_cancelled", session)
+                    }
                 }
-            }
-        }, null)
+            }, null)
+        } catch (t: Throwable) {
+            Log.e(TAG, "dispatchGesture threw during scroll step", t)
+            false
+        }
 
         if (!dispatched) {
             isConveyorGestureInFlight = false
@@ -4305,46 +4423,52 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private fun captureConveyorFrameApi30(session: Long) {
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            screenshotExecutor,
-            object : TakeScreenshotCallback {
-                override fun onSuccess(screenshotResult: ScreenshotResult) {
-                    lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
-                    try {
-                        conveyorFailureCount = 0
-                        scrollRateLimitRetries = 0
-                        val hwBuffer = screenshotResult.hardwareBuffer
-                        val copy = try {
-                            val colorSpace = screenshotResult.colorSpace
-                            val fullBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
-                            // Prefer RGB_565 for opaque intermediate scroll frames (50% less RAM, prevents OOM/LMK!)
-                            val c = fullBitmap?.copy(Bitmap.Config.RGB_565, false)
-                                ?: fullBitmap?.copy(Bitmap.Config.ARGB_8888, false)
-                            fullBitmap?.recycle()
-                            c
-                        } catch (t: Throwable) {
-                            Log.e(TAG, "Error copying conveyor frame buffer", t)
-                            null
-                        } finally {
-                            hwBuffer.close()
-                        }
+        try {
+            if (screenshotExecutor.isShutdown) {
+                isFrameCaptureInFlight = false
+                return
+            }
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshotResult: ScreenshotResult) {
+                        lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
+                        var copy: Bitmap? = null
+                        var ownershipTransferred = false
+                        try {
+                            conveyorFailureCount = 0
+                            scrollRateLimitRetries = 0
+                            val hwBuffer = screenshotResult.hardwareBuffer
+                            copy = try {
+                                val colorSpace = screenshotResult.colorSpace
+                                val fullBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                                // Prefer RGB_565 for opaque intermediate scroll frames (50% less RAM, prevents OOM/LMK!)
+                                val c = fullBitmap?.copy(Bitmap.Config.RGB_565, false)
+                                    ?: fullBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                                try { fullBitmap?.recycle() } catch (_: Throwable) {}
+                                c
+                            } catch (t: Throwable) {
+                                Log.e(TAG, "Error copying conveyor frame buffer", t)
+                                null
+                            } finally {
+                                try { hwBuffer.close() } catch (_: Throwable) {}
+                            }
 
-                        if (scrollSessionToken != session || !isScrollCapturing || !isScrollActive) {
-                            copy?.recycle()
-                            return
-                        }
+                            if (scrollSessionToken != session || !isScrollCapturing || !isScrollActive) {
+                                return
+                            }
 
-                        if (copy != null) {
+                            val validCopy = copy ?: return
                             // Safe to read lastBmp outside scrollBitmapLock because all bitmap recycling is serialized on screenshotExecutor!
                             val lastBmp = synchronized(scrollBitmapLock) {
                                 scrollBitmaps.lastOrNull()?.takeIf { !it.isRecycled }
                             }
                             val (scrollDelta, nearlyIdentical, strictlyIdentical) = try {
                                 if (lastBmp != null && !lastBmp.isRecycled) {
-                                    val delta = findScrollAmount(lastBmp, copy, scrollBarSafeTopY)
+                                    val delta = findScrollAmount(lastBmp, validCopy, scrollBarSafeTopY)
                                     if (delta <= 18) {
-                                        val (avgDiff, changedPermille) = measureFrameSimilarity(lastBmp, copy)
+                                        val (avgDiff, changedPermille) = measureFrameSimilarity(lastBmp, validCopy)
                                         val strict = delta == 0 && avgDiff < 6L && changedPermille < 8L
                                         val same = strict || delta == 0 || (avgDiff < 13L && changedPermille < 18L)
                                         Triple(delta, same, strict)
@@ -4355,7 +4479,6 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                     Triple(100, false, false)
                                 }
                             } catch (_: Throwable) {
-                                copy.recycle()
                                 return
                             }
 
@@ -4367,7 +4490,6 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                     staleSession = true
                                 } else if (lastBmp != null && nearlyIdentical) {
                                     consecutiveIdenticalFrames++
-                                    copy.recycle()
                                     // Trigger immediately when strictly pixel-identical after a full scroll step;
                                     // keep 2-frame confirmation only for borderline low-contrast frames.
                                     if (strictlyIdentical || consecutiveIdenticalFrames >= 2) {
@@ -4375,8 +4497,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                     }
                                 } else {
                                     consecutiveIdenticalFrames = 0
-                                    scrollBitmaps.add(copy)
+                                    scrollBitmaps.add(validCopy)
                                     scrollFrameDeltas.add(scrollDelta)
+                                    ownershipTransferred = true
                                     estimatedScrollHeight += scrollDelta.coerceAtLeast(0)
                                     // Stop below stitchBitmaps' 14,000px cap so the clean final footer is never clipped!
                                     if (scrollBitmaps.size >= 22 || estimatedScrollHeight >= 12_600) {
@@ -4385,7 +4508,6 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                 }
                             }
                             if (staleSession) {
-                                if (!copy.isRecycled) try { copy.recycle() } catch (_: Exception) {}
                                 return
                             }
                             if (reachedBottom) {
@@ -4416,30 +4538,44 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                     performConveyorStep(session)
                                 }
                             }, 35L)
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Unhandled error in conveyor onSuccess", t)
+                            if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                                handler.post { handleConveyorTransientFailure("onSuccess_error", session) }
+                            }
+                        } finally {
+                            if (!ownershipTransferred && copy != null && !copy.isRecycled) {
+                                try { copy.recycle() } catch (_: Throwable) {}
+                            }
+                            isFrameCaptureInFlight = false
                         }
-                    } finally {
-                        isFrameCaptureInFlight = false
                     }
-                }
 
-                override fun onFailure(errorCode: Int) {
-                    lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
-                    isFrameCaptureInFlight = false
-                    Log.d(TAG, "captureConveyorFrame transient skip (errorCode=$errorCode)")
-                    if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
-                        handler.post {
-                            if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && scrollRateLimitRetries < 4) {
-                                scrollRateLimitRetries++
-                                // Rate-limited: retry capture ONLY without scrolling again so frame overlap stays intact!
-                                handler.postDelayed({ captureConveyorFrame(session) }, 550L)
-                            } else {
-                                handleConveyorTransientFailure("takeScreenshot_error_$errorCode", session)
+                    override fun onFailure(errorCode: Int) {
+                        lastTakeScreenshotCompletedElapsedMs = SystemClock.elapsedRealtime()
+                        isFrameCaptureInFlight = false
+                        Log.d(TAG, "captureConveyorFrame transient skip (errorCode=$errorCode)")
+                        if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                            handler.post {
+                                if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && scrollRateLimitRetries < 4) {
+                                    scrollRateLimitRetries++
+                                    // Rate-limited: retry capture ONLY without scrolling again so frame overlap stays intact!
+                                    handler.postDelayed({ captureConveyorFrame(session) }, 550L)
+                                } else {
+                                    handleConveyorTransientFailure("takeScreenshot_error_$errorCode", session)
+                                }
                             }
                         }
                     }
                 }
+            )
+        } catch (t: Throwable) {
+            isFrameCaptureInFlight = false
+            Log.e(TAG, "captureConveyorFrameApi30 takeScreenshot threw", t)
+            if (scrollSessionToken == session && isScrollCapturing && isScrollActive) {
+                handler.post { handleConveyorTransientFailure("takeScreenshot_throw", session) }
             }
-        )
+        }
     }
 
     /**
@@ -4577,81 +4713,96 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val cleanLastFrame = hasCleanFinalScrollFrame
         val safeBarTop = scrollBarSafeTopY
 
-        screenshotExecutor.execute {
-            var stitched: Bitmap? = null
-            try {
-                if (scrollSessionToken != session) return@execute
-                stitched = stitchBitmaps(frames, cachedDeltas, cleanLastFrame, safeBarTop)
-                val finalBmp = stitched
-                handler.postAtFrontOfQueue {
-                    if (scrollSessionToken != session) {
-                        try { finalBmp.recycle() } catch (_: Exception) {}
-                        return@postAtFrontOfQueue
-                    }
-                    currentScreenshotToken++
-                    val token = currentScreenshotToken
-                    currentSavedUri = null
-                    // Open editor IMMEDIATELY with zero disk I/O contention!
-                    openCropEditor(finalBmp, saveToken = token)
+        val submitted = try {
+            if (!screenshotExecutor.isShutdown) {
+                screenshotExecutor.execute {
+                    var stitched: Bitmap? = null
+                    try {
+                        if (scrollSessionToken != session) return@execute
+                        stitched = stitchBitmaps(frames, cachedDeltas, cleanLastFrame, safeBarTop)
+                        val finalBmp = stitched
+                        handler.postAtFrontOfQueue {
+                            if (scrollSessionToken != session) {
+                                try { finalBmp.recycle() } catch (_: Exception) {}
+                                return@postAtFrontOfQueue
+                            }
+                            currentScreenshotToken++
+                            val token = currentScreenshotToken
+                            currentSavedUri = null
+                            // Open editor IMMEDIATELY with zero disk I/O contention!
+                            openCropEditor(finalBmp, saveToken = token)
 
-                    if (toastRes != 0) {
-                        handler.post {
-                            try { Toast.makeText(this@ThreeFingerAccessibilityService, getString(toastRes), Toast.LENGTH_SHORT).show() } catch (_: Exception) {}
-                        }
-                    }
-
-                    // Defer background Gallery auto-save by 250ms so CropScreenshotActivity gets 100% CPU/GPU
-                    // bandwidth for its first frame, and skip entirely if user already copied/saved/superseded it.
-                    handler.postDelayed({
-                        if (CropScreenshotActivity.isTokenSuperseded(token) || finalBmp.isRecycled) {
-                            return@postDelayed
-                        }
-                        markOwnScreenshotSave()
-                        executeSaveTask {
-                            var savedUri: Uri? = null
-                            try {
-                                if (!CropScreenshotActivity.isTokenSuperseded(token) && !finalBmp.isRecycled) {
-                                    savedUri = saveBitmapToGallery(finalBmp)
+                            if (toastRes != 0) {
+                                handler.post {
+                                    try { Toast.makeText(this@ThreeFingerAccessibilityService, getString(toastRes), Toast.LENGTH_SHORT).show() } catch (_: Exception) {}
                                 }
-                                if (savedUri != null) {
-                                    val kept = CropScreenshotActivity.onBackgroundSaveCompleted(token, savedUri)
-                                    if (!kept) {
-                                        try { contentResolver.delete(savedUri, null, null) } catch (_: Exception) {}
-                                    } else {
-                                        handler.post {
-                                            if (currentScreenshotToken == token) {
-                                                currentSavedUri = savedUri
+                            }
+
+                            // Defer background Gallery auto-save by 250ms so CropScreenshotActivity gets 100% CPU/GPU
+                            // bandwidth for its first frame, and skip entirely if user already copied/saved/superseded it.
+                            handler.postDelayed({
+                                if (CropScreenshotActivity.isTokenSuperseded(token) || finalBmp.isRecycled) {
+                                    return@postDelayed
+                                }
+                                markOwnScreenshotSave()
+                                executeSaveTask {
+                                    var savedUri: Uri? = null
+                                    try {
+                                        if (!CropScreenshotActivity.isTokenSuperseded(token) && !finalBmp.isRecycled) {
+                                            savedUri = saveBitmapToGallery(finalBmp)
+                                        }
+                                        if (savedUri != null) {
+                                            val kept = CropScreenshotActivity.onBackgroundSaveCompleted(token, savedUri)
+                                            if (!kept) {
+                                                try { contentResolver.delete(savedUri, null, null) } catch (_: Exception) {}
+                                            } else {
+                                                handler.post {
+                                                    if (currentScreenshotToken == token) {
+                                                        currentSavedUri = savedUri
+                                                    }
+                                                }
                                             }
                                         }
+                                    } catch (t: Throwable) {
+                                        Log.e(TAG, "Error auto-saving stitched scroll screenshot", t)
+                                    } finally {
+                                        finishOwnScreenshotSave(2000L)
                                     }
                                 }
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Error auto-saving stitched scroll screenshot", e)
-                            } finally {
-                                finishOwnScreenshotSave(2000L)
+                            }, 250L)
+                        }
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "Error stitching scroll screenshots", t)
+                        val fallback = if (scrollSessionToken == session && frames.isNotEmpty()) {
+                            try { frames[0].copy(Bitmap.Config.ARGB_8888, true) } catch (_: Throwable) { null }
+                        } else null
+                        handler.postAtFrontOfQueue {
+                            if (scrollSessionToken == session) {
+                                fallback?.let { openCropEditor(it) }
+                            } else {
+                                try { fallback?.recycle() } catch (_: Exception) {}
                             }
                         }
-                    }, 250L)
-                }
-            } catch (t: Throwable) {
-                Log.e(TAG, "Error stitching scroll screenshots", t)
-                val fallback = if (scrollSessionToken == session && frames.isNotEmpty()) {
-                    try { frames[0].copy(Bitmap.Config.ARGB_8888, true) } catch (_: Throwable) { null }
-                } else null
-                handler.postAtFrontOfQueue {
-                    if (scrollSessionToken == session) {
-                        fallback?.let { openCropEditor(it) }
-                    } else {
-                        try { fallback?.recycle() } catch (_: Exception) {}
+                    } finally {
+                        // Free memory by recycling individual scrolled frame bitmaps EXCEPT the one passed to editor
+                        for (f in frames) {
+                            if (f !== stitched) {
+                                try { f.recycle() } catch (_: Exception) {}
+                            }
+                        }
                     }
                 }
-            } finally {
-                // Free memory by recycling individual scrolled frame bitmaps EXCEPT the one passed to editor
-                for (f in frames) {
-                    if (f !== stitched) {
-                        try { f.recycle() } catch (_: Exception) {}
-                    }
-                }
+                true
+            } else {
+                false
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed submitting scroll stitch job", t)
+            false
+        }
+        if (!submitted) {
+            for (f in frames) {
+                try { if (!f.isRecycled) f.recycle() } catch (_: Throwable) {}
             }
         }
     }
@@ -5448,7 +5599,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                     event.recycle()
                                 }
                             }
-                        } catch (_: Exception) {}
+                        } catch (_: Throwable) {}
                         return true
                     }
                     if (code == 2) { // TRANSACTION_onNotifyGestureDetected
@@ -5475,7 +5626,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                     handler.postAtFrontOfQueue { doScreenshot("3-Finger Native Slide") }
                                 }
                             }
-                        } catch (_: Exception) {}
+                        } catch (_: Throwable) {}
                         return true
                     }
                     return super.onTransact(code, data, reply, flags)
@@ -5561,7 +5712,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     pilferTranPointers(listenerBinder, txCode)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun pilferTranPointers(listenerBinder: android.os.Binder, txCode: Int) {
@@ -5812,54 +5963,64 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     override fun onGesture(gestureEvent: AccessibilityGestureEvent): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val gestureId = gestureEvent.gestureId
-            Log.w(TAG, "Multi-finger gesture detected: $gestureId")
-            if (isScrollCapturing) return false
-            if (gestureId == GESTURE_3_FINGER_SWIPE_UP && ThreeFingerPreferences.smartLensSwipeUpEnabled) {
-                val now = SystemClock.uptimeMillis()
-                if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
-                    lastShotTime = now
-                    triggerSmartScreenLens("3-Finger Up Gesture")
-                    return true
-                }
-            } else if (gestureId == GESTURE_3_FINGER_SWIPE_DOWN ||
-                gestureId == GESTURE_3_FINGER_SINGLE_TAP ||
-                gestureId == GESTURE_3_FINGER_DOUBLE_TAP) {
-                val now = SystemClock.uptimeMillis()
-                if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
-                    lastShotTime = now
-                    doScreenshot("3-Finger Gesture ($gestureId)")
-                    return true
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val gestureId = gestureEvent.gestureId
+                Log.w(TAG, "Multi-finger gesture detected: $gestureId")
+                if (isScrollCapturing) return false
+                if (gestureId == GESTURE_3_FINGER_SWIPE_UP && ThreeFingerPreferences.smartLensSwipeUpEnabled) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
+                        lastShotTime = now
+                        triggerSmartScreenLens("3-Finger Up Gesture")
+                        return true
+                    }
+                } else if (gestureId == GESTURE_3_FINGER_SWIPE_DOWN ||
+                    gestureId == GESTURE_3_FINGER_SINGLE_TAP ||
+                    gestureId == GESTURE_3_FINGER_DOUBLE_TAP) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
+                        lastShotTime = now
+                        doScreenshot("3-Finger Gesture ($gestureId)")
+                        return true
+                    }
                 }
             }
+            super.onGesture(gestureEvent)
+        } catch (t: Throwable) {
+            Log.e(TAG, "onGesture(AccessibilityGestureEvent) failed", t)
+            false
         }
-        return super.onGesture(gestureEvent)
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     @Deprecated("Deprecated in Java", ReplaceWith("onGesture(gestureEvent)"))
     override fun onGesture(gestureId: Int): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (isScrollCapturing) return false
-            if (gestureId == GESTURE_3_FINGER_SWIPE_UP && ThreeFingerPreferences.smartLensSwipeUpEnabled) {
-                val now = SystemClock.uptimeMillis()
-                if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
-                    lastShotTime = now
-                    triggerSmartScreenLens("3-Finger Up Gesture")
-                    return true
-                }
-            } else if (gestureId == GESTURE_3_FINGER_SWIPE_DOWN ||
-                gestureId == GESTURE_3_FINGER_SINGLE_TAP) {
-                val now = SystemClock.uptimeMillis()
-                if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
-                    lastShotTime = now
-                    doScreenshot("3-Finger Gesture ($gestureId)")
-                    return true
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (isScrollCapturing) return false
+                if (gestureId == GESTURE_3_FINGER_SWIPE_UP && ThreeFingerPreferences.smartLensSwipeUpEnabled) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
+                        lastShotTime = now
+                        triggerSmartScreenLens("3-Finger Up Gesture")
+                        return true
+                    }
+                } else if (gestureId == GESTURE_3_FINGER_SWIPE_DOWN ||
+                    gestureId == GESTURE_3_FINGER_SINGLE_TAP) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastShotTime > COOLDOWN_MS && !isInstaPayPaused) {
+                        lastShotTime = now
+                        doScreenshot("3-Finger Gesture ($gestureId)")
+                        return true
+                    }
                 }
             }
+            super.onGesture(gestureId)
+        } catch (t: Throwable) {
+            Log.e(TAG, "onGesture(Int) failed", t)
+            false
         }
-        return super.onGesture(gestureId)
     }
 
     // ════════════════════════════════════════════════════════════════

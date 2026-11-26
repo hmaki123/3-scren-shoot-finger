@@ -68,6 +68,7 @@
     </queries>
 
     <application
+        android:name=".ThreeFingerApplication"
         android:allowBackup="false"
         android:icon="@drawable/ic_app_launcher"
         android:label="@string/app_name"
@@ -160,7 +161,11 @@
             android:name=".SecretCameraService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="camera|microphone" />
+            android:foregroundServiceType="camera|microphone|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-triggered lockscreen video recording and safe foreground shutdown fallback" />
+        </service>
 
         <!-- Region screen recorder service with internal audio (isolated process for zero touch lag) -->
         <service
@@ -168,7 +173,11 @@
             android:process=":recorder"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="mediaProjection|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-initiated screen recording and safe foreground shutdown fallback" />
+        </service>
 
         <!-- Automatic Watchdog: restores accessibility when InstaPay closes -->
         <service

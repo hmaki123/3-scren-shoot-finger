@@ -462,8 +462,8 @@ class CropScreenshotActivity : AppCompatActivity() {
                     if (cropped != null) {
                         clipResult = writeClipboardCacheJpeg(appContext, cropped)
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error copying edited screenshot to clipboard", e)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Error copying edited screenshot to clipboard", t)
                 } finally {
                     if (cropped != null && cropped !== snapshot.source && !cropped.isRecycled) {
                         try { cropped.recycle() } catch (_: Exception) {}
@@ -480,8 +480,8 @@ class CropScreenshotActivity : AppCompatActivity() {
                                 cm.setPrimaryClip(ClipData.newUri(appContext.contentResolver, "Screenshot", finalUri))
                                 copiedOk = true
                             }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "ClipboardManager.setPrimaryClip failed in editor", e)
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "ClipboardManager.setPrimaryClip failed in editor", t)
                         }
                     }
                     if (copiedOk) {
@@ -545,8 +545,8 @@ class CropScreenshotActivity : AppCompatActivity() {
                             }
                         }
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error saving cropped screenshot", e)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Error saving cropped screenshot", t)
                 } finally {
                     ThreeFingerAccessibilityService.finishOwnScreenshotSave(2000L)
                     if (cropped != null && cropped !== snapshot.source && !cropped.isRecycled) {
@@ -611,8 +611,8 @@ class CropScreenshotActivity : AppCompatActivity() {
                             shareUri = writeShareCacheFile(appContext, cropped)
                         }
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error preparing screenshot for sharing", e)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Error preparing screenshot for sharing", t)
                 } finally {
                     ThreeFingerAccessibilityService.finishOwnScreenshotSave(2000L)
                     if (cropped != null && cropped !== snapshot.source && !cropped.isRecycled) {
@@ -672,8 +672,8 @@ class CropScreenshotActivity : AppCompatActivity() {
             }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             uri to file.name
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed writing clipboard JPEG file", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed writing clipboard JPEG file", t)
             null
         }
     }
@@ -704,8 +704,8 @@ class CropScreenshotActivity : AppCompatActivity() {
                 return null
             }
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed writing fallback share file", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed writing fallback share file", t)
             null
         }
     }
@@ -744,9 +744,9 @@ class CropScreenshotActivity : AppCompatActivity() {
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
                 context.contentResolver.update(uri, values, null, null)
             }
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
-            throw e
+            throw t
         }
 
         ThreeFingerAccessibilityService.markOwnScreenshotSave()

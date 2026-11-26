@@ -180,7 +180,9 @@ class ScreenRecorderService : Service() {
                     // Already running or stopping: never overwrite stoppingStartId with a dropped start!
                     if (curState == STATE_STOPPING) {
                         // Satisfy startForegroundService() contract if needed without disturbing active shutdown
-                        startForegroundNotification()
+                        if (!startForegroundNotification()) {
+                            tryStartForegroundForEarlyExit()
+                        }
                         broadcastRecordingFinished()
                     }
                     return START_NOT_STICKY
@@ -204,13 +206,17 @@ class ScreenRecorderService : Service() {
 
                 if (resultCode != Activity.RESULT_OK || resultData == null || screenW < 64 || screenH < 64 || dpi <= 0) {
                     Log.e(TAG, "Invalid MediaProjection parameters (code=$resultCode, ${screenW}x${screenH}@$dpi)")
-                    if (fgStarted) stopForegroundCompat()
+                    val satisfiedFg = fgStarted || tryStartForegroundForEarlyExit()
+                    if (satisfiedFg) stopForegroundCompat()
                     notifyFinishedAndStopSelf(startId)
                     return START_NOT_STICKY
                 }
 
                 if (!fgStarted) {
                     Log.e(TAG, "Failed entering foreground MediaProjection state; aborting cleanly")
+                    if (tryStartForegroundForEarlyExit()) {
+                        stopForegroundCompat()
+                    }
                     notifyFinishedAndStopSelf(startId)
                     return START_NOT_STICKY
                 }
@@ -251,7 +257,7 @@ class ScreenRecorderService : Service() {
             }
             else -> {
                 if (serviceState.get() == STATE_IDLE) {
-                    if (startForegroundNotification()) {
+                    if (startForegroundNotification() || tryStartForegroundForEarlyExit()) {
                         stopForegroundCompat()
                     }
                     stopSelf(startId)
@@ -328,14 +334,14 @@ class ScreenRecorderService : Service() {
         nm?.createNotificationChannel(channel)
     }
 
-    private fun startForegroundNotification(): Boolean {
+    private fun buildRecordingNotification(): Notification {
         val stopIntent = Intent(this, ScreenRecorderService::class.java).apply { action = ACTION_STOP }
         val cancelIntent = Intent(this, ScreenRecorderService::class.java).apply { action = ACTION_CANCEL }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val stopPending = PendingIntent.getService(this, 101, stopIntent, flags)
         val cancelPending = PendingIntent.getService(this, 102, cancelIntent, flags)
 
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.notif_screen_rec_title))
             .setContentText(getString(R.string.notif_screen_rec_text))
             .setSmallIcon(R.drawable.ic_tile_screenshot)
@@ -347,7 +353,10 @@ class ScreenRecorderService : Service() {
             .setShowWhen(true)
             .setUsesChronometer(true)
             .build()
+    }
 
+    private fun startForegroundNotification(): Boolean {
+        val notification = buildRecordingNotification()
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -359,8 +368,28 @@ class ScreenRecorderService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             true
-        } catch (e: Exception) {
-            Log.e(TAG, "startForeground(MEDIA_PROJECTION) failed", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "startForeground(MEDIA_PROJECTION) failed", t)
+            false
+        }
+    }
+
+    private fun tryStartForegroundForEarlyExit(): Boolean {
+        return try {
+            val notification = buildRecordingNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, 0)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (_: Throwable) {
             false
         }
     }
@@ -1063,8 +1092,8 @@ class ScreenRecorderService : Service() {
                         if (isEos) break
                     }
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "drainVideoEncoder loop exit: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "drainVideoEncoder loop exit: ${t.message}")
                 break
             }
         }
@@ -1180,8 +1209,8 @@ class ScreenRecorderService : Service() {
                 encoder.queueInputBuffer(eosInIdx, 0, 0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             }
             drainAudioOutput(endOfStream = true)
-        } catch (e: Exception) {
-            Log.w(TAG, "captureAndEncodeInternalAudio exit: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "captureAndEncodeInternalAudio exit: ${t.message}")
         }
     }
 

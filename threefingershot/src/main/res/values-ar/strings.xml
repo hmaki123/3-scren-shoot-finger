@@ -245,4 +245,10 @@
     <string name="lens_feat_entities">✦ أسعار ج.م وأرقام وواتساب</string>
     <string name="lens_feat_offline">✦ أونلاين طلقة + أوفلاين</string>
     <string name="lens_btn_launch_now">جرّب العدسة الذكية الآن</string>
+
+    <!-- Crash Diagnostics Banner (hidden unless a crash occurred) -->
+    <string name="crash_banner_title">تم تسجيل سبب آخر توقف</string>
+    <string name="crash_banner_copy">نسخ التقرير</string>
+    <string name="crash_banner_dismiss">إخفاء</string>
+    <string name="toast_crash_copied">تم نسخ تفاصيل التوقف</string>
 </resources>

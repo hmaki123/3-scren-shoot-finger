@@ -42,6 +42,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvUpdateTitle: TextView
     private lateinit var tvUpdateSubtitle: TextView
     private lateinit var btnUpdateNow: TextView
+    private lateinit var cardCrashBanner: View
+    private lateinit var tvCrashSummary: TextView
+    private lateinit var btnCopyCrash: TextView
+    private lateinit var btnDismissCrash: TextView
     private lateinit var btnPrimaryAction: AppCompatButton
 
     private lateinit var rowSetupAccessibility: View
@@ -84,6 +88,7 @@ class MainActivity : AppCompatActivity() {
     private var usageDialog: AlertDialog? = null
     private var adbDialog: AlertDialog? = null
     private var pendingUpdateInfo: AppUpdateHelper.UpdateInfo? = null
+    private var activeCrashReport: CrashDiagnosticsHelper.CrashReport? = null
 
     private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
         uiHandler.post {
@@ -159,6 +164,10 @@ class MainActivity : AppCompatActivity() {
         tvUpdateTitle = findViewById(R.id.tvUpdateTitle)
         tvUpdateSubtitle = findViewById(R.id.tvUpdateSubtitle)
         btnUpdateNow = findViewById(R.id.btnUpdateNow)
+        cardCrashBanner = findViewById(R.id.cardCrashBanner)
+        tvCrashSummary = findViewById(R.id.tvCrashSummary)
+        btnCopyCrash = findViewById(R.id.btnCopyCrash)
+        btnDismissCrash = findViewById(R.id.btnDismissCrash)
         btnPrimaryAction = findViewById(R.id.btnPrimaryAction)
 
         rowSetupAccessibility = findViewById(R.id.rowSetupAccessibility)
@@ -207,6 +216,8 @@ class MainActivity : AppCompatActivity() {
 
         cardUpdateBanner.setOnClickListener { startInAppUpdate() }
         btnUpdateNow.setOnClickListener { startInAppUpdate() }
+        btnCopyCrash.setOnClickListener { copyActiveCrashReport() }
+        btnDismissCrash.setOnClickListener { dismissActiveCrashReport() }
         btnPrimaryAction.setOnClickListener { handlePrimaryActionClick() }
         rowSetupAccessibility.setOnClickListener { enableAccessibilityService() }
         rowSetupUsage.setOnClickListener { openUsageAccessSettings() }
@@ -332,10 +343,51 @@ class MainActivity : AppCompatActivity() {
             uiHandler.postDelayed({ updateStatus() }, 500L)
         }
         updateStatus()
+        refreshCrashDiagnosticsBanner()
         AppUpdateHelper.resumePendingInstallIfReady(this)
         refreshAvailableUpdate(force = false, showUpToDateToast = false)
         if (!maybeAutoSetupViaShizuku()) {
             maybePromptUsageAccess()
+        }
+    }
+
+    private fun refreshCrashDiagnosticsBanner() {
+        val appCtx = applicationContext
+        Thread {
+            val report = CrashDiagnosticsHelper.getUnacknowledgedReport(appCtx)
+            uiHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                activeCrashReport = report
+                if (report != null) {
+                    tvCrashSummary.text = report.summary
+                    cardCrashBanner.visibility = View.VISIBLE
+                } else {
+                    cardCrashBanner.visibility = View.GONE
+                }
+            }
+        }.apply {
+            name = "CrashDiagCheck"
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun copyActiveCrashReport() {
+        val report = activeCrashReport ?: return
+        try {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("3-Finger Shot Crash Report", report.details))
+            HapticFeedbackHelper.playLightCopyHaptic(this)
+            Toast.makeText(this, getString(R.string.toast_crash_copied), Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {}
+    }
+
+    private fun dismissActiveCrashReport() {
+        val report = activeCrashReport
+        activeCrashReport = null
+        cardCrashBanner.visibility = View.GONE
+        if (report != null) {
+            CrashDiagnosticsHelper.dismissReport(this, report.timestampMs)
         }
     }
 

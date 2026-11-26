@@ -282,27 +282,29 @@ class SmartLensController(
                 captureExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
-                        val hwBuffer = result.hardwareBuffer
                         var framePath: String? = null
                         var bmpW = 0
                         var bmpH = 0
                         try {
-                            val hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, result.colorSpace)
-                            val software = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
-                            hwBmp?.recycle()
-                            if (software != null) {
-                                try {
-                                    bmpW = software.width
-                                    bmpH = software.height
-                                    framePath = writeRawFrameToCache(software)
-                                } finally {
-                                    software.recycle()
+                            val hwBuffer = result.hardwareBuffer
+                            try {
+                                val hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, result.colorSpace)
+                                val software = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
+                                try { hwBmp?.recycle() } catch (_: Throwable) {}
+                                if (software != null) {
+                                    try {
+                                        bmpW = software.width
+                                        bmpH = software.height
+                                        framePath = writeRawFrameToCache(software)
+                                    } finally {
+                                        try { software.recycle() } catch (_: Throwable) {}
+                                    }
                                 }
+                            } finally {
+                                try { hwBuffer.close() } catch (_: Throwable) {}
                             }
                         } catch (t: Throwable) {
                             Log.e(TAG, "HardwareBuffer copy/write failed", t)
-                        } finally {
-                            try { hwBuffer.close() } catch (_: Throwable) {}
                         }
 
                         try { hintsLatch.await(240L, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Throwable) {}

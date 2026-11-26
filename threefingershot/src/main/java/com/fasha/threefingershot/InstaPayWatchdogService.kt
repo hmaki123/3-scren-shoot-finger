@@ -29,17 +29,17 @@ import android.util.Log
  */
 class WatchdogHeartbeatReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (!AccessibilityHelper.isWatchdogActive(context) ||
-            AccessibilityHelper.isUserManuallyDisabled(context)
-        ) {
-            return
-        }
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        if (pm != null && !pm.isInteractive) {
-            return
-        }
-
         try {
+            if (!AccessibilityHelper.isWatchdogActive(context) ||
+                AccessibilityHelper.isUserManuallyDisabled(context)
+            ) {
+                return
+            }
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null && !pm.isInteractive) {
+                return
+            }
+
             val svcIntent = Intent(context, InstaPayWatchdogService::class.java).apply {
                 action = InstaPayWatchdogService.ACTION_HEARTBEAT_TICK
             }
@@ -48,8 +48,8 @@ class WatchdogHeartbeatReceiver : BroadcastReceiver() {
             } else {
                 context.startService(svcIntent)
             }
-        } catch (e: Exception) {
-            Log.w("InstaPayWatchdog", "Heartbeat FGS revival skipped/denied: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w("InstaPayWatchdog", "Heartbeat FGS revival skipped/denied: ${t.message}")
         }
     }
 }
@@ -172,12 +172,11 @@ class InstaPayWatchdogService : Service() {
         super.onCreate()
         Log.w(TAG, "InstaPayWatchdog (:watchdog) onCreate")
         ensurePoller()
-        if (!startForegroundNotification(hasUsageAccess = AccessibilityHelper.hasUsageStatsPermission(this))) {
-            Log.e(TAG, "Unable to enter foreground in onCreate; stopping cleanly")
-            stopSelf()
-            return
+        // Attempt immediate foreground entry; if it fails here, let onStartCommand retry cleanly
+        // rather than calling stopSelf() before startForeground() is attempted in onStartCommand.
+        if (startForegroundNotification(hasUsageAccess = AccessibilityHelper.hasUsageStatsPermission(this))) {
+            registerWatchdogReceivers()
         }
-        registerWatchdogReceivers()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -195,6 +194,9 @@ class InstaPayWatchdogService : Service() {
                 Log.e(TAG, "Unable to enter foreground in onStartCommand; stopping cleanly")
                 cleanupAndStop()
                 return START_NOT_STICKY
+            }
+            if (!receiversRegistered) {
+                registerWatchdogReceivers()
             }
         }
 
@@ -265,7 +267,20 @@ class InstaPayWatchdogService : Service() {
         }
 
         // Sticky restart (intent == null) or ACTION_HEARTBEAT_TICK
-        if (isRestoring || isCleaningUp) return START_NOT_STICKY
+        if (isCleaningUp) {
+            isForegroundStarted = false
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(true)
+                }
+            } catch (_: Throwable) {}
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (isRestoring) return START_NOT_STICKY
 
         val watchActive = AccessibilityHelper.isWatchdogActive(this)
         if (!watchActive || AccessibilityHelper.isUserManuallyDisabled(this)) {

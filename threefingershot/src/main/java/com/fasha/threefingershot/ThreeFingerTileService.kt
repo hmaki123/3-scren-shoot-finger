@@ -26,29 +26,33 @@ class ThreeFingerTileService : TileService() {
 
         // Run UsageStats / auto-restore check strictly off the Main Thread
         val appCtx = applicationContext
-        bgExecutor.execute {
-            try {
-                val watchActive = AccessibilityHelper.isWatchdogActive(appCtx)
-                val bound = AccessibilityHelper.isServiceBound(appCtx)
-                if (!bound) {
-                    if (watchActive) {
-                        val intent = Intent(appCtx, InstaPayWatchdogService::class.java).apply {
-                            action = InstaPayWatchdogService.ACTION_HEARTBEAT_TICK
+        try {
+            if (!bgExecutor.isShutdown) {
+                bgExecutor.execute {
+                    try {
+                        val watchActive = AccessibilityHelper.isWatchdogActive(appCtx)
+                        val bound = AccessibilityHelper.isServiceBound(appCtx)
+                        if (!bound) {
+                            if (watchActive) {
+                                val intent = Intent(appCtx, InstaPayWatchdogService::class.java).apply {
+                                    action = InstaPayWatchdogService.ACTION_HEARTBEAT_TICK
+                                }
+                                try {
+                                    appCtx.startForegroundService(intent)
+                                } catch (_: Throwable) {}
+                            } else if (!AccessibilityHelper.isUserManuallyDisabled(appCtx) &&
+                                !AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx) &&
+                                AccessibilityHelper.hasSecureSettingsPermission(appCtx) &&
+                                !AccessibilityHelper.isServiceInSecureSettings(appCtx)
+                            ) {
+                                AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
+                                handler.post { updateTileState() }
+                            }
                         }
-                        try {
-                            appCtx.startForegroundService(intent)
-                        } catch (_: Exception) {}
-                    } else if (!AccessibilityHelper.isUserManuallyDisabled(appCtx) &&
-                        !AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx) &&
-                        AccessibilityHelper.hasSecureSettingsPermission(appCtx) &&
-                        !AccessibilityHelper.isServiceInSecureSettings(appCtx)
-                    ) {
-                        AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
-                        handler.post { updateTileState() }
-                    }
+                    } catch (_: Throwable) {}
                 }
-            } catch (_: Throwable) {}
-        }
+            }
+        } catch (_: Throwable) {}
     }
 
     override fun onStopListening() {

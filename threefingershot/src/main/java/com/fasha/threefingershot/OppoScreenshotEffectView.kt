@@ -1,6 +1,7 @@
 package com.fasha.threefingershot
 
 import android.content.Context
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -10,6 +11,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.drawable.BitmapDrawable
+import android.os.Build
 import android.view.View
 import kotlin.math.PI
 import kotlin.math.abs
@@ -502,6 +505,9 @@ internal class OppoScreenshotEffectView(
     private val obsidianFrameG = 0x0D
     private val obsidianFrameB = 0x0C
 
+    @Volatile
+    private var softwareFallbackBitmap: Bitmap? = null
+
     fun setProgress(p: Float) {
         progress = p.coerceIn(0f, 1f)
         invalidate()
@@ -510,6 +516,20 @@ internal class OppoScreenshotEffectView(
     fun release() {
         frameBitmap = null
         onFirstDraw = null
+        val sw = softwareFallbackBitmap
+        softwareFallbackBitmap = null
+        if (sw != null && !sw.isRecycled) {
+            try { sw.recycle() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun resolveSoftwareFallback(source: Bitmap): Bitmap? {
+        softwareFallbackBitmap?.takeIf { !it.isRecycled }?.let { return it }
+        return try {
+            source.copy(Bitmap.Config.ARGB_8888, false)?.also { softwareFallbackBitmap = it }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -668,34 +688,116 @@ internal class OppoScreenshotEffectView(
         )
 
         val saveCount = canvas.save()
-        canvas.clipPath(innerClipPath)
-        canvas.drawBitmap(bmp, bitmapMatrix, bitmapPaint)
+        try {
+            canvas.clipPath(innerClipPath)
+            val isHardwareBmp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                bmp.config == Bitmap.Config.HARDWARE
+            val drawBmp = if (!canvas.isHardwareAccelerated && isHardwareBmp) {
+                resolveSoftwareFallback(bmp)
+            } else {
+                bmp
+            }
+            if (drawBmp != null && !drawBmp.isRecycled) {
+                try {
+                    canvas.drawBitmap(drawBmp, bitmapMatrix, bitmapPaint)
+                } catch (_: Throwable) {
+                    if (drawBmp === bmp && isHardwareBmp) {
+                        val fallback = resolveSoftwareFallback(bmp)
+                        if (fallback != null && !fallback.isRecycled) {
+                            try {
+                                canvas.drawBitmap(fallback, bitmapMatrix, bitmapPaint)
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            }
 
-        // 6. Clean OPPO camera-shutter flash veil inside the photo
-        if (state.shutterFlashAlpha > 0) {
-            flashPaint.alpha = state.shutterFlashAlpha
-            canvas.drawRect(innerRect, flashPaint)
+            // 6. Clean OPPO camera-shutter flash veil inside the photo
+            if (state.shutterFlashAlpha > 0) {
+                flashPaint.alpha = state.shutterFlashAlpha
+                canvas.drawRect(innerRect, flashPaint)
+            }
+
+            // 7. Delicate diagonal glossy glass sheen sweeping across the shrinking screenshot
+            if (state.sheenAlpha > 0) {
+                val tx = OppoScreenshotAnimationMath.lerp(
+                    innerRect.left - 180f * density,
+                    innerRect.right,
+                    state.sheenSlide
+                )
+                val ty = OppoScreenshotAnimationMath.lerp(
+                    innerRect.top - 90f * density,
+                    innerRect.bottom,
+                    state.sheenSlide
+                )
+                sheenMatrix.reset()
+                sheenMatrix.setTranslate(tx, ty)
+                sheenShader.setLocalMatrix(sheenMatrix)
+                sheenPaint.alpha = state.sheenAlpha
+                canvas.drawRect(innerRect, sheenPaint)
+            }
+        } finally {
+            canvas.restoreToCount(saveCount)
         }
-
-        // 7. Delicate diagonal glossy glass sheen sweeping across the shrinking screenshot
-        if (state.sheenAlpha > 0) {
-            val tx = OppoScreenshotAnimationMath.lerp(
-                innerRect.left - 180f * density,
-                innerRect.right,
-                state.sheenSlide
-            )
-            val ty = OppoScreenshotAnimationMath.lerp(
-                innerRect.top - 90f * density,
-                innerRect.bottom,
-                state.sheenSlide
-            )
-            sheenMatrix.reset()
-            sheenMatrix.setTranslate(tx, ty)
-            sheenShader.setLocalMatrix(sheenMatrix)
-            sheenPaint.alpha = state.sheenAlpha
-            canvas.drawRect(innerRect, sheenPaint)
-        }
-
-        canvas.restoreToCount(saveCount)
     }
 }
+
+/**
+ * Drop-in [BitmapDrawable] wrapper that renders zero-copy GPU [Bitmap.Config.HARDWARE] bitmaps
+ * at full speed on hardware-accelerated canvases while safely falling back to an ARGB_8888 copy
+ * if Android or an OEM falls back to software rendering on a service overlay window.
+ */
+internal class HardwareSafeBitmapDrawable(
+    private val res: Resources,
+    bitmap: Bitmap
+) : BitmapDrawable(res, bitmap) {
+
+    @Volatile
+    private var softwareFallback: BitmapDrawable? = null
+
+    override fun draw(canvas: Canvas) {
+        val bmp = bitmap ?: return
+        if (bmp.isRecycled) return
+        val isHardwareBmp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            bmp.config == Bitmap.Config.HARDWARE
+        if (canvas.isHardwareAccelerated || !isHardwareBmp) {
+            try {
+                super.draw(canvas)
+                return
+            } catch (_: Throwable) {
+                if (!isHardwareBmp) return
+            }
+        }
+        val fallback = getOrCreateSoftwareFallback(bmp) ?: return
+        fallback.bounds = bounds
+        fallback.alpha = alpha
+        fallback.colorFilter = colorFilter
+        fallback.gravity = gravity
+        try {
+            fallback.draw(canvas)
+        } catch (_: Throwable) {}
+    }
+
+    private fun getOrCreateSoftwareFallback(source: Bitmap): BitmapDrawable? {
+        softwareFallback?.let { existing ->
+            val fbBmp = existing.bitmap
+            if (fbBmp != null && !fbBmp.isRecycled) return existing
+        }
+        val copied = try {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        return BitmapDrawable(res, copied).also { softwareFallback = it }
+    }
+
+    fun releaseFallback() {
+        val fb = softwareFallback
+        softwareFallback = null
+        val fbBmp = fb?.bitmap
+        if (fbBmp != null && !fbBmp.isRecycled) {
+            try { fbBmp.recycle() } catch (_: Throwable) {}
+        }
+    }
+}
+
