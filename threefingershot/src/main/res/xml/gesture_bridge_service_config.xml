@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:canRetrieveWindowContent="false"
+    android:canRequestTouchExplorationMode="false"
+    android:canRequestFilterKeyEvents="false"
+    android:canPerformGestures="true"
+    android:canTakeScreenshot="false"
+    android:description="@string/gesture_bridge_description"
+    android:summary="@string/gesture_bridge_summary"
+    android:notificationTimeout="100" />

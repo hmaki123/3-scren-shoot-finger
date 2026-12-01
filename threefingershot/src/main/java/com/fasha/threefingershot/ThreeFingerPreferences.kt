@@ -2,15 +2,23 @@ package com.fasha.threefingershot
 
 import android.content.Context
 import android.content.Intent
-import androidx.appcompat.app.AppCompatDelegate
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.Properties
 
 /**
- * Zero-overhead user preferences with volatile in-memory caching for `:main` hot paths
- * (0 disk reads during touch, swipe, or volume-key events!).
+ * Zero-overhead, 100% cross-process consistent user preferences.
+ *
+ * Uses volatile in-memory caching for `:main` hot paths (0 disk reads during touch, swipe,
+ * or volume-key events!) backed by an atomic Properties file in `filesDir` (with one-time
+ * automatic migration from legacy SharedPreferences) so `:settings` (MainActivity) and `:main`
+ * (ThreeFingerAccessibilityService) NEVER suffer from Android's per-process SharedPreferences cache staleness.
  */
 object ThreeFingerPreferences {
 
     const val PREFS_NAME = "fasha_user_settings"
+    private const val PROPS_FILE_NAME = "fasha_user_settings.properties"
     const val ACTION_SETTINGS_CHANGED = "com.fasha.threefingershot.ACTION_SETTINGS_CHANGED"
 
     private const val KEY_SMART_LENS_SWIPE_UP = "smart_lens_swipe_up_enabled"
@@ -19,26 +27,20 @@ object ThreeFingerPreferences {
     private const val KEY_SECRET_VIB_QUIET = "secret_camera_vib_quiet"
     private const val KEY_SHUTTER_SOUND = "shutter_sound_enabled"
     private const val KEY_PREVIEW_DURATION_MS = "preview_duration_ms"
-    private const val KEY_THEME_MODE = "app_theme_mode"
+    private const val KEY_LIGHT_THEME = "app_light_theme"
+    private const val KEY_APP_LANGUAGE = "app_language_code"
 
     const val DEFAULT_PREVIEW_DURATION_MS = 4000L
 
-    /** Follow phone's system Light/Dark setting (default). */
-    const val THEME_SYSTEM = 0
-    /** Force crisp Light Mode. */
-    const val THEME_LIGHT = 1
-    /** Force Obsidian Dark Mode. */
-    const val THEME_DARK = 2
+    private val diskLock = Any()
 
     @Volatile private var loaded = false
     @Volatile var smartLensSwipeUpEnabled: Boolean = true
         private set
-    @Volatile var volumeShortcutEnabled: Boolean = true
+    // Default OFF for 0ms native volume keys & zero permanent AccessibilityInputFilter overhead!
+    @Volatile var volumeShortcutEnabled: Boolean = false
         private set
-    /**
-     * Disabled by default so idle phones enter Deep Sleep / Deep Doze normally overnight
-     * without holding a silent AudioTrack/MediaSession wakelock unless the user opts in.
-     */
+    // Default OFF to avoid accidental lockscreen recordings & fake screen-off MediaSession conflicts!
     @Volatile var secretCameraEnabled: Boolean = false
         private set
     @Volatile var secretVibrationQuiet: Boolean = false
@@ -47,8 +49,32 @@ object ThreeFingerPreferences {
         private set
     @Volatile var previewDurationMs: Long = DEFAULT_PREVIEW_DURATION_MS
         private set
-    @Volatile var themeMode: Int = THEME_SYSTEM
+    @Volatile var isLightTheme: Boolean = false
         private set
+    /** Empty string = follow device locale; "ar" = Arabic; "en" = English. */
+    @Volatile var appLanguage: String = ""
+        private set
+
+    fun isArabicUi(context: Context): Boolean {
+        ensureLoaded(context)
+        val lang = appLanguage
+        return when {
+            lang.equals("ar", ignoreCase = true) -> true
+            lang.equals("en", ignoreCase = true) -> false
+            else -> java.util.Locale.getDefault().language.startsWith("ar", ignoreCase = true)
+        }
+    }
+
+    fun createLocalizedContext(base: Context): Context {
+        reloadFromDisk(base)
+        val lang = appLanguage
+        if (lang.isBlank()) return base
+        val locale = if (lang.equals("ar", ignoreCase = true)) java.util.Locale("ar") else java.util.Locale.ENGLISH
+        val cfg = android.content.res.Configuration(base.resources.configuration)
+        cfg.setLocale(locale)
+        cfg.setLayoutDirection(locale)
+        return base.createConfigurationContext(cfg)
+    }
 
     fun ensureLoaded(context: Context) {
         if (loaded) return
@@ -56,43 +82,89 @@ object ThreeFingerPreferences {
     }
 
     fun reloadFromDisk(context: Context) {
-        try {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            smartLensSwipeUpEnabled = prefs.getBoolean(KEY_SMART_LENS_SWIPE_UP, true)
-            volumeShortcutEnabled = prefs.getBoolean(KEY_VOLUME_SHORTCUT, true)
-            secretCameraEnabled = prefs.getBoolean(KEY_SECRET_CAMERA, false)
-            secretVibrationQuiet = prefs.getBoolean(KEY_SECRET_VIB_QUIET, false)
-            shutterSoundEnabled = prefs.getBoolean(KEY_SHUTTER_SOUND, true)
-            previewDurationMs = prefs.getLong(KEY_PREVIEW_DURATION_MS, DEFAULT_PREVIEW_DURATION_MS)
-                .coerceIn(2000L, 6000L)
-            themeMode = prefs.getInt(KEY_THEME_MODE, THEME_SYSTEM).coerceIn(THEME_SYSTEM, THEME_DARK)
-            loaded = true
-        } catch (_: Throwable) {}
+        synchronized(diskLock) {
+            try {
+                val appCtx = context.applicationContext
+                val propsFile = File(appCtx.filesDir, PROPS_FILE_NAME)
+                if (propsFile.exists()) {
+                    val props = Properties()
+                    FileInputStream(propsFile).use { props.load(it) }
+                    smartLensSwipeUpEnabled = props.getProperty(KEY_SMART_LENS_SWIPE_UP)?.toBooleanStrictOrNull() ?: true
+                    volumeShortcutEnabled = props.getProperty(KEY_VOLUME_SHORTCUT)?.toBooleanStrictOrNull() ?: false
+                    secretCameraEnabled = props.getProperty(KEY_SECRET_CAMERA)?.toBooleanStrictOrNull() ?: false
+                    secretVibrationQuiet = props.getProperty(KEY_SECRET_VIB_QUIET)?.toBooleanStrictOrNull() ?: false
+                    shutterSoundEnabled = props.getProperty(KEY_SHUTTER_SOUND)?.toBooleanStrictOrNull() ?: true
+                    previewDurationMs = (props.getProperty(KEY_PREVIEW_DURATION_MS)?.toLongOrNull() ?: DEFAULT_PREVIEW_DURATION_MS)
+                        .coerceIn(2000L, 6000L)
+                    isLightTheme = props.getProperty(KEY_LIGHT_THEME)?.toBooleanStrictOrNull() ?: false
+                    appLanguage = props.getProperty(KEY_APP_LANGUAGE) ?: ""
+                    loaded = true
+                    return
+                }
+
+                // One-time migration from legacy SharedPreferences
+                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                smartLensSwipeUpEnabled = prefs.getBoolean(KEY_SMART_LENS_SWIPE_UP, true)
+                volumeShortcutEnabled = prefs.getBoolean(KEY_VOLUME_SHORTCUT, false)
+                secretCameraEnabled = prefs.getBoolean(KEY_SECRET_CAMERA, false)
+                secretVibrationQuiet = prefs.getBoolean(KEY_SECRET_VIB_QUIET, false)
+                shutterSoundEnabled = prefs.getBoolean(KEY_SHUTTER_SOUND, true)
+                previewDurationMs = prefs.getLong(KEY_PREVIEW_DURATION_MS, DEFAULT_PREVIEW_DURATION_MS)
+                    .coerceIn(2000L, 6000L)
+                isLightTheme = prefs.getBoolean(KEY_LIGHT_THEME, false)
+                appLanguage = prefs.getString(KEY_APP_LANGUAGE, "") ?: ""
+                loaded = true
+                persistPropertiesLocked(appCtx)
+            } catch (_: Throwable) {}
+        }
     }
 
     fun setSmartLensSwipeUpEnabled(context: Context, enabled: Boolean) {
+        ensureLoaded(context)
         smartLensSwipeUpEnabled = enabled
-        saveBooleanAndNotify(context, KEY_SMART_LENS_SWIPE_UP, enabled)
+        persistAndNotify(context, notifyService = true)
     }
 
     fun setVolumeShortcutEnabled(context: Context, enabled: Boolean) {
+        ensureLoaded(context)
         volumeShortcutEnabled = enabled
-        saveBooleanAndNotify(context, KEY_VOLUME_SHORTCUT, enabled)
+        persistAndNotify(context, notifyService = true)
     }
 
     fun setSecretCameraEnabled(context: Context, enabled: Boolean) {
+        ensureLoaded(context)
         secretCameraEnabled = enabled
-        saveBooleanAndNotify(context, KEY_SECRET_CAMERA, enabled)
+        persistAndNotify(context, notifyService = true)
     }
 
     fun setSecretVibrationQuiet(context: Context, quiet: Boolean) {
+        ensureLoaded(context)
         secretVibrationQuiet = quiet
-        saveBooleanAndNotify(context, KEY_SECRET_VIB_QUIET, quiet)
+        persistAndNotify(context, notifyService = true)
     }
 
     fun setShutterSoundEnabled(context: Context, enabled: Boolean) {
+        ensureLoaded(context)
         shutterSoundEnabled = enabled
-        saveBooleanAndNotify(context, KEY_SHUTTER_SOUND, enabled)
+        persistAndNotify(context, notifyService = true)
+    }
+
+    fun setPreviewDurationMs(context: Context, durationMs: Long) {
+        ensureLoaded(context)
+        previewDurationMs = durationMs.coerceIn(2000L, 6000L)
+        persistAndNotify(context, notifyService = true)
+    }
+
+    fun setLightTheme(context: Context, light: Boolean) {
+        ensureLoaded(context)
+        isLightTheme = light
+        persistAndNotify(context, notifyService = true)
+    }
+
+    fun setAppLanguage(context: Context, langCode: String) {
+        ensureLoaded(context)
+        appLanguage = langCode
+        persistAndNotify(context, notifyService = true)
     }
 
     fun cyclePreviewDurationMs(context: Context): Long {
@@ -103,67 +175,45 @@ object ThreeFingerPreferences {
             else -> 2000L
         }
         previewDurationMs = next
-        try {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putLong(KEY_PREVIEW_DURATION_MS, next)
-                .apply()
-        } catch (_: Throwable) {}
-        notifyChanged(context)
+        persistAndNotify(context, notifyService = true)
         return next
     }
 
-    fun setThemeMode(context: Context, mode: Int) {
-        val clamped = mode.coerceIn(THEME_SYSTEM, THEME_DARK)
-        themeMode = clamped
-        loaded = true
-        try {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putInt(KEY_THEME_MODE, clamped)
-                .apply()
-        } catch (_: Throwable) {}
-        applyThemeMode(clamped)
-        notifyChanged(context)
-    }
-
-    fun cycleThemeMode(context: Context): Int {
-        ensureLoaded(context)
-        val next = when (themeMode) {
-            THEME_SYSTEM -> THEME_LIGHT
-            THEME_LIGHT -> THEME_DARK
-            else -> THEME_SYSTEM
+    private fun persistAndNotify(context: Context, notifyService: Boolean) {
+        val appCtx = context.applicationContext
+        synchronized(diskLock) {
+            loaded = true
+            persistPropertiesLocked(appCtx)
         }
-        setThemeMode(context, next)
-        return next
+        if (notifyService) {
+            notifyChanged(appCtx)
+        }
     }
 
-    fun toAppCompatNightMode(mode: Int): Int = when (mode) {
-        THEME_LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
-        THEME_DARK -> AppCompatDelegate.MODE_NIGHT_YES
-        else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
-    }
-
-    fun applyThemeMode(mode: Int = themeMode) {
+    private fun persistPropertiesLocked(appCtx: Context) {
         try {
-            AppCompatDelegate.setDefaultNightMode(toAppCompatNightMode(mode))
+            val props = Properties().apply {
+                setProperty(KEY_SMART_LENS_SWIPE_UP, smartLensSwipeUpEnabled.toString())
+                setProperty(KEY_VOLUME_SHORTCUT, volumeShortcutEnabled.toString())
+                setProperty(KEY_SECRET_CAMERA, secretCameraEnabled.toString())
+                setProperty(KEY_SECRET_VIB_QUIET, secretVibrationQuiet.toString())
+                setProperty(KEY_SHUTTER_SOUND, shutterSoundEnabled.toString())
+                setProperty(KEY_PREVIEW_DURATION_MS, previewDurationMs.toString())
+                setProperty(KEY_LIGHT_THEME, isLightTheme.toString())
+                setProperty(KEY_APP_LANGUAGE, appLanguage)
+            }
+            val target = File(appCtx.filesDir, PROPS_FILE_NAME)
+            val tmp = File(appCtx.filesDir, "$PROPS_FILE_NAME.tmp")
+            FileOutputStream(tmp).use { props.store(it, null) }
+            if (!tmp.renameTo(target)) {
+                FileOutputStream(target).use { props.store(it, null) }
+                tmp.delete()
+            }
         } catch (_: Throwable) {}
     }
 
-    private fun saveBooleanAndNotify(context: Context, key: String, value: Boolean) {
-        loaded = true
+    private fun notifyChanged(appCtx: Context) {
         try {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(key, value)
-                .apply()
-        } catch (_: Throwable) {}
-        notifyChanged(context)
-    }
-
-    private fun notifyChanged(context: Context) {
-        try {
-            val appCtx = context.applicationContext
             appCtx.sendBroadcast(
                 Intent(ACTION_SETTINGS_CHANGED).apply {
                     setPackage(appCtx.packageName)

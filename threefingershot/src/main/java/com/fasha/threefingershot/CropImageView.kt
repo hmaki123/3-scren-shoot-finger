@@ -119,10 +119,22 @@ class CropImageView @JvmOverloads constructor(
     var onStateChanged: (() -> Unit)? = null
 
     private val annotations = mutableListOf<AnnotationPath>()
-    private val redoStack = mutableListOf<AnnotationPath>()
+    private sealed interface HistoryEntry {
+        data class Stroke(val item: AnnotationPath) : HistoryEntry
+        data class Crop(val before: RectF, val after: RectF) : HistoryEntry
+    }
+    private val undoHistory = mutableListOf<HistoryEntry>()
+    private val redoHistory = mutableListOf<HistoryEntry>()
+    private val cropBeforeDrag = RectF()
     private var activeBitmapPath: Path? = null
     private var activePathMoved = false
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
+
+    // Hardware-safe GPU tiles (<= 4096px tall) so 14,000px scrolling screenshots NEVER exceed GL_MAX_TEXTURE_SIZE (8192 on Mali-G52)
+    private data class DisplayTile(val bitmap: Bitmap, val topY: Int, val bottomY: Int)
+    private val SAFE_GPU_TILE_PX = 4096
+    private var displayTiles: List<DisplayTile> = emptyList()
+    private val visibleBmpRect = RectF()
 
     // Lightweight (~15KB) nearest-neighbor mosaic bitmap for guaranteed privacy blur
     @Volatile private var mosaicBitmap: Bitmap? = null
@@ -143,6 +155,10 @@ class CropImageView @JvmOverloads constructor(
         strokeJoin = Paint.Join.ROUND
     }
 
+    private val highlighterLayerPaint = Paint().apply {
+        alpha = 96
+    }
+
     private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -156,7 +172,7 @@ class CropImageView @JvmOverloads constructor(
     }
 
     private val bgPaint = Paint().apply {
-        color = Color.parseColor("#0A0B0B")
+        color = Color.parseColor("#0A0D14")
         style = Paint.Style.FILL
     }
 
@@ -166,7 +182,7 @@ class CropImageView @JvmOverloads constructor(
     }
 
     private val borderTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#B0121413")
+        color = Color.parseColor("#B010141C")
         style = Paint.Style.STROKE
         strokeWidth = 2.6f * density
     }
@@ -179,7 +195,7 @@ class CropImageView @JvmOverloads constructor(
     }
 
     private val handleOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#CC0A0B0B")
+        color = Color.parseColor("#CC0A0D14")
         style = Paint.Style.STROKE
         strokeWidth = 5.4f * density
         strokeCap = Paint.Cap.ROUND
@@ -343,8 +359,8 @@ class CropImageView @JvmOverloads constructor(
         invalidate()
     }
 
-    fun canUndo(): Boolean = annotations.isNotEmpty()
-    fun canRedo(): Boolean = redoStack.isNotEmpty()
+    fun canUndo(): Boolean = undoHistory.isNotEmpty()
+    fun canRedo(): Boolean = redoHistory.isNotEmpty()
 
     fun isCropped(): Boolean {
         val bmp = sourceBitmap ?: return false
@@ -358,32 +374,55 @@ class CropImageView @JvmOverloads constructor(
     fun hasUnsavedChanges(): Boolean = annotations.isNotEmpty() || isCropped()
 
     fun undo(): Boolean {
-        if (annotations.isNotEmpty()) {
-            val removed = annotations.removeAt(annotations.size - 1)
-            redoStack.add(removed)
-            onStateChanged?.invoke()
-            invalidate()
-            return true
+        if (undoHistory.isEmpty()) return false
+        val entry = undoHistory.removeAt(undoHistory.lastIndex)
+        when (entry) {
+            is HistoryEntry.Stroke -> {
+                val idx = annotations.lastIndexOf(entry.item)
+                if (idx >= 0) annotations.removeAt(idx)
+            }
+            is HistoryEntry.Crop -> {
+                cropRectBmp.set(entry.before)
+                clampPanAndRebuildMatrices()
+                updateGestureExclusion()
+            }
         }
-        return false
+        redoHistory.add(entry)
+        onStateChanged?.invoke()
+        invalidate()
+        return true
     }
 
     fun redo(): Boolean {
-        if (redoStack.isNotEmpty()) {
-            val restored = redoStack.removeAt(redoStack.size - 1)
-            annotations.add(restored)
-            onStateChanged?.invoke()
-            invalidate()
-            return true
+        if (redoHistory.isEmpty()) return false
+        val entry = redoHistory.removeAt(redoHistory.lastIndex)
+        when (entry) {
+            is HistoryEntry.Stroke -> {
+                annotations.add(entry.item)
+            }
+            is HistoryEntry.Crop -> {
+                cropRectBmp.set(entry.after)
+                clampPanAndRebuildMatrices()
+                updateGestureExclusion()
+            }
         }
-        return false
+        undoHistory.add(entry)
+        onStateChanged?.invoke()
+        invalidate()
+        return true
     }
 
     fun resetCrop() {
         val bmp = sourceBitmap ?: return
         scroller.forceFinished(true)
         zoomAnimator?.cancel()
+        val hadCrop = isCropped()
+        val prevCrop = if (hadCrop) RectF(cropRectBmp) else null
         cropRectBmp.set(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat())
+        if (prevCrop != null) {
+            undoHistory.add(HistoryEntry.Crop(prevCrop, RectF(cropRectBmp)))
+            redoHistory.clear()
+        }
         zoomScale = 1f
         panX = 0f
         panY = 0f
@@ -393,17 +432,48 @@ class CropImageView @JvmOverloads constructor(
         invalidate()
     }
 
+    private fun buildDisplayTilesIfNeeded(bmp: Bitmap) {
+        releaseDisplayTiles()
+        if (bmp.height <= SAFE_GPU_TILE_PX && bmp.width <= SAFE_GPU_TILE_PX) return
+        val tiles = ArrayList<DisplayTile>((bmp.height / SAFE_GPU_TILE_PX) + 2)
+        var y = 0
+        while (y < bmp.height) {
+            val h = min(SAFE_GPU_TILE_PX, bmp.height - y)
+            val slice = try {
+                Bitmap.createBitmap(bmp, 0, y, bmp.width, h)
+            } catch (t: Throwable) {
+                Log.e("CropImageView", "Failed creating display tile at y=$y", t)
+                releaseDisplayTiles()
+                return
+            }
+            tiles.add(DisplayTile(slice, y, y + h))
+            y += h
+        }
+        displayTiles = tiles
+    }
+
+    private fun releaseDisplayTiles() {
+        val old = displayTiles
+        displayTiles = emptyList()
+        for (t in old) {
+            if (t.bitmap !== sourceBitmap && !t.bitmap.isRecycled) {
+                try { t.bitmap.recycle() } catch (_: Exception) {}
+            }
+        }
+    }
+
     fun setBitmap(bitmap: Bitmap) {
         releaseResources()
         sourceBitmap = bitmap
         annotations.clear()
-        redoStack.clear()
+        undoHistory.clear()
+        redoHistory.clear()
         activeBitmapPath = null
         zoomScale = 1f
         panX = 0f
         panY = 0f
         cropRectBmp.set(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat())
-        // Mosaic privacy-blur bitmap is generated lazily on first BLUR stroke/export to keep launch instant
+        buildDisplayTilesIfNeeded(bitmap)
         calculateBaseFitBounds()
         onStateChanged?.invoke()
         requestLayout()
@@ -449,6 +519,7 @@ class CropImageView @JvmOverloads constructor(
         zoomAnimator?.cancel()
         zoomAnimator = null
         recycleVelocityTracker()
+        releaseDisplayTiles()
         synchronized(mosaicLock) {
             blurPaint.shader = null
             mosaicShader = null
@@ -458,7 +529,6 @@ class CropImageView @JvmOverloads constructor(
                 try { bmp.recycle() } catch (_: Exception) {}
             }
         }
-        sourceBitmap = null
     }
 
     override fun computeScroll() {
@@ -555,7 +625,7 @@ class CropImageView @JvmOverloads constructor(
         val fillWZoom = safeW / baseFitBounds.width().coerceAtLeast(1f)
         val fillHZoom = safeH / baseFitBounds.height().coerceAtLeast(1f)
         val aspectBoost = max(fillWZoom, fillHZoom) * 3.5f
-        return max(maxZoom, aspectBoost).coerceAtMost(28f)
+        return max(maxZoom, aspectBoost).coerceAtMost(42f)
     }
 
     private fun maxPanBoundsForScale(scale: Float): Pair<Float, Float> {
@@ -662,41 +732,74 @@ class CropImageView @JvmOverloads constructor(
 
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
-        // 1. Draw image + clipped bitmap-space annotations inside transformed canvas
+        // 1. Draw image (using <= 4096px GPU tiles when tall!) + clipped bitmap-space annotations
         canvas.save()
         canvas.clipRect(viewImageBounds)
-        canvas.drawBitmap(bmp, bmpToViewMatrix, bitmapPaint)
-
-        val hasBlur = (currentMode == EditMode.BLUR && activeBitmapPath != null) ||
-            annotations.any { it.mode == EditMode.BLUR }
-        val shader = if (hasBlur) {
-            val currentMosaic = getOrCreateMosaicBitmap(bmp)
-            val s = mosaicShader
-            if (s != null && currentMosaic != null && !currentMosaic.isRecycled &&
-                currentMosaic.width > 0 && currentMosaic.height > 0
-            ) {
-                shaderMatrix.reset()
-                shaderMatrix.setScale(
-                    bmp.width.toFloat() / currentMosaic.width.toFloat(),
-                    bmp.height.toFloat() / currentMosaic.height.toFloat()
-                )
-                s.setLocalMatrix(shaderMatrix)
-            }
-            s
+        val tiles = displayTiles
+        if (tiles.isEmpty()) {
+            canvas.drawBitmap(bmp, bmpToViewMatrix, bitmapPaint)
         } else {
-            null
+            visibleBmpRect.set(0f, 0f, width.toFloat(), height.toFloat())
+            viewToBmpMatrix.mapRect(visibleBmpRect)
+            val visTop = visibleBmpRect.top - 16f
+            val visBot = visibleBmpRect.bottom + 16f
+            canvas.save()
+            canvas.concat(bmpToViewMatrix)
+            for (tile in tiles) {
+                if (tile.bottomY >= visTop && tile.topY <= visBot && !tile.bitmap.isRecycled) {
+                    canvas.drawBitmap(tile.bitmap, 0f, tile.topY.toFloat(), bitmapPaint)
+                }
+            }
+            canvas.restore()
+        }
+
+        val needsBlurShader = currentMode == EditMode.BLUR || annotations.any { it.mode == EditMode.BLUR }
+        val currentMosaic = if (needsBlurShader) getOrCreateMosaicBitmap(bmp) else null
+        val shader = if (needsBlurShader) mosaicShader else null
+        if (shader != null && currentMosaic != null && !currentMosaic.isRecycled &&
+            currentMosaic.width > 0 && currentMosaic.height > 0
+        ) {
+            shaderMatrix.reset()
+            shaderMatrix.setScale(
+                bmp.width.toFloat() / currentMosaic.width.toFloat(),
+                bmp.height.toFloat() / currentMosaic.height.toFloat()
+            )
+            shader.setLocalMatrix(shaderMatrix)
         }
 
         // Render all annotations directly in bitmap space via bmpToViewMatrix!
+        // Consecutive HIGHLIGHTER strokes share a translucent screen-clipped layer so strokes never alpha-compound!
         canvas.concat(bmpToViewMatrix)
-        for (i in 0 until annotations.size) {
-            val item = annotations[i]
-            drawBitmapSpaceAnnotation(canvas, item.bitmapPath, item.mode, item.color, item.strokeWidthBmpPx, shader)
+        var inHighlighterLayer = false
+        fun closeHighlighterLayerIfOpen() {
+            if (inHighlighterLayer) {
+                canvas.restore()
+                inHighlighterLayer = false
+            }
+        }
+        fun renderStrokeWithLayering(stroke: AnnotationPath) {
+            if (stroke.mode == EditMode.HIGHLIGHTER) {
+                if (!inHighlighterLayer) {
+                    canvas.saveLayer(null, highlighterLayerPaint)
+                    inHighlighterLayer = true
+                }
+                val c = stroke.color
+                highlighterPaint.color = Color.rgb(Color.red(c), Color.green(c), Color.blue(c))
+                highlighterPaint.strokeWidth = stroke.strokeWidthBmpPx
+                canvas.drawPath(stroke.bitmapPath, highlighterPaint)
+            } else {
+                closeHighlighterLayerIfOpen()
+                drawBitmapSpaceAnnotation(canvas, stroke, shader)
+            }
+        }
+        for (item in annotations) {
+            renderStrokeWithLayering(item)
         }
         activeBitmapPath?.let { p ->
             val strokeBmpPx = currentStrokeWidthInBitmapPx()
-            drawBitmapSpaceAnnotation(canvas, p, currentMode, currentColor, strokeBmpPx, shader)
+            renderStrokeWithLayering(AnnotationPath(p, currentMode, currentColor, strokeBmpPx))
         }
+        closeHighlighterLayerIfOpen()
         canvas.restore()
 
         if (viewCropRect.isEmpty) return
@@ -780,48 +883,29 @@ class CropImageView @JvmOverloads constructor(
             EditMode.HIGHLIGHTER -> currentStrokeSize.highlighterWidthDp
             else -> currentStrokeSize.penWidthDp
         }
-        val bmp = sourceBitmap
         val viewScale = currentViewScale().coerceAtLeast(0.05f)
-        // On ultra-tall scrolling screenshots (e.g. 1080x14000 at 1x zoom), floor effective scale
-        // relative to image width so brush widths stay proportional instead of exceeding image width.
-        val widthFitScale = if (bmp != null && bmp.width > 0 && width > 0) {
-            width.toFloat() / bmp.width.toFloat()
-        } else {
-            viewScale
-        }
-        val effectiveScale = maxOf(viewScale, widthFitScale * 0.45f).coerceAtLeast(0.05f)
-        return (dp * density) / effectiveScale
+        return (dp * density) / viewScale
     }
 
     private fun drawBitmapSpaceAnnotation(canvas: Canvas, item: AnnotationPath, blurShader: Shader?) {
-        drawBitmapSpaceAnnotation(canvas, item.bitmapPath, item.mode, item.color, item.strokeWidthBmpPx, blurShader)
-    }
-
-    private fun drawBitmapSpaceAnnotation(
-        canvas: Canvas,
-        bitmapPath: Path,
-        mode: EditMode,
-        color: Int,
-        strokeWidthBmpPx: Float,
-        blurShader: Shader?
-    ) {
-        when (mode) {
+        when (item.mode) {
             EditMode.BLUR -> {
                 if (blurShader == null) return
                 blurPaint.shader = blurShader
                 blurPaint.isFilterBitmap = false
-                blurPaint.strokeWidth = strokeWidthBmpPx
-                canvas.drawPath(bitmapPath, blurPaint)
+                blurPaint.strokeWidth = item.strokeWidthBmpPx
+                canvas.drawPath(item.bitmapPath, blurPaint)
             }
             EditMode.HIGHLIGHTER -> {
-                highlighterPaint.color = Color.argb(128, Color.red(color), Color.green(color), Color.blue(color))
-                highlighterPaint.strokeWidth = strokeWidthBmpPx
-                canvas.drawPath(bitmapPath, highlighterPaint)
+                val c = item.color
+                highlighterPaint.color = Color.argb(128, Color.red(c), Color.green(c), Color.blue(c))
+                highlighterPaint.strokeWidth = item.strokeWidthBmpPx
+                canvas.drawPath(item.bitmapPath, highlighterPaint)
             }
             EditMode.PEN -> {
-                penPaint.color = color
-                penPaint.strokeWidth = strokeWidthBmpPx
-                canvas.drawPath(bitmapPath, penPaint)
+                penPaint.color = item.color
+                penPaint.strokeWidth = item.strokeWidthBmpPx
+                canvas.drawPath(item.bitmapPath, penPaint)
             }
             EditMode.CROP, EditMode.PAN -> Unit
         }
@@ -908,11 +992,6 @@ class CropImageView @JvmOverloads constructor(
                 return true
             }
         }
-        return true
-    }
-
-    override fun performClick(): Boolean {
-        super.performClick()
         return true
     }
 
@@ -1081,15 +1160,15 @@ class CropImageView @JvmOverloads constructor(
                                 p.lineTo(bx + 0.5f, by + 0.5f)
                             }
                         }
-                        annotations.add(
-                            AnnotationPath(
-                                bitmapPath = p,
-                                mode = currentMode,
-                                color = currentColor,
-                                strokeWidthBmpPx = currentStrokeWidthInBitmapPx()
-                            )
+                        val added = AnnotationPath(
+                            bitmapPath = p,
+                            mode = currentMode,
+                            color = currentColor,
+                            strokeWidthBmpPx = currentStrokeWidthInBitmapPx()
                         )
-                        redoStack.clear()
+                        annotations.add(added)
+                        undoHistory.add(HistoryEntry.Stroke(added))
+                        redoHistory.clear()
                         onStateChanged?.invoke()
                         invalidate()
                     }
@@ -1118,6 +1197,7 @@ class CropImageView @JvmOverloads constructor(
                 val zoomed = isZoomed()
                 activeHandle = getHitHandle(x, y, includeCenter = !zoomed)
                 if (activeHandle != Handle.NONE) {
+                    cropBeforeDrag.set(cropRectBmp)
                     activePointerId = event.getPointerId(idx)
                     lastTouchX = x
                     lastTouchY = y
@@ -1164,6 +1244,14 @@ class CropImageView @JvmOverloads constructor(
                 suppressDrawUntilAllUp = false
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (wasEditingCrop) {
+                    val cropMoved = abs(cropBeforeDrag.left - cropRectBmp.left) > 1f ||
+                        abs(cropBeforeDrag.top - cropRectBmp.top) > 1f ||
+                        abs(cropBeforeDrag.right - cropRectBmp.right) > 1f ||
+                        abs(cropBeforeDrag.bottom - cropRectBmp.bottom) > 1f
+                    if (cropMoved) {
+                        undoHistory.add(HistoryEntry.Crop(RectF(cropBeforeDrag), RectF(cropRectBmp)))
+                        redoHistory.clear()
+                    }
                     updateGestureExclusion()
                     onStateChanged?.invoke()
                 }
@@ -1213,9 +1301,7 @@ class CropImageView @JvmOverloads constructor(
         val dy = dyView / scale
         val bmpW = bmp.width.toFloat()
         val bmpH = bmp.height.toFloat()
-        val rawMin = minCropViewPx / scale
-        val minBmpSizeX = rawMin.coerceIn(16f, (bmpW * 0.30f).coerceAtLeast(16f)).coerceAtMost(bmpW)
-        val minBmpSizeY = rawMin.coerceIn(16f, (bmpH * 0.30f).coerceAtLeast(16f)).coerceAtMost(bmpH)
+        val minBmpSize = (minCropViewPx / scale).coerceIn(16f, min(bmpW, bmpH))
 
         when (activeHandle) {
             Handle.CENTER -> {
@@ -1226,32 +1312,32 @@ class CropImageView @JvmOverloads constructor(
                 cropRectBmp.set(newLeft, newTop, newLeft + w, newTop + h)
             }
             Handle.TOP_LEFT -> {
-                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSizeX).coerceAtLeast(0f))
-                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSizeY).coerceAtLeast(0f))
+                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSize).coerceAtLeast(0f))
+                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSize).coerceAtLeast(0f))
             }
             Handle.TOP_RIGHT -> {
-                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSizeX).coerceAtMost(bmpW), bmpW)
-                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSizeY).coerceAtLeast(0f))
+                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSize).coerceAtMost(bmpW), bmpW)
+                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSize).coerceAtLeast(0f))
             }
             Handle.BOTTOM_LEFT -> {
-                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSizeX).coerceAtLeast(0f))
-                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSizeY).coerceAtMost(bmpH), bmpH)
+                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSize).coerceAtLeast(0f))
+                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSize).coerceAtMost(bmpH), bmpH)
             }
             Handle.BOTTOM_RIGHT -> {
-                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSizeX).coerceAtMost(bmpW), bmpW)
-                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSizeY).coerceAtMost(bmpH), bmpH)
+                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSize).coerceAtMost(bmpW), bmpW)
+                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSize).coerceAtMost(bmpH), bmpH)
             }
             Handle.EDGE_LEFT -> {
-                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSizeX).coerceAtLeast(0f))
+                cropRectBmp.left = (cropRectBmp.left + dx).coerceIn(0f, (cropRectBmp.right - minBmpSize).coerceAtLeast(0f))
             }
             Handle.EDGE_RIGHT -> {
-                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSizeX).coerceAtMost(bmpW), bmpW)
+                cropRectBmp.right = (cropRectBmp.right + dx).coerceIn((cropRectBmp.left + minBmpSize).coerceAtMost(bmpW), bmpW)
             }
             Handle.EDGE_TOP -> {
-                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSizeY).coerceAtLeast(0f))
+                cropRectBmp.top = (cropRectBmp.top + dy).coerceIn(0f, (cropRectBmp.bottom - minBmpSize).coerceAtLeast(0f))
             }
             Handle.EDGE_BOTTOM -> {
-                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSizeY).coerceAtMost(bmpH), bmpH)
+                cropRectBmp.bottom = (cropRectBmp.bottom + dy).coerceIn((cropRectBmp.top + minBmpSize).coerceAtMost(bmpH), bmpH)
             }
             Handle.NONE -> Unit
         }
@@ -1314,6 +1400,7 @@ class CropImageView @JvmOverloads constructor(
 
         if (snapshot.annotations.isEmpty()) {
             try { snapshot.mosaicCopy?.recycle() } catch (_: Exception) {}
+            // Zero-copy fast path: when full image is uncropped & unannotated, return source directly (0ms, 0 RAM!)
             if (x == 0 && y == 0 && w == bmp.width && h == bmp.height) {
                 return bmp
             }
@@ -1378,19 +1465,39 @@ class CropImageView @JvmOverloads constructor(
                 shader = exportBlurShader
             }
 
+            val exportLayerPaint = Paint().apply { alpha = 96 }
+            var inExportHighlightLayer = false
+            fun closeExportHighlightLayer() {
+                if (inExportHighlightLayer) {
+                    canvas.restore()
+                    inExportHighlightLayer = false
+                }
+            }
             for (item in snapshot.annotations) {
                 when (item.mode) {
                     EditMode.BLUR -> {
+                        closeExportHighlightLayer()
                         fullBlurPaint.strokeWidth = item.strokeWidthBmpPx
                         canvas.drawPath(item.bitmapPath, fullBlurPaint)
                     }
                     EditMode.HIGHLIGHTER -> {
+                        if (!inExportHighlightLayer) {
+                            canvas.saveLayer(
+                                x.toFloat(),
+                                y.toFloat(),
+                                (x + w).toFloat(),
+                                (y + h).toFloat(),
+                                exportLayerPaint
+                            )
+                            inExportHighlightLayer = true
+                        }
                         val c = item.color
-                        fullHighlighterPaint.color = Color.argb(128, Color.red(c), Color.green(c), Color.blue(c))
+                        fullHighlighterPaint.color = Color.rgb(Color.red(c), Color.green(c), Color.blue(c))
                         fullHighlighterPaint.strokeWidth = item.strokeWidthBmpPx
                         canvas.drawPath(item.bitmapPath, fullHighlighterPaint)
                     }
                     EditMode.PEN -> {
+                        closeExportHighlightLayer()
                         fullPenPaint.color = item.color
                         fullPenPaint.strokeWidth = item.strokeWidthBmpPx
                         canvas.drawPath(item.bitmapPath, fullPenPaint)
@@ -1398,6 +1505,7 @@ class CropImageView @JvmOverloads constructor(
                     EditMode.CROP, EditMode.PAN -> Unit
                 }
             }
+            closeExportHighlightLayer()
             outBmp
         } catch (t: Throwable) {
             Log.e("CropImageView", "Error rendering annotated cropped bitmap", t)

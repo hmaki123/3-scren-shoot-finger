@@ -31,8 +31,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
 
@@ -53,7 +51,6 @@
         <package android:name="com.transsion.phonemaster" />
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
-        <package android:name="moe.shizuku.privileged.api" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -69,7 +66,6 @@
     </queries>
 
     <application
-        android:name=".ThreeFingerApplication"
         android:allowBackup="false"
         android:icon="@drawable/ic_app_launcher"
         android:label="@string/app_name"
@@ -77,10 +73,13 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.ThreeFingerShot">
 
+        <!-- Isolated :settings process so Recents swipe NEVER kills :main, while keeping Recents/XOS padlock usable -->
         <activity
             android:name=".MainActivity"
-            android:excludeFromRecents="true"
-            android:exported="true">
+            android:process=":settings"
+            android:exported="true"
+            android:taskAffinity="com.fasha.threefingershot.settings"
+            android:theme="@style/Theme.ThreeFingerShot.Settings">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -100,7 +99,7 @@
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:screenOrientation="behind"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:taskAffinity=""
             android:excludeFromRecents="true" />
 
@@ -131,14 +130,6 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:multiprocess="false"
-            android:enabled="true"
-            android:exported="true"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
-
         <!-- Accessibility service — runs in unified application process -->
         <service
             android:name=".ThreeFingerAccessibilityService"
@@ -157,16 +148,27 @@
                 android:value="Continuous 3-finger screenshot, scrolling capture, and volume-key gesture accessibility service" />
         </service>
 
+        <!-- Ephemeral on-demand gesture bridge (enabled ONLY during Scroll Screenshot / Smart Lens scroll for 0-lag idle touch) -->
+        <service
+            android:name=".GestureBridgeAccessibilityService"
+            android:label="@string/gesture_bridge_summary"
+            android:stopWithTask="false"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/gesture_bridge_service_config" />
+        </service>
+
         <!-- Background video recording service (runs in main process) -->
         <service
             android:name=".SecretCameraService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="camera|microphone|specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-triggered lockscreen video recording and safe foreground shutdown fallback" />
-        </service>
+            android:foregroundServiceType="camera|microphone" />
 
         <!-- Region screen recorder service with internal audio (isolated process for zero touch lag) -->
         <service
@@ -174,11 +176,7 @@
             android:process=":recorder"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection|specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-initiated screen recording and safe foreground shutdown fallback" />
-        </service>
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- Automatic Watchdog: restores accessibility when InstaPay closes -->
         <service
@@ -203,6 +201,32 @@
                 <action android:name="com.fasha.threefingershot.WATCHDOG_HEARTBEAT_TICK" />
             </intent-filter>
         </receiver>
+
+        <!-- Zero-battery 24/7 Self-Healing Guardian (survives OEM manual_swipUpClean, lmkd, and reboot) -->
+        <receiver
+            android:name=".ServiceKeepAliveReceiver"
+            android:process=":watchdog"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.fasha.threefingershot.ACTION_SERVICE_REVIVE_CHECK" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".ServiceKeepAliveJobService"
+            android:process=":watchdog"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- Notification-free silent InstaPay Watchdog JobService in :watchdog (Android 15+ background-safe, 0 notifications) -->
+        <service
+            android:name=".InstaPayWatchdogJobService"
+            android:process=":watchdog"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:enabled="true"
+            android:exported="false" />
 
         <!-- Wakeup & Boot Receiver in main process (unfreezes process before Accessibility bind) -->
         <receiver

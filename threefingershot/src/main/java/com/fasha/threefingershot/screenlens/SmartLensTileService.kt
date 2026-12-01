@@ -1,6 +1,5 @@
 package com.fasha.threefingershot.screenlens
 
-import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -10,31 +9,19 @@ import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
+import androidx.annotation.RequiresApi
 import com.fasha.threefingershot.AccessibilityHelper
 import com.fasha.threefingershot.R
 import com.fasha.threefingershot.ThreeFingerAccessibilityService
 
 /**
- * 1-handed Quick Settings Tile to launch Smart Screen Lens without needing 3 fingers
- * (works on ALL Android brands including Samsung, Xiaomi, Pixel, Oppo, OnePlus, Motorola, Infinix).
+ * 1-handed Quick Settings Tile to launch Smart Screen Lens without needing 3 fingers.
  * Collapses the Quick Settings shade cleanly before taking the screen scan.
  */
+@RequiresApi(Build.VERSION_CODES.N)
 class SmartLensTileService : TileService() {
 
-    companion object {
-        private val mainHandler = Handler(Looper.getMainLooper())
-        private var pendingTriggerRunnable: Runnable? = null
-
-        private fun scheduleLensTrigger() {
-            pendingTriggerRunnable?.let { mainHandler.removeCallbacks(it) }
-            val runnable = Runnable {
-                pendingTriggerRunnable = null
-                ThreeFingerAccessibilityService.instance?.triggerSmartScreenLens("Quick Tile")
-            }
-            pendingTriggerRunnable = runnable
-            mainHandler.postDelayed(runnable, 360L)
-        }
-    }
+    private val handler = Handler(Looper.getMainLooper())
 
     override fun onStartListening() {
         super.onStartListening()
@@ -42,49 +29,42 @@ class SmartLensTileService : TileService() {
         val active = AccessibilityHelper.isServiceBound(this)
         tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = getString(
-                if (active) R.string.lens_tile_subtitle_active else R.string.lens_tile_subtitle_inactive
-            )
+            tile.subtitle = getString(if (active) R.string.tile_lens_sub_active else R.string.tile_lens_sub_inactive)
         }
         tile.updateTile()
     }
 
     override fun onClick() {
         super.onClick()
-        if (isLocked) {
-            unlockAndRun { handleTileClick() }
-        } else {
-            handleTileClick()
-        }
-    }
-
-    private fun handleTileClick() {
         val svc = ThreeFingerAccessibilityService.instance
         if (svc == null || !AccessibilityHelper.isServiceBound(this)) {
-            Toast.makeText(this, getString(R.string.lens_toast_enable_service), Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.tile_lens_enable_first), Toast.LENGTH_SHORT).show()
             openAccessibilitySettingsSafely()
             return
         }
         if (svc.isPausedForBanking()) {
-            Toast.makeText(this, getString(R.string.lens_toast_paused_banking), Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.tile_lens_paused_instapay), Toast.LENGTH_SHORT).show()
             return
         }
 
-        // Collapse Quick Settings panel first without using restricted ACTION_CLOSE_SYSTEM_DIALOGS
+        // Collapse Quick Settings panel first, then trigger Smart Lens cleanly once the target screen is visible
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Close notification shade cleanly via AccessibilityService global action
                 svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
             } else {
-                svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                @Suppress("DEPRECATION")
+                sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
             }
         } catch (_: Throwable) {}
 
-        scheduleLensTrigger()
+        handler.postDelayed({
+            ThreeFingerAccessibilityService.instance?.triggerSmartScreenLens("Quick Tile")
+        }, 360L)
     }
 
     override fun onDestroy() {
-        // Do NOT cancel companion pendingTriggerRunnable here — Android unbinds/destroys TileService
-        // immediately after the notification shade collapses, before the 360ms trigger delay fires.
+        handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
@@ -102,16 +82,11 @@ class SmartLensTileService : TileService() {
                 )
                 startActivityAndCollapse(pi)
             } else {
-                startActivityAndCollapseLegacy(intent)
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(intent)
             }
         } catch (_: Exception) {
             try { startActivity(intent) } catch (_: Exception) {}
         }
-    }
-
-    @SuppressLint("StartActivityAndCollapseDeprecated")
-    @Suppress("DEPRECATION")
-    private fun startActivityAndCollapseLegacy(intent: Intent) {
-        startActivityAndCollapse(intent)
     }
 }

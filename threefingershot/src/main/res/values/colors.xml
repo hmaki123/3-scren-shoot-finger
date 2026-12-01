@@ -1,62 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Unified Alabaster Stone & Emerald Jade Design Tokens (Light Mode — Zero Purple, Zero Blue) -->
-    <color name="obsidian_bg">#F6F7F5</color>
-    <color name="obsidian_surface">#FFFFFF</color>
-    <color name="obsidian_icon_box">#EDF5F1</color>
-    <color name="obsidian_stroke">#E1E5E2</color>
-    <color name="divider_subtle">#EAECEB</color>
-    <color name="secondary_btn_bg">#F1F3F1</color>
-    <color name="secondary_btn_stroke">#D2D7D3</color>
+    <!-- Unified Obsidian Glass Design Tokens -->
+    <color name="obsidian_bg">#07090F</color>
+    <color name="obsidian_surface">#111622</color>
+    <color name="obsidian_surface_elevated">#F2111622</color>
+    <color name="obsidian_icon_box">#182032</color>
+    <color name="obsidian_stroke">#2EFFFFFF</color>
+    <color name="obsidian_stroke_subtle">#1E293B</color>
 
-    <!-- Floating Pills, Editor Bars & Ripple -->
-    <color name="pill_surface">#FAFFFFFF</color>
-    <color name="pill_stroke">#D2D7D3</color>
-    <color name="pill_divider">#2218181B</color>
-    <color name="pill_outer_shadow">#1F18181B</color>
-    <color name="copied_pill_start">#FAFFFFFF</color>
-    <color name="copied_pill_center">#F8F9FAF8</color>
-    <color name="copied_pill_end">#F5F1F3F1</color>
-    <color name="editor_tool_selected_bg">#20059669</color>
-    <color name="editor_tool_selected_stroke">#80059669</color>
-    <color name="ripple_surface">#1A18181B</color>
+    <!-- Primary & Semantic Accents (Single canonical hex each) -->
+    <color name="accent_indigo">#4F46E5</color>
+    <color name="accent_blue">#3B82F6</color>
+    <color name="accent_cyan">#7DD3FC</color>
+    <color name="accent_violet">#A78BFA</color>
+    <color name="accent_sky">#60A5FA</color>
+    <color name="semantic_success">#60A5FA</color>
+    <color name="semantic_danger">#EF4444</color>
+    <color name="accent_emerald">#60A5FA</color>
+    <color name="accent_crimson">#F43F5E</color>
+    <color name="divider_subtle">#1EFFFFFF</color>
 
-    <!-- Primary & Semantic Accents (Emerald Jade, Warm Amber Gold, Terracotta Coral, Carbon Graphite) -->
-    <color name="accent_indigo">#059669</color>
-    <color name="accent_blue">#047857</color>
-    <color name="accent_cyan">#B45309</color>
-    <color name="accent_emerald">#059669</color>
-    <color name="accent_amber">#D97706</color>
-    <color name="accent_crimson">#DC2626</color>
-    <color name="accent_save">#059669</color>
-    <color name="accent_copy">#D97706</color>
-    <color name="accent_share">#3F3F46</color>
-    <color name="accent_pen">#EA580C</color>
-
-    <!-- Status Badges & Setup Pills -->
-    <color name="badge_ready_bg">#16059669</color>
-    <color name="badge_ready_stroke">#4D059669</color>
-    <color name="badge_setup_bg">#14D97706</color>
-    <color name="badge_setup_stroke">#4DD97706</color>
-    <color name="status_active_bg">#ECFDF5</color>
-    <color name="status_inactive_bg">#FEF2F2</color>
-
-    <!-- Smart Lens Studio Card (Refined Botanical Emerald Identity) -->
-    <color name="lens_section_header">#047857</color>
-    <color name="lens_card_start">#ECFDF5</color>
-    <color name="lens_card_center">#E4F9EF</color>
-    <color name="lens_card_end">#D8F5E7</color>
-    <color name="lens_card_stroke">#6EE7B7</color>
-    <color name="lens_orb_start">#24059669</color>
-    <color name="lens_orb_end">#24047857</color>
-    <color name="lens_orb_stroke">#66059669</color>
-    <color name="lens_chip_bg">#FFFFFF</color>
-    <color name="lens_chip_stroke">#A7F3D0</color>
-    <color name="lens_chip_text">#065F46</color>
-
-    <!-- High-Contrast Neutral Carbon Typography on Light (WCAG AA+) -->
-    <color name="text_primary">#18181B</color>
-    <color name="text_secondary">#3F3F46</color>
-    <color name="text_muted">#71717A</color>
-    <color name="text_on_accent">#FFFFFF</color>
+    <!-- High-Contrast Typography on Dark (WCAG AA+ >= 6.2:1) -->
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#CBD5E1</color>
+    <color name="text_tertiary">#94A3B8</color>
+    <color name="text_muted">#94A3B8</color>
 </resources>

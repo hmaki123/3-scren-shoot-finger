@@ -1,16 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
     android:accessibilityEventTypes="typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagRequestFilterKeyEvents|flagReportViewIds|flagRequestAccessibilityButton"
     android:canRetrieveWindowContent="true"
     android:canRequestTouchExplorationMode="false"
     android:canRequestFilterKeyEvents="true"
-    android:canPerformGestures="true"
+    android:canPerformGestures="false"
     android:canTakeScreenshot="true"
     android:description="@string/accessibility_service_description"
     android:summary="@string/accessibility_service_summary"
     android:settingsActivity="com.fasha.threefingershot.MainActivity"
-    android:notificationTimeout="60"
-    tools:targetApi="30" />
+    android:notificationTimeout="120" />

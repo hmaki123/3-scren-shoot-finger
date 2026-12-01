@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">3-Finger Shot</string>
-    <string name="app_subtitle">سكرين شوت فوري، تصوير مطوّل، العدسة الذكية وتسجيل الشاشة</string>
+    <string name="app_subtitle">سكرين شوت بـ 3 أصابع، تصوير مطوّل، وتسجيل شاشة فوري</string>
 
     <!-- Accessibility Service Metadata -->
-    <string name="accessibility_service_summary">سكرين شوت سريع والعدسة الذكية وتصوير مطوّل واختصارات الصوت</string>
-    <string name="accessibility_service_description">يُفعّل السكرين شوت السريع، العدسة الذكية للترجمة، التصوير المطوّل، اختصارات تسجيل الشاشة، والإيقاف التلقائي الآمن عند فتح InstaPay.</string>
+    <string name="accessibility_service_summary">سكرين شوت بـ 3 أصابع وتصوير مطوّل واختصارات الصوت</string>
+    <string name="accessibility_service_description">يُفعّل السكرين شوت السريع بسحب 3 أصابع، التصوير المطوّل، اختصارات تسجيل الشاشة، والإيقاف التلقائي الآمن عند فتح InstaPay.</string>
+    <string name="gesture_bridge_summary">مساعد التصوير المطوّل لـ 3-Finger Shot</string>
+    <string name="gesture_bridge_description">مساعد مؤقت يعمل فقط أثناء التصوير المطوّل ويتوقف تلقائياً فور انتهائه للحفاظ على سرعة التاتش الأصلية.</string>
 
     <!-- Main Screen Status & Checklist -->
     <string name="status_active">الخدمة شغالة وجاهزة</string>
@@ -17,29 +19,26 @@
     <string name="section_shortcuts">الاختصارات والأدوات</string>
 
     <string name="setup_accessibility_title">خدمة إمكانية الوصول</string>
-    <string name="setup_accessibility_desc">أساسية للاختصارات والتصوير المطوّل والعدسة الذكية</string>
+    <string name="setup_accessibility_desc">أساسية لسحب الـ 3 أصابع واختصارات أزرار الصوت</string>
     <string name="setup_usage_title">العودة التلقائية بعد InstaPay</string>
     <string name="setup_usage_desc">توقف الخدمة مع InstaPay وترجعها تلقائياً فور إغلاقه</string>
     <string name="setup_battery_title">استثناء البطارية</string>
     <string name="setup_battery_desc">يمنع النظام من إغلاق الخدمة في الخلفية</string>
-    <string name="setup_autostart_title">التشغيل التلقائي والعمل في الخلفية</string>
+    <string name="setup_autostart_title">التشغيل التلقائي</string>
     <string name="setup_autostart_desc">يحافظ على عمل الاختصارات بعد إعادة تشغيل الموبايل</string>
     <string name="setup_runtime_title">أذونات الكاميرا والمايك والمكالمات</string>
-    <string name="setup_runtime_desc">مطلوبة لتسجيل الشاشة ومساعد المكالمات والكاميرا</string>
+    <string name="setup_runtime_desc">مطلوبة لتسجيل الشاشة والمكالمات والكاميرا</string>
     <string name="badge_ready">مفعّل</string>
     <string name="badge_setup">تفعيل</string>
 
     <!-- Shortcuts Cards -->
-    <string name="shortcut_swipe_title">التقاط السكرين شوت الفوري</string>
+    <string name="shortcut_swipe_title">سحب 3 أصابع للأسفل</string>
     <string name="shortcut_swipe_desc">اسحب بـ 3 أصابع لتحت في أي شاشة لالتقاط سكرين شوت فوراً</string>
-    <string name="shortcut_swipe_desc_universal">سحب 3 أصابع على الهواتف الداعمة، أو استخدم زرارين الصوت أو شريط الإشعارات أو زر إمكانية الوصول على أي موبايل أندرويد</string>
-    <string name="shortcut_lens_title">تشغيل العدسة الذكية للشاشة</string>
+    <string name="shortcut_lens_title">سحب 3 أصابع للأعلى — العدسة الذكية</string>
     <string name="shortcut_lens_desc">ترجمة النصوص الإنجليزية على الشاشة للعربية واستخراج الأرقام والروابط والأسعار</string>
     <string name="tile_smart_lens_label">العدسة الذكية</string>
     <string name="shortcut_volume_title">زرار تعلية + خفض الصوت</string>
     <string name="shortcut_volume_desc">اضغطهم مع بعض للسكرين شوت، أو أثناء المكالمة لبدء التسجيل</string>
-    <string name="shortcut_universal_title">شريط الإشعارات وزر إمكانية الوصول</string>
-    <string name="shortcut_universal_desc">يعمل على كل موبايلات أندرويد — أضف الاختصارات لشريط الإشعارات أو اضغط زر إمكانية الوصول للالتقاط والعدسة الذكية فوراً</string>
     <string name="shortcut_tools_title">أدوات الاستوديو العائمة</string>
     <string name="shortcut_tools_desc">مشاركة، قص، رسم، تشويش خصوصية، تصوير مطوّل وتسجيل شاشة</string>
     <string name="tip_swipe_title">تلميح سريع</string>
@@ -96,6 +95,7 @@
     <string name="cd_scroll_shot">تصوير شاشة مطوّل</string>
     <string name="cd_screen_record">تسجيل الشاشة</string>
     <string name="record_start">ابدأ</string>
+    <string name="record_full">كامل</string>
     <string name="record_cancel">إلغاء</string>
     <string name="scroll_stop_save">إيقاف وحفظ</string>
     <string name="scroll_cancel">إلغاء التصوير المطوّل</string>
@@ -106,18 +106,29 @@
     <string name="chooser_open_with">فتح بواسطة</string>
     <string name="chooser_share_screenshot">مشاركة السكرين شوت</string>
     <string name="toast_instapay_paused_no_usage">تم إيقاف الخدمة مع InstaPay — فعّل صلاحية Usage Access من التطبيق للعودة التلقائية</string>
-    <string name="toast_instapay_paused_no_adb">تم إيقاف الخدمة مع InstaPay — فعّل التبديل الفوري (Shizuku/ADB) من التطبيق للعودة التلقائية</string>
     <string name="toast_scroll_reached_end">تم الوصول لنهاية الصفحة</string>
     <string name="toast_scroll_max_length">تم الوصول للحد الأقصى للتصوير المطوّل</string>
     <string name="toast_scroll_cancelled">تم إلغاء التصوير المطوّل</string>
     <string name="toast_screen_rec_saved">تم حفظ تسجيل الشاشة في المعرض</string>
     <string name="toast_screen_rec_failed">تعذّر حفظ تسجيل الشاشة</string>
     <string name="toast_screen_rec_low_storage">لا توجد مساحة تخزين كافية لتسجيل الشاشة</string>
+    <string name="toast_screen_rec_no_mic_perm">جاري التسجيل بدون صوت (فعّل إذن الميكروفون لتسجيل صوت الجهاز)</string>
+    <string name="tile_lens_sub_active">ترجمة واستخراج</string>
+    <string name="tile_lens_sub_inactive">الخدمة متوقفة</string>
+    <string name="tile_lens_enable_first">فعّل خدمة 3-Finger Shot أولاً</string>
+    <string name="tile_lens_paused_instapay">متوقف مؤقتاً لحماية InstaPay</string>
     <string name="notif_screen_rec_channel">تسجيل الشاشة</string>
     <string name="notif_screen_rec_title">جاري تسجيل الشاشة</string>
     <string name="notif_screen_rec_text">اضغط زري الصوت معاً أو اضغط إيقاف للحفظ</string>
     <string name="notif_screen_rec_stop">إيقاف وحفظ</string>
     <string name="notif_screen_rec_cancel">إلغاء</string>
+    <string name="notif_call_rec_channel">تسجيل المكالمات</string>
+    <string name="notif_call_rec_title">جاري تسجيل المكالمة</string>
+    <string name="notif_call_rec_text">تسجيل صوت المكالمة نشط</string>
+    <string name="toast_call_rec_started">بدأ تسجيل المكالمة</string>
+    <string name="toast_call_rec_saved">تم حفظ تسجيل المكالمة</string>
+    <string name="toast_call_rec_finished">انتهى تسجيل المكالمة</string>
+    <string name="toast_call_rec_mic_error">تعذّر الوصول للميكروفون</string>
     <string name="notif_watchdog_channel">حماية الوضع البنكي</string>
     <string name="notif_watchdog_desc">مراقب مؤقت أثناء فتح InstaPay</string>
     <string name="notif_watchdog_active_auto">الوضع البنكي نشط — ستعود الخدمة تلقائياً فور إغلاق InstaPay</string>
@@ -127,16 +138,12 @@
 
     <!-- Live Controls & ADB Status -->
     <string name="section_controls">التحكم السريع وتخصيص الميزات</string>
+    <string name="ctrl_lens_title">العدسة الذكية (سحب 3 أصابع لأعلى)</string>
     <string name="ctrl_lens_desc">ترجمة فورية للشاشة واستخراج الأرقام والعملات</string>
-    <string name="ctrl_theme_title">مظهر التطبيق</string>
-    <string name="ctrl_theme_desc">التبديل بين الوضع التلقائي والفاتح والداكن</string>
-    <string name="badge_theme_system">تلقائي</string>
-    <string name="badge_theme_light">فاتح</string>
-    <string name="badge_theme_dark">داكن</string>
     <string name="ctrl_volume_title">اختصار زرارين الصوت معاً</string>
-    <string name="ctrl_volume_desc">أوقفه لو تفضّل استجابة فورية 0ms لزرار الصوت المنفرد</string>
+    <string name="ctrl_volume_desc">أوقفه لأسرع تاتش وصوت بدون فلتر نظام (تسجيل المكالمات وإيقاف تسجيل الشاشة يشتغلوا تلقائياً)</string>
     <string name="ctrl_secret_cam_title">الكاميرا السريعة في القفل (3 ضغطات تعلية صوت)</string>
-    <string name="ctrl_secret_cam_desc">مغلقة افتراضياً لتوفير البطارية ومنع التشغيل بالخطأ في الجيب</string>
+    <string name="ctrl_secret_cam_desc">أوقفها لمنع بدء التصوير بالخطأ داخل الجيب</string>
     <string name="ctrl_secret_vib_title">قوة اهتزاز الكاميرا السرية</string>
     <string name="ctrl_secret_vib_desc">قوية للجيب أو هادئة صامتة على المكتب</string>
     <string name="badge_vib_strong">قوية</string>
@@ -155,27 +162,6 @@
     <string name="dialog_adb_message">لكي يعيد النظام تفعيل 3-Finger Shot تلقائياً فور إغلاق InstaPay بدون فتح الإعدادات يدوياً، شغّل أمر ADB هذا مرة واحدة من الكمبيوتر:\n\nadb shell pm grant com.fasha.threefingershot android.permission.WRITE_SECURE_SETTINGS</string>
     <string name="action_copy_cmd">نسخ الأمر</string>
     <string name="toast_adb_copied">تم نسخ أمر الـ ADB</string>
-    <string name="badge_shizuku">Shizuku</string>
-    <string name="action_open_shizuku">فتح Shizuku</string>
-    <string name="toast_shizuku_activating">جاري تفعيل أذونات المطوّر عبر Shizuku…</string>
-    <string name="toast_shizuku_success">تم تفعيل كل أذونات المطوّر وتشغيل الخدمة عبر Shizuku!</string>
-    <string name="toast_shizuku_denied">تم رفض صلاحية Shizuku</string>
-    <string name="toast_shizuku_failed">تعذّر التفعيل عبر Shizuku — تأكد أن Shizuku يعمل</string>
-    <string name="update_banner_title">تحديث جديد متاح</string>
-    <string name="update_banner_subtitle">اضغط لتنزيل وتثبيت التحديث مباشرة من داخل التطبيق</string>
-    <string name="update_banner_subtitle_sha">الإصدار #%1$s جاهز — اضغط تحديث للتثبيت فوراً</string>
-    <string name="action_update_now">تحديث</string>
-    <string name="setup_update_title">تحديثات التطبيق</string>
-    <string name="setup_update_desc_checking">جاري التحقق من وجود تحديثات…</string>
-    <string name="setup_update_desc_current">الإصدار الحالي #%1$s — اضغط للبحث عن تحديث</string>
-    <string name="setup_update_desc_available">تحديث جديد #%1$s متاح — اضغط للتثبيت</string>
-    <string name="badge_up_to_date">محدّث</string>
-    <string name="badge_update_available">تحديث</string>
-    <string name="update_progress_fmt">جاري التحميل %1$d%%…</string>
-    <string name="update_installing_silent">جاري التثبيت تلقائياً عبر Shizuku وإعادة التشغيل…</string>
-    <string name="update_installing_prompt">جاري فتح مثبّت التحديث…</string>
-    <string name="toast_update_latest">أنت على أحدث إصدار بالفعل (#%1$s)</string>
-    <string name="toast_update_failed">تعذّر تحميل التحديث — تأكد من الاتصال بالإنترنت</string>
     <string name="editor_copy">نسخ للحافظة</string>
 
     <!-- Smart Screen Lens -->
@@ -199,22 +185,7 @@
     <string name="lens_btn_send">إرسال</string>
     <string name="lens_extracted_data">البيانات المستخرجة</string>
     <string name="lens_extracted_prefix">تم استخراج: %1$s</string>
-    <string name="lens_badge_link">رابط</string>
-    <string name="lens_badge_email">بريد</string>
-    <string name="lens_unit_phones">%1$d رقم</string>
-    <string name="lens_unit_prices">%1$d سعر</string>
-    <string name="lens_unit_links">%1$d رابط</string>
-    <string name="lens_unit_emails">%1$d بريد</string>
-    <string name="lens_unit_codes">%1$d كود</string>
-    <string name="lens_cd_scroll_up">تمرير الصفحة للأعلى</string>
-    <string name="lens_cd_scroll_down">تمرير الصفحة للأسفل</string>
-    <string name="lens_cd_close">إغلاق العدسة الذكية</string>
-    <string name="lens_cd_copy_all">نسخ كل النص الظاهر</string>
-    <string name="lens_cd_entities">عرض أو إخفاء البيانات المستخرجة</string>
-    <string name="lens_tile_subtitle_active">مسح وترجمة</string>
-    <string name="lens_tile_subtitle_inactive">فعّل الخدمة</string>
-    <string name="lens_toast_enable_service">فعّل خدمة 3-Finger Shot من إمكانية الوصول أولاً</string>
-    <string name="lens_toast_paused_banking">متوقف مؤقتاً أثناء وضع الحماية البنكي</string>
+    <string name="lens_data_count">بيانات (%1$d)</string>
     <string name="lens_copied_selection">تم نسخ النص المحدد</string>
     <string name="lens_copied_original">تم نسخ النص الأصلي</string>
     <string name="lens_copied_all_translated">تم نسخ كل النص المترجم</string>
@@ -240,16 +211,27 @@
     <string name="lens_studio_title">العدسة الذكية للشاشة</string>
     <string name="lens_studio_pair">EN ➔ عربي</string>
     <string name="lens_studio_subtitle">اسحب بـ 3 أصابع للأعلى على أي شاشة لترجمة النصوص فوراً في مكانها بنفس مقاس الخط مع حماية تامة للنص العربي.</string>
-    <string name="lens_studio_subtitle_universal">شغّلها بسحب 3 أصابع للأعلى أو من اختصار شريط الإشعارات أو الزر بالأسفل لترجمة النصوص فوراً في مكانها بنفس مقاس الخط مع حماية تامة للنص العربي.</string>
     <string name="lens_feat_fontsize">✦ مقاس خط مطابق 1:1</string>
     <string name="lens_feat_arabic_guard">✦ حماية العربي المجاور</string>
     <string name="lens_feat_entities">✦ أسعار ج.م وأرقام وواتساب</string>
     <string name="lens_feat_offline">✦ أونلاين طلقة + أوفلاين</string>
     <string name="lens_btn_launch_now">جرّب العدسة الذكية الآن</string>
 
-    <!-- Crash Diagnostics Banner (hidden unless a crash occurred) -->
-    <string name="crash_banner_title">تم تسجيل سبب آخر توقف</string>
-    <string name="crash_banner_copy">نسخ التقرير</string>
-    <string name="crash_banner_dismiss">إخفاء</string>
-    <string name="toast_crash_copied">تم نسخ تفاصيل التوقف</string>
+    <!-- Studio Appearance & Language -->
+    <string name="studio_header_subtitle">الاستوديو والإعدادات</string>
+    <string name="section_appearance_language">المظهر واللغة</string>
+    <string name="label_app_theme">مظهر التطبيق</string>
+    <string name="theme_dark">داكن</string>
+    <string name="theme_light">فاتح</string>
+    <string name="label_app_language">لغة التطبيق</string>
+    <string name="status_pill_active">مفعّل</string>
+    <string name="status_pill_paused">متوقف</string>
+    <string name="hero_active_title">3-Finger Shot شغّال ✓</string>
+    <string name="hero_active_sub">جاهز في كل مكان • السحب بـ 3 أصابع والأدوات نشطة</string>
+    <string name="hero_paused_title">فعّل 3-Finger Shot</string>
+    <string name="hero_paused_sub">اضغط لتشغيل السكرين شوت الفوري والعدسة الذكية</string>
+    <string name="hero_action_pause">إيقاف</string>
+    <string name="hero_action_resume">تشغيل</string>
+    <string name="hero_action_refresh">تحديث</string>
+    <string name="hero_action_enable">تفعيل ›</string>
 </resources>

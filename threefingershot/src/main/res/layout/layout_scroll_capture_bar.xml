@@ -19,7 +19,7 @@
         android:paddingEnd="10dp"
         android:paddingVertical="4dp">
 
-        <!-- Stop & Save Button (AppCompatImageView ensures app:tint works when inflated from Service) -->
+        <!-- Stop & Save Button (48dp height, clear status label) -->
         <LinearLayout
             android:id="@+id/btnScrollStop"
             android:layout_width="wrap_content"
@@ -32,11 +32,12 @@
             android:focusable="true"
             android:contentDescription="@string/scroll_stop_save">
 
-            <androidx.appcompat.widget.AppCompatImageView
+            <ImageView
                 android:layout_width="20dp"
                 android:layout_height="20dp"
                 android:src="@drawable/ic_scroll_stop"
-                app:tint="@color/accent_save"
+                android:tint="#FF60A5FA"
+                app:tint="#FF60A5FA"
                 android:importantForAccessibility="no"
                 android:scaleType="fitCenter" />
 
@@ -54,10 +55,10 @@
             android:layout_width="1dp"
             android:layout_height="24dp"
             android:layout_marginHorizontal="8dp"
-            android:background="@color/pill_divider" />
+            android:background="#33FFFFFF" />
 
         <!-- Red X Cancel Button (48dp touch target) -->
-        <androidx.appcompat.widget.AppCompatImageButton
+        <ImageButton
             android:id="@+id/btnScrollCancel"
             android:layout_width="48dp"
             android:layout_height="48dp"
@@ -65,7 +66,8 @@
             android:src="@drawable/ic_close_x"
             android:scaleType="fitCenter"
             android:padding="12dp"
-            app:tint="@color/accent_crimson"
+            android:tint="#FFF43F5E"
+            app:tint="#FFF43F5E"
             android:clickable="true"
             android:focusable="true"
             android:contentDescription="@string/scroll_cancel" />

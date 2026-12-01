@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">3-Finger Shot</string>
-    <string name="app_subtitle">Instant screenshot, long capture, Smart Lens &amp; screen recorder</string>
+    <string name="app_subtitle">Instant 3-finger screenshot, long capture &amp; screen recorder</string>
 
     <!-- Accessibility Service Metadata -->
-    <string name="accessibility_service_summary">Fast screenshot, Smart Lens, scrolling capture &amp; volume shortcuts</string>
-    <string name="accessibility_service_description">Enables fast screenshots, Smart Screen Lens translation, scrolling capture, screen recording shortcuts, and automatic Bank Mode pause when opening InstaPay.</string>
+    <string name="accessibility_service_summary">3-finger screenshot, scrolling capture &amp; volume shortcuts</string>
+    <string name="accessibility_service_description">Enables fast 3-finger swipe screenshots, scrolling capture, screen recording shortcuts, and automatic Bank Mode pause when opening InstaPay.</string>
+    <string name="gesture_bridge_summary">3-Finger Shot Scroll Helper</string>
+    <string name="gesture_bridge_description">On-demand helper enabled only during Long Scroll Screenshot and auto-disabled immediately afterward for zero touch latency.</string>
 
     <!-- Main Screen Status & Checklist -->
     <string name="status_active">Service Active &amp; Ready</string>
@@ -17,29 +19,26 @@
     <string name="section_shortcuts">SHORTCUTS &amp; TOOLS</string>
 
     <string name="setup_accessibility_title">Accessibility Service</string>
-    <string name="setup_accessibility_desc">Required for shortcuts, scrolling capture &amp; Smart Lens</string>
+    <string name="setup_accessibility_desc">Required for 3-finger swipe &amp; volume shortcuts</string>
     <string name="setup_usage_title">InstaPay Auto-Resume (Usage Access)</string>
     <string name="setup_usage_desc">Auto-pauses on InstaPay &amp; resumes when you exit</string>
     <string name="setup_battery_title">Unrestricted Battery</string>
     <string name="setup_battery_desc">Prevents system freezer from killing the service</string>
-    <string name="setup_autostart_title">Auto-Start &amp; Background Run</string>
+    <string name="setup_autostart_title">Auto-Start on Boot</string>
     <string name="setup_autostart_desc">Keeps shortcuts ready after restarting your phone</string>
     <string name="setup_runtime_title">Camera, Mic &amp; Phone Permissions</string>
-    <string name="setup_runtime_desc">Needed for screen recording, call helper &amp; camera tools</string>
+    <string name="setup_runtime_desc">Needed for screen/call recording &amp; camera tools</string>
     <string name="badge_ready">Ready</string>
     <string name="badge_setup">Enable</string>
 
     <!-- Shortcuts Cards -->
-    <string name="shortcut_swipe_title">Instant Screenshot Trigger</string>
+    <string name="shortcut_swipe_title">3-Finger Swipe Down</string>
     <string name="shortcut_swipe_desc">Swipe down with 3 fingers anywhere for an instant shot</string>
-    <string name="shortcut_swipe_desc_universal">3-finger swipe on supported phones, or use Volume Up+Down, Quick Settings Tile, or Accessibility Button on any Android device</string>
-    <string name="shortcut_lens_title">Smart Screen Lens Trigger</string>
+    <string name="shortcut_lens_title">3-Finger Swipe Up — Smart Lens</string>
     <string name="shortcut_lens_desc">Translate English on screen to Arabic &amp; extract phone numbers, WhatsApp, links &amp; EGP prices</string>
     <string name="tile_smart_lens_label">Smart Lens</string>
     <string name="shortcut_volume_title">Volume Up + Volume Down</string>
     <string name="shortcut_volume_desc">Press both together for screenshot, or during a call to record</string>
-    <string name="shortcut_universal_title">Quick Settings &amp; Accessibility Button</string>
-    <string name="shortcut_universal_desc">Works on every Android brand — add Quick Settings tiles or tap the Accessibility button for instant capture &amp; Smart Lens</string>
     <string name="shortcut_tools_title">Floating Studio Tools</string>
     <string name="shortcut_tools_desc">Share, crop, draw, blur, long scroll shot &amp; region screen record</string>
     <string name="tip_swipe_title">Quick Dismiss Tip</string>
@@ -96,6 +95,7 @@
     <string name="cd_scroll_shot">Long scrolling screenshot</string>
     <string name="cd_screen_record">Screen record</string>
     <string name="record_start">Start</string>
+    <string name="record_full">Full</string>
     <string name="record_cancel">Cancel</string>
     <string name="scroll_stop_save">Stop &amp; Save</string>
     <string name="scroll_cancel">Cancel scroll capture</string>
@@ -106,18 +106,29 @@
     <string name="chooser_open_with">Open with</string>
     <string name="chooser_share_screenshot">Share Screenshot</string>
     <string name="toast_instapay_paused_no_usage">Paused for InstaPay — enable Usage Access in the app for automatic resume</string>
-    <string name="toast_instapay_paused_no_adb">Paused for InstaPay — enable Instant Bank Mode (Shizuku/ADB) in the app for automatic resume</string>
     <string name="toast_scroll_reached_end">Reached end of page</string>
     <string name="toast_scroll_max_length">Reached maximum scroll length</string>
     <string name="toast_scroll_cancelled">Scroll capture cancelled</string>
     <string name="toast_screen_rec_saved">Screen recording saved to Gallery</string>
     <string name="toast_screen_rec_failed">Failed to save screen recording</string>
     <string name="toast_screen_rec_low_storage">Not enough storage space to record screen</string>
+    <string name="toast_screen_rec_no_mic_perm">Recording video without audio (enable Microphone permission for device audio)</string>
+    <string name="tile_lens_sub_active">Translate &amp; Extract</string>
+    <string name="tile_lens_sub_inactive">Service Off</string>
+    <string name="tile_lens_enable_first">Enable 3-Finger Shot service first</string>
+    <string name="tile_lens_paused_instapay">Paused temporarily for InstaPay protection</string>
     <string name="notif_screen_rec_channel">Screen Recording</string>
     <string name="notif_screen_rec_title">Screen recording active</string>
     <string name="notif_screen_rec_text">Press Volume Up + Down or tap Stop to save</string>
     <string name="notif_screen_rec_stop">Stop &amp; Save</string>
     <string name="notif_screen_rec_cancel">Cancel</string>
+    <string name="notif_call_rec_channel">Call Recording</string>
+    <string name="notif_call_rec_title">Call recording active</string>
+    <string name="notif_call_rec_text">Recording call audio</string>
+    <string name="toast_call_rec_started">Call recording started</string>
+    <string name="toast_call_rec_saved">Call recording saved</string>
+    <string name="toast_call_rec_finished">Call recording finished</string>
+    <string name="toast_call_rec_mic_error">Could not access microphone for call</string>
     <string name="notif_watchdog_channel">Bank Mode Guardian</string>
     <string name="notif_watchdog_desc">Temporary guardian while InstaPay is open</string>
     <string name="notif_watchdog_active_auto">Bank Mode active — will auto-resume when InstaPay closes</string>
@@ -127,16 +138,12 @@
 
     <!-- Live Controls & ADB Status -->
     <string name="section_controls">LIVE CONTROLS &amp; PREFERENCES</string>
+    <string name="ctrl_lens_title">3-Finger Swipe Up (Smart Lens)</string>
     <string name="ctrl_lens_desc">Instant full-screen Arabic translation &amp; data extraction</string>
-    <string name="ctrl_theme_title">Appearance Theme</string>
-    <string name="ctrl_theme_desc">Switch between Auto, Light &amp; Dark modes</string>
-    <string name="badge_theme_system">Auto</string>
-    <string name="badge_theme_light">Light</string>
-    <string name="badge_theme_dark">Dark</string>
     <string name="ctrl_volume_title">Volume Up + Down Shortcut</string>
-    <string name="ctrl_volume_desc">Turn off for 0ms instant single-press volume steps</string>
+    <string name="ctrl_volume_desc">Turn off for 0ms native touch &amp; volume (call record &amp; screen-record stop still work automatically)</string>
     <string name="ctrl_secret_cam_title">Lockscreen Quick Camera (3x Vol Up)</string>
-    <string name="ctrl_secret_cam_desc">Off by default to save overnight battery &amp; avoid pocket triggers</string>
+    <string name="ctrl_secret_cam_desc">Turn off to prevent accidental recording in pocket</string>
     <string name="ctrl_secret_vib_title">Camera Confirmation Haptic</string>
     <string name="ctrl_secret_vib_desc">Pocket feel vs ultra-quiet desk pulse</string>
     <string name="badge_vib_strong">Strong</string>
@@ -155,27 +162,6 @@
     <string name="dialog_adb_message">To let Android automatically re-enable 3-Finger Shot after closing InstaPay without opening Settings manually, run this one-time ADB command from a PC:\n\nadb shell pm grant com.fasha.threefingershot android.permission.WRITE_SECURE_SETTINGS</string>
     <string name="action_copy_cmd">Copy Command</string>
     <string name="toast_adb_copied">ADB command copied</string>
-    <string name="badge_shizuku">Shizuku</string>
-    <string name="action_open_shizuku">Open Shizuku</string>
-    <string name="toast_shizuku_activating">Activating developer permissions via Shizuku…</string>
-    <string name="toast_shizuku_success">All developer permissions &amp; service activated via Shizuku!</string>
-    <string name="toast_shizuku_denied">Shizuku authorization was denied</string>
-    <string name="toast_shizuku_failed">Could not complete Shizuku setup — verify Shizuku is running</string>
-    <string name="update_banner_title">New Update Available</string>
-    <string name="update_banner_subtitle">Tap to download &amp; install directly inside the app</string>
-    <string name="update_banner_subtitle_sha">Build #%1$s is ready — tap Update to install now</string>
-    <string name="action_update_now">Update</string>
-    <string name="setup_update_title">App Updates</string>
-    <string name="setup_update_desc_checking">Checking for updates…</string>
-    <string name="setup_update_desc_current">Current build #%1$s — tap to check for updates</string>
-    <string name="setup_update_desc_available">New build #%1$s available — tap to update</string>
-    <string name="badge_up_to_date">Latest</string>
-    <string name="badge_update_available">Update</string>
-    <string name="update_progress_fmt">Downloading %1$d%%…</string>
-    <string name="update_installing_silent">Installing silently via Shizuku &amp; restarting…</string>
-    <string name="update_installing_prompt">Opening installer…</string>
-    <string name="toast_update_latest">You are on the latest build (#%1$s)</string>
-    <string name="toast_update_failed">Update download failed — check internet connection</string>
     <string name="editor_copy">Copy to Clipboard</string>
 
     <!-- Smart Screen Lens -->
@@ -199,22 +185,7 @@
     <string name="lens_btn_send">Send</string>
     <string name="lens_extracted_data">Extracted Data</string>
     <string name="lens_extracted_prefix">Extracted: %1$s</string>
-    <string name="lens_badge_link">Link</string>
-    <string name="lens_badge_email">Email</string>
-    <string name="lens_unit_phones">%1$d Phone</string>
-    <string name="lens_unit_prices">%1$d Price</string>
-    <string name="lens_unit_links">%1$d Link</string>
-    <string name="lens_unit_emails">%1$d Email</string>
-    <string name="lens_unit_codes">%1$d Code</string>
-    <string name="lens_cd_scroll_up">Scroll page up</string>
-    <string name="lens_cd_scroll_down">Scroll page down</string>
-    <string name="lens_cd_close">Close Smart Lens</string>
-    <string name="lens_cd_copy_all">Copy all visible text</string>
-    <string name="lens_cd_entities">Toggle extracted data sheet</string>
-    <string name="lens_tile_subtitle_active">Scan &amp; Translate</string>
-    <string name="lens_tile_subtitle_inactive">Enable Service</string>
-    <string name="lens_toast_enable_service">Enable 3-Finger Shot Accessibility Service first</string>
-    <string name="lens_toast_paused_banking">Paused during InstaPay Banking Mode</string>
+    <string name="lens_data_count">Data (%1$d)</string>
     <string name="lens_copied_selection">Copied selection</string>
     <string name="lens_copied_original">Copied original</string>
     <string name="lens_copied_all_translated">Copied all translated text</string>
@@ -240,16 +211,27 @@
     <string name="lens_studio_title">Smart Screen Lens</string>
     <string name="lens_studio_pair">EN / Auto ➔ AR</string>
     <string name="lens_studio_subtitle">Swipe 3 fingers up anywhere to translate screen text in-place at exact 1:1 font size while protecting Arabic text.</string>
-    <string name="lens_studio_subtitle_universal">Launch via 3-finger swipe up, Quick Settings tile, or the button below to translate screen text in-place at exact 1:1 font size while protecting Arabic text.</string>
     <string name="lens_feat_fontsize">✦ Exact 1:1 Font Size</string>
     <string name="lens_feat_arabic_guard">✦ Arabic Text Shield</string>
     <string name="lens_feat_entities">✦ Phones &amp; EGP Prices</string>
     <string name="lens_feat_offline">✦ Hybrid Online + Offline</string>
     <string name="lens_btn_launch_now">Launch Smart Lens Now</string>
 
-    <!-- Crash Diagnostics Banner (hidden unless a crash occurred) -->
-    <string name="crash_banner_title">Last Crash Report Detected</string>
-    <string name="crash_banner_copy">Copy Details</string>
-    <string name="crash_banner_dismiss">Dismiss</string>
-    <string name="toast_crash_copied">Crash details copied</string>
+    <!-- Studio Appearance & Language -->
+    <string name="studio_header_subtitle">STUDIO &amp; PREFERENCES</string>
+    <string name="section_appearance_language">APPEARANCE &amp; LANGUAGE</string>
+    <string name="label_app_theme">App Theme</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Light</string>
+    <string name="label_app_language">App Language</string>
+    <string name="status_pill_active">Active</string>
+    <string name="status_pill_paused">Paused</string>
+    <string name="hero_active_title">3-Finger Shot Active ✓</string>
+    <string name="hero_active_sub">Ready everywhere • 3-finger swipe &amp; tools live</string>
+    <string name="hero_paused_title">Enable 3-Finger Shot</string>
+    <string name="hero_paused_sub">Tap to activate instant screenshot &amp; Smart Lens</string>
+    <string name="hero_action_pause">Pause</string>
+    <string name="hero_action_resume">Resume</string>
+    <string name="hero_action_refresh">Refresh</string>
+    <string name="hero_action_enable">Enable ›</string>
 </resources>

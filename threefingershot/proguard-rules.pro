@@ -1,9 +1,9 @@
 # ProGuard / R8 keep rules for threefingershot
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Keep Android application/service/activity/receiver entry points
--keep class com.fasha.threefingershot.ThreeFingerApplication { *; }
+# Keep Android service/activity/receiver entry points
 -keep class com.fasha.threefingershot.ThreeFingerAccessibilityService { *; }
+-keep class com.fasha.threefingershot.GestureBridgeAccessibilityService { *; }
 -keep class com.fasha.threefingershot.InstaPayWatchdogService { *; }
 -keep class com.fasha.threefingershot.WatchdogHeartbeatReceiver { *; }
 -keep class com.fasha.threefingershot.BootReceiver { *; }
@@ -11,6 +11,7 @@
 -keep class com.fasha.threefingershot.screenlens.SmartLensTileService { *; }
 -keep class com.fasha.threefingershot.ScreenRecorderService { *; }
 -keep class com.fasha.threefingershot.SecretCameraService { *; }
+-keep class com.fasha.threefingershot.CallRecorderService { *; }
 -keep class com.fasha.threefingershot.MainActivity { *; }
 -keep class com.fasha.threefingershot.CropScreenshotActivity { *; }
 -keep class com.fasha.threefingershot.ScreenRecordPermissionActivity { *; }
@@ -34,16 +35,3 @@
 -dontwarn android.hardware.input.InputManagerGlobal
 -dontwarn android.hardware.input.IInputManager
 -dontwarn android.hardware.input.IInputManager$Stub
-
-# Keep Shizuku UserService, AIDL binder entry points & ALL Shizuku API/server binder classes
--keep class com.fasha.threefingershot.ShizukuSetupService { *; }
--keep class com.fasha.threefingershot.ShizukuScriptBuilder { *; }
--keep class com.fasha.threefingershot.ShizukuSetupHelper { *; }
--keep interface com.fasha.threefingershot.IShizukuSetupService { *; }
--keep class com.fasha.threefingershot.IShizukuSetupService** { *; }
--keep class rikka.shizuku.** { *; }
--keep class rikka.sui.** { *; }
--keep class moe.shizuku.** { *; }
--dontwarn rikka.shizuku.**
--dontwarn rikka.sui.**
--dontwarn moe.shizuku.**

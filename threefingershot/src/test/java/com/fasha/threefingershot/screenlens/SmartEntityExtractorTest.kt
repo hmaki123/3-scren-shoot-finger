@@ -246,39 +246,4 @@ class SmartEntityExtractorTest {
             engine.repairStylizedFontOcrGlyphs("fostering a passion for ggm nastics.")
         )
     }
-
-    @Test
-    fun extractsSuffixCurrencySymbolsAndRejectsFalsePrefixWords() {
-        val rates = mapOf("USD" to 50.0, "EUR" to 54.0, "GBP" to 63.0, "SAR" to 13.0)
-        val sample = "Prices: 50$, 100€ and 25£. Also CAESAR 20 and ENTREPRENEUR 100 are not currencies."
-        val currencies = SmartEntityExtractor.extractAll(sample, rates).filterIsInstance<SmartEntity.Currency>()
-
-        assertEquals("Expected exactly 3 currencies (USD, EUR, GBP), got: $currencies", 3, currencies.size)
-        assertTrue(currencies.any { it.currencyCode == "USD" && it.amount == 50.0 })
-        assertTrue(currencies.any { it.currencyCode == "EUR" && it.amount == 100.0 })
-        assertTrue(currencies.any { it.currencyCode == "GBP" && it.amount == 25.0 })
-        assertFalse("CAESAR 20 must NOT false-match SAR", currencies.any { it.currencyCode == "SAR" })
-    }
-
-    @Test
-    fun validatesIbanMod97ChecksumAndRejectsRandomSkus() {
-        val sample = """
-            Valid EG: EG380019000500000000263180002
-            Valid UK: GB82 WEST 1234 5698 7654 32
-            Invalid Checksum EG: EG390019000500000000263180002
-            Random SKU: AB123456789012345678
-        """.trimIndent()
-
-        val ibans = SmartEntityExtractor.extractAll(sample)
-            .filterIsInstance<SmartEntity.SmartCode>()
-            .filter { it.label == "IBAN" }
-            .map { it.value }
-            .toSet()
-
-        assertEquals(setOf("EG380019000500000000263180002", "GB82WEST12345698765432"), ibans)
-        assertTrue(SmartEntityExtractor.isValidIban("EG380019000500000000263180002"))
-        assertTrue(SmartEntityExtractor.isValidIban("GB82 WEST 1234 5698 7654 32"))
-        assertFalse(SmartEntityExtractor.isValidIban("EG390019000500000000263180002"))
-        assertFalse(SmartEntityExtractor.isValidIban("AB123456789012345678"))
-    }
 }

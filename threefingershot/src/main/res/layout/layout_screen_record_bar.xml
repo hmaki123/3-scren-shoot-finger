@@ -31,7 +31,7 @@
             android:clickable="true"
             android:focusable="true">
 
-            <androidx.appcompat.widget.AppCompatImageView
+            <ImageView
                 android:layout_width="20dp"
                 android:layout_height="20dp"
                 android:src="@drawable/ic_record_dot"
@@ -52,7 +52,7 @@
             android:layout_width="1dp"
             android:layout_height="22dp"
             android:layout_marginHorizontal="6dp"
-            android:background="@color/pill_divider" />
+            android:background="#2EFFFFFF" />
 
         <!-- FULL / BOX REGION TOGGLE Button -->
         <LinearLayout
@@ -66,12 +66,11 @@
             android:clickable="true"
             android:focusable="true">
 
-            <androidx.appcompat.widget.AppCompatImageView
+            <ImageView
                 android:id="@+id/ivRecordFull"
                 android:layout_width="18dp"
                 android:layout_height="18dp"
                 android:src="@drawable/ic_fullscreen"
-                app:tint="@color/text_primary"
                 android:importantForAccessibility="no"
                 android:scaleType="fitCenter" />
 
@@ -91,10 +90,10 @@
             android:layout_width="1dp"
             android:layout_height="22dp"
             android:layout_marginHorizontal="6dp"
-            android:background="@color/pill_divider" />
+            android:background="#2EFFFFFF" />
 
         <!-- Red X Cancel Button (48dp touch target) -->
-        <androidx.appcompat.widget.AppCompatImageButton
+        <ImageButton
             android:id="@+id/btnRecordCancel"
             android:layout_width="48dp"
             android:layout_height="48dp"
@@ -102,7 +101,8 @@
             android:src="@drawable/ic_close_x"
             android:scaleType="fitCenter"
             android:padding="12dp"
-            app:tint="@color/accent_crimson"
+            android:tint="#FFF43F5E"
+            app:tint="#FFF43F5E"
             android:clickable="true"
             android:focusable="true"
             android:contentDescription="@string/record_cancel" />

@@ -1,323 +1,292 @@
 package com.fasha.threefingershot
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.AppCompatButton
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import com.google.android.material.materialswitch.MaterialSwitch
-import rikka.shizuku.Shizuku
+import java.util.Locale
 
+/**
+ * Ultra-clean, card-free, zero-green editorial Settings Studio:
+ * - Minimal top bar with ONLY: Pause toggle (turns translucent red when paused), Dark/Light toggle, Arabic/English toggle.
+ * - Zero cards anywhere — flat, organized sections with distinct colored section headers.
+ * - Dark Mode: Pure Black (#000000) background with Off-White (#E8E5DE) borders & transparent buttons.
+ * - Light Mode: Pure White (#FFFFFF) background with Black (#111111) borders & transparent buttons.
+ * - Instant zero-refresh, zero-flicker live Arabic/English and Dark/Light switching (no Activity recreate!).
+ * - Subtle tactile haptic vibration on every activation button, toggle, and selector.
+ */
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val REQ_RUNTIME_PERMS = 101
         private const val KEY_PROMPTED_USAGE = "key_prompted_usage"
-        private const val KEY_ATTEMPTED_AUTO_SHIZUKU = "key_attempted_auto_shizuku"
-        private const val KEY_SHIZUKU_FAILED = "key_shizuku_failed"
+        private const val KEY_SCROLL_Y = "key_scroll_y"
     }
 
-    private lateinit var layoutStatusBadge: View
-    private lateinit var viewStatusDot: View
-    private lateinit var tvStatusBadge: TextView
-    private lateinit var cardUpdateBanner: View
-    private lateinit var tvUpdateTitle: TextView
-    private lateinit var tvUpdateSubtitle: TextView
-    private lateinit var btnUpdateNow: TextView
-    private lateinit var cardCrashBanner: View
-    private lateinit var tvCrashSummary: TextView
-    private lateinit var btnCopyCrash: TextView
-    private lateinit var btnDismissCrash: TextView
-    private lateinit var btnPrimaryAction: AppCompatButton
+    private data class StudioPalette(
+        val bg: Int,
+        val header: Int,
+        val border: Int,
+        val borderSubtle: Int,
+        val divider: Int,
+        val textPrimary: Int,
+        val textSecondary: Int,
+        val textReadyMuted: Int,
+        val sectionAccent: Int,
+        val pausedFillRed: Int,
+        val pausedStrokeRed: Int,
+        val pausedTextRed: Int,
+        val iconTint: Int,
+        val switchOnTrack: Int,
+        val switchThumbOn: Int,
+        val switchThumbOff: Int,
+        val ripple: Int,
+        val isLight: Boolean
+    )
 
-    private lateinit var rowSetupAccessibility: View
-    private lateinit var badgeAccessibility: TextView
-    private lateinit var rowSetupUsage: View
-    private lateinit var badgeUsage: TextView
-    private lateinit var rowSetupAdb: View
-    private lateinit var badgeAdb: TextView
-    private lateinit var rowSetupBattery: View
-    private lateinit var badgeBattery: TextView
-    private lateinit var rowSetupRuntime: View
-    private lateinit var badgeRuntime: TextView
-    private lateinit var rowSetupAutoStart: View
-    private lateinit var rowSetupUpdate: View
-    private lateinit var tvSetupUpdateDesc: TextView
-    private lateinit var badgeUpdate: TextView
+    private fun darkPalette() = StudioPalette(
+        bg = Color.parseColor("#000000"),
+        header = Color.parseColor("#000000"),
+        border = Color.parseColor("#E8E5DE"),           // Crisp Off-White borders
+        borderSubtle = Color.parseColor("#4A4843"),     // Subtle secondary outline
+        divider = Color.parseColor("#1F1E1C"),          // Clean flat row hairline
+        textPrimary = Color.parseColor("#F5F3EE"),      // Crisp Off-White text
+        textSecondary = Color.parseColor("#9A9892"),    // Balanced secondary text
+        textReadyMuted = Color.parseColor("#B5B2AA"),   // Calm monochrome ready text (ZERO green!)
+        sectionAccent = Color.parseColor("#60A5FA"),    // Distinct Electric Blue section headers
+        pausedFillRed = Color.argb(64, 239, 68, 68),    // Translucent red when paused
+        pausedStrokeRed = Color.parseColor("#EF4444"),
+        pausedTextRed = Color.parseColor("#FCA5A5"),
+        iconTint = Color.parseColor("#E8E5DE"),
+        switchOnTrack = Color.parseColor("#E8E5DE"),
+        switchThumbOn = Color.parseColor("#000000"),
+        switchThumbOff = Color.parseColor("#E8E5DE"),
+        ripple = Color.argb(38, 232, 229, 222),
+        isLight = false
+    )
 
-    private lateinit var rowCtrlLens: View
-    private lateinit var switchCtrlLens: MaterialSwitch
-    private lateinit var tvLensStudioSubtitle: TextView
-    private lateinit var tvShortcutSwipeDesc: TextView
-    private lateinit var btnLaunchSmartLens: AppCompatButton
-    private lateinit var rowCtrlTheme: View
-    private lateinit var badgeCtrlTheme: TextView
-    private lateinit var rowCtrlVolume: View
-    private lateinit var switchCtrlVolume: MaterialSwitch
-    private lateinit var rowCtrlSecretCam: View
-    private lateinit var switchCtrlSecretCam: MaterialSwitch
-    private lateinit var rowCtrlSecretVib: View
-    private lateinit var badgeCtrlSecretVib: TextView
-    private lateinit var rowCtrlShutterSound: View
-    private lateinit var switchCtrlShutterSound: MaterialSwitch
-    private lateinit var rowCtrlPreviewTime: View
-    private lateinit var badgeCtrlPreviewTime: TextView
+    private fun lightPalette() = StudioPalette(
+        bg = Color.parseColor("#FFFFFF"),
+        header = Color.parseColor("#FFFFFF"),
+        border = Color.parseColor("#111111"),           // Crisp Black borders
+        borderSubtle = Color.parseColor("#B8B8B8"),     // Subtle secondary outline
+        divider = Color.parseColor("#E6E6E6"),          // Clean flat row hairline
+        textPrimary = Color.parseColor("#0A0A0A"),      // Crisp Black text
+        textSecondary = Color.parseColor("#5C5C5C"),    // Balanced secondary text
+        textReadyMuted = Color.parseColor("#555555"),   // Calm monochrome ready text (ZERO green!)
+        sectionAccent = Color.parseColor("#1D4ED8"),    // Distinct Royal Cobalt section headers
+        pausedFillRed = Color.argb(46, 220, 38, 38),    // Translucent red when paused
+        pausedStrokeRed = Color.parseColor("#DC2626"),
+        pausedTextRed = Color.parseColor("#B91C1C"),
+        iconTint = Color.parseColor("#111111"),
+        switchOnTrack = Color.parseColor("#111111"),
+        switchThumbOn = Color.parseColor("#FFFFFF"),
+        switchThumbOff = Color.parseColor("#111111"),
+        ripple = Color.argb(28, 17, 17, 17),
+        isLight = true
+    )
+
+    private lateinit var pal: StudioPalette
+    private lateinit var uiCtx: Context
+    private var isAr: Boolean = false
+
+    // Bundled Fasha Studio fonts (immune to OEM serif overrides)
+    private lateinit var tfRegular: Typeface
+    private lateinit var tfMedium: Typeface
+    private lateinit var tfBold: Typeface
+    private lateinit var tfLatinBold: Typeface
 
     private val uiHandler = Handler(Looper.getMainLooper())
+    private var cachedVibrator: Vibrator? = null
     private var promptedUsageThisSession = false
-    private var attemptedAutoShizukuThisSession = false
-    private var shizukuFailedThisSession = false
-    private var awaitingShizukuPermissionDialog = false
-    private var pendingShizukuEnableFallback = false
-    private var isBindingControls = false
     private var usageDialog: AlertDialog? = null
     private var adbDialog: AlertDialog? = null
-    private var pendingUpdateInfo: AppUpdateHelper.UpdateInfo? = null
-    private var activeCrashReport: CrashDiagnosticsHelper.CrashReport? = null
 
-    private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
-        uiHandler.post {
-            if (!isFinishing && !isDestroyed) {
-                updateStatus()
-                maybeAutoSetupViaShizuku()
-            }
+    // Cached system-bar + cutout insets so in-place language/theme rebuilds NEVER jump under the status bar!
+    private var lastInsetLeft: Int = 0
+    private var lastInsetTop: Int = 0
+    private var lastInsetRight: Int = 0
+    private var lastInsetBottom: Int = 0
+
+    // Dynamic UI references
+    private lateinit var mainScrollView: ScrollView
+    private lateinit var topPauseBtn: TextView
+    private lateinit var topThemeBtn: TextView
+    private lateinit var topLangBtn: TextView
+
+    private lateinit var lensSwitch: PremiumSwitchView
+    private lateinit var volumeSwitch: PremiumSwitchView
+    private lateinit var secretCamSwitch: PremiumSwitchView
+    private lateinit var secretVibBar: SegmentedLevelBar
+    private lateinit var shutterSoundSwitch: PremiumSwitchView
+    private lateinit var previewDurationBar: SegmentedLevelBar
+
+    private lateinit var btnAccessibility: TextView
+    private lateinit var btnUsage: TextView
+    private lateinit var btnAdb: TextView
+    private lateinit var btnBattery: TextView
+    private lateinit var btnRuntime: TextView
+    private lateinit var rowSetupAutoStart: View
+    private lateinit var dividerAutoStart: View
+
+    override fun attachBaseContext(newBase: Context) {
+        ThreeFingerPreferences.ensureLoaded(newBase)
+        val lang = ThreeFingerPreferences.appLanguage
+        if (lang == "ar" || lang == "en") {
+            val locale = Locale(lang)
+            Locale.setDefault(locale)
+            val cfg = Configuration(newBase.resources.configuration)
+            cfg.setLocale(locale)
+            cfg.setLayoutDirection(locale)
+            super.attachBaseContext(newBase.createConfigurationContext(cfg))
+        } else {
+            super.attachBaseContext(newBase)
         }
     }
 
-    private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
-        uiHandler.post {
-            if (!isFinishing && !isDestroyed) {
-                shizukuFailedThisSession = true
-                awaitingShizukuPermissionDialog = false
-                updateStatus()
-            }
+    private fun buildLocalizedContext(langCode: String): Context {
+        val effectiveLang = when (langCode) {
+            "ar", "en" -> langCode
+            else -> if (resources.configuration.locales[0].language == "ar") "ar" else "en"
         }
+        val locale = Locale(effectiveLang)
+        Locale.setDefault(locale)
+        val cfg = Configuration(resources.configuration)
+        cfg.setLocale(locale)
+        cfg.setLayoutDirection(locale)
+        return createConfigurationContext(cfg)
     }
 
-    private val shizukuPermissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-        if (requestCode != ShizukuSetupHelper.REQ_CODE_SHIZUKU) return@OnRequestPermissionResultListener
-        uiHandler.post {
-            if (isFinishing || isDestroyed) return@post
-            awaitingShizukuPermissionDialog = false
-            val fallbackToSettings = pendingShizukuEnableFallback
-            pendingShizukuEnableFallback = false
-            if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                shizukuFailedThisSession = false
-                runShizukuAutoSetup(
-                    showProgressToast = true,
-                    fallbackToAccessibilitySettings = fallbackToSettings
-                )
-            } else {
-                shizukuFailedThisSession = true
-                Toast.makeText(this, getString(R.string.toast_shizuku_denied), Toast.LENGTH_SHORT).show()
-                updateStatus()
-                if (fallbackToSettings) {
-                    openAccessibilitySettingsFallback()
-                }
-            }
-        }
-    }
+    private fun tr(@StringRes id: Int): String = uiCtx.getString(id)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         ThreeFingerPreferences.reloadFromDisk(this)
-        ThreeFingerPreferences.applyThemeMode()
+        pal = if (ThreeFingerPreferences.isLightTheme) lightPalette() else darkPalette()
         super.onCreate(savedInstanceState)
 
         promptedUsageThisSession = savedInstanceState?.getBoolean(KEY_PROMPTED_USAGE, false) == true
-        attemptedAutoShizukuThisSession = savedInstanceState?.getBoolean(KEY_ATTEMPTED_AUTO_SHIZUKU, false) == true
-        shizukuFailedThisSession = savedInstanceState?.getBoolean(KEY_SHIZUKU_FAILED, false) == true
-        AppUpdateHelper.cleanupStaleApks(this)
+        val savedLang = ThreeFingerPreferences.appLanguage
+        isAr = when (savedLang) {
+            "ar" -> true
+            "en" -> false
+            else -> resources.configuration.locales[0].language == "ar"
+        }
+        uiCtx = buildLocalizedContext(if (isAr) "ar" else "en")
 
-        try {
-            Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
-            Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
-            Shizuku.addRequestPermissionResultListener(shizukuPermissionResultListener)
-        } catch (_: Throwable) {}
-
-        // Edge-to-edge DayNight system bars (adapts icons cleanly for Light Mode & Dark Mode)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        val isNightMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-        insetsController.isAppearanceLightStatusBars = !isNightMode
-        insetsController.isAppearanceLightNavigationBars = !isNightMode
+        applySystemBarsForPalette()
+        loadStudioFonts()
+        val root = buildRootView()
+        setContentView(root)
+        ViewCompat.requestApplyInsets(root)
 
-        setContentView(R.layout.activity_main)
-
-        val mainContent = findViewById<View>(R.id.mainContent)
-        val density = resources.displayMetrics.density
-        ViewCompat.setOnApplyWindowInsetsListener(mainContent) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            v.setPadding(
-                (20 * density).toInt() + bars.left,
-                (24 * density).toInt() + bars.top,
-                (20 * density).toInt() + bars.right,
-                (28 * density).toInt() + bars.bottom
-            )
-            insets
-        }
-
-        layoutStatusBadge = findViewById(R.id.layoutStatusBadge)
-        viewStatusDot = findViewById(R.id.viewStatusDot)
-        tvStatusBadge = findViewById(R.id.tvStatusBadge)
-        cardUpdateBanner = findViewById(R.id.cardUpdateBanner)
-        tvUpdateTitle = findViewById(R.id.tvUpdateTitle)
-        tvUpdateSubtitle = findViewById(R.id.tvUpdateSubtitle)
-        btnUpdateNow = findViewById(R.id.btnUpdateNow)
-        cardCrashBanner = findViewById(R.id.cardCrashBanner)
-        tvCrashSummary = findViewById(R.id.tvCrashSummary)
-        btnCopyCrash = findViewById(R.id.btnCopyCrash)
-        btnDismissCrash = findViewById(R.id.btnDismissCrash)
-        btnPrimaryAction = findViewById(R.id.btnPrimaryAction)
-
-        rowSetupAccessibility = findViewById(R.id.rowSetupAccessibility)
-        badgeAccessibility = findViewById(R.id.badgeAccessibility)
-        rowSetupUsage = findViewById(R.id.rowSetupUsage)
-        badgeUsage = findViewById(R.id.badgeUsage)
-        rowSetupAdb = findViewById(R.id.rowSetupAdb)
-        badgeAdb = findViewById(R.id.badgeAdb)
-        rowSetupBattery = findViewById(R.id.rowSetupBattery)
-        badgeBattery = findViewById(R.id.badgeBattery)
-        rowSetupRuntime = findViewById(R.id.rowSetupRuntime)
-        badgeRuntime = findViewById(R.id.badgeRuntime)
-        rowSetupAutoStart = findViewById(R.id.rowSetupAutoStart)
-        rowSetupUpdate = findViewById(R.id.rowSetupUpdate)
-        tvSetupUpdateDesc = findViewById(R.id.tvSetupUpdateDesc)
-        badgeUpdate = findViewById(R.id.badgeUpdate)
-
-        rowCtrlLens = findViewById(R.id.rowCtrlLens)
-        switchCtrlLens = findViewById(R.id.switchCtrlLens)
-        tvLensStudioSubtitle = findViewById(R.id.tvLensStudioSubtitle)
-        tvShortcutSwipeDesc = findViewById(R.id.tvShortcutSwipeDesc)
-        btnLaunchSmartLens = findViewById(R.id.btnLaunchSmartLens)
-        rowCtrlTheme = findViewById(R.id.rowCtrlTheme)
-        badgeCtrlTheme = findViewById(R.id.badgeCtrlTheme)
-        rowCtrlVolume = findViewById(R.id.rowCtrlVolume)
-        switchCtrlVolume = findViewById(R.id.switchCtrlVolume)
-        rowCtrlSecretCam = findViewById(R.id.rowCtrlSecretCam)
-        switchCtrlSecretCam = findViewById(R.id.switchCtrlSecretCam)
-        rowCtrlSecretVib = findViewById(R.id.rowCtrlSecretVib)
-        badgeCtrlSecretVib = findViewById(R.id.badgeCtrlSecretVib)
-        rowCtrlShutterSound = findViewById(R.id.rowCtrlShutterSound)
-        switchCtrlShutterSound = findViewById(R.id.switchCtrlShutterSound)
-        rowCtrlPreviewTime = findViewById(R.id.rowCtrlPreviewTime)
-        badgeCtrlPreviewTime = findViewById(R.id.badgeCtrlPreviewTime)
-
-        // Adapt shortcut guidance cleanly across ALL Android manufacturers
-        if (!DeviceCompatHelper.isTranssionDevice()) {
-            tvShortcutSwipeDesc.setText(R.string.shortcut_swipe_desc_universal)
-            tvLensStudioSubtitle.setText(R.string.lens_studio_subtitle_universal)
-        }
-
-        tvSetupUpdateDesc.text = getString(
-            R.string.setup_update_desc_current,
-            AppUpdateHelper.getLocalCommitSha(this)
-        )
-
-        cardUpdateBanner.setOnClickListener { startInAppUpdate() }
-        btnUpdateNow.setOnClickListener { startInAppUpdate() }
-        btnCopyCrash.setOnClickListener { copyActiveCrashReport() }
-        btnDismissCrash.setOnClickListener { dismissActiveCrashReport() }
-        btnPrimaryAction.setOnClickListener { handlePrimaryActionClick() }
-        rowSetupAccessibility.setOnClickListener { enableAccessibilityService(allowShizukuShortcut = false) }
-        rowSetupUsage.setOnClickListener { openUsageAccessSettings() }
-        rowSetupAdb.setOnClickListener { handleAdbOrShizukuClick() }
-        rowSetupBattery.setOnClickListener { requestBatteryExemption() }
-        rowSetupRuntime.setOnClickListener { requestRuntimePermissions() }
-        rowSetupAutoStart.setOnClickListener { openAutoStartSettings() }
-        rowSetupUpdate.setOnClickListener { handleManualUpdateRowClick() }
-
-        rowCtrlLens.setOnClickListener { switchCtrlLens.toggle() }
-        switchCtrlLens.setOnCheckedChangeListener { _, isChecked ->
-            if (isBindingControls) return@setOnCheckedChangeListener
-            ThreeFingerPreferences.setSmartLensSwipeUpEnabled(this, isChecked)
-        }
-
-        btnLaunchSmartLens.setOnClickListener {
-            val svc = ThreeFingerAccessibilityService.instance
-            if (svc == null || !AccessibilityHelper.isServiceBound(this)) {
-                enableAccessibilityService()
-            } else {
-                if (!ThreeFingerPreferences.smartLensSwipeUpEnabled) {
-                    ThreeFingerPreferences.setSmartLensSwipeUpEnabled(this, true)
-                    updateControlsUi()
-                }
-                moveTaskToBack(true)
-                uiHandler.postDelayed({
-                    ThreeFingerAccessibilityService.instance?.triggerSmartScreenLens("Studio Launch")
-                }, 420L)
-            }
-        }
-
-        rowCtrlTheme.setOnClickListener {
-            ThreeFingerPreferences.cycleThemeMode(this)
-            updateControlsUi()
-        }
-
-        rowCtrlVolume.setOnClickListener { switchCtrlVolume.toggle() }
-        switchCtrlVolume.setOnCheckedChangeListener { _, isChecked ->
-            if (isBindingControls) return@setOnCheckedChangeListener
-            ThreeFingerPreferences.setVolumeShortcutEnabled(this, isChecked)
-        }
-
-        rowCtrlSecretCam.setOnClickListener { switchCtrlSecretCam.toggle() }
-        switchCtrlSecretCam.setOnCheckedChangeListener { _, isChecked ->
-            if (isBindingControls) return@setOnCheckedChangeListener
-            ThreeFingerPreferences.setSecretCameraEnabled(this, isChecked)
-        }
-
-        rowCtrlSecretVib.setOnClickListener {
-            ThreeFingerPreferences.setSecretVibrationQuiet(this, !ThreeFingerPreferences.secretVibrationQuiet)
-            SecretVibrator.vibrate(this, started = true)
-            updateControlsUi()
-        }
-
-        rowCtrlShutterSound.setOnClickListener { switchCtrlShutterSound.toggle() }
-        switchCtrlShutterSound.setOnCheckedChangeListener { _, isChecked ->
-            if (isBindingControls) return@setOnCheckedChangeListener
-            ThreeFingerPreferences.setShutterSoundEnabled(this, isChecked)
-        }
-
-        rowCtrlPreviewTime.setOnClickListener {
-            ThreeFingerPreferences.cyclePreviewDurationMs(this)
-            updateControlsUi()
+        val restoredScrollY = savedInstanceState?.getInt(KEY_SCROLL_Y, 0) ?: 0
+        if (restoredScrollY > 0) {
+            mainScrollView.post { mainScrollView.scrollTo(0, restoredScrollY) }
         }
 
         updateStatus()
     }
 
+    private fun applySystemBarsForPalette() {
+        window.setBackgroundDrawable(ColorDrawable(pal.bg))
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.isAppearanceLightStatusBars = pal.isLight
+        insetsController.isAppearanceLightNavigationBars = pal.isLight
+    }
+
+    /**
+     * Rebuilds the UI in-place on the existing Window — ZERO Activity recreation, ZERO flash,
+     * ZERO weird refresh when switching Arabic ↔ English or Dark ↔ Light!
+     */
+    private fun rebuildUiInPlace() {
+        val savedScrollY = if (::mainScrollView.isInitialized) mainScrollView.scrollY else 0
+        applySystemBarsForPalette()
+        loadStudioFonts()
+        val root = buildRootView()
+        setContentView(root)
+        ViewCompat.requestApplyInsets(root)
+        updateStatus()
+        if (savedScrollY > 0) {
+            mainScrollView.post { mainScrollView.scrollTo(0, savedScrollY) }
+        }
+    }
+
+    private fun loadStudioFonts() {
+        val gsReg = try { Typeface.createFromAsset(assets, "fonts/GoogleSans-Regular.ttf") } catch (_: Throwable) { Typeface.SANS_SERIF }
+        val gsMed = try { Typeface.createFromAsset(assets, "fonts/GoogleSans-Medium.ttf") } catch (_: Throwable) { gsReg }
+        val notoAr = try { Typeface.createFromAsset(assets, "fonts/NotoSansArabic-Regular.ttf") } catch (_: Throwable) { Typeface.SANS_SERIF }
+
+        tfLatinBold = Typeface.create(gsMed, Typeface.BOLD)
+        if (isAr) {
+            tfRegular = notoAr
+            tfMedium = Typeface.create(notoAr, Typeface.NORMAL)
+            tfBold = Typeface.create(notoAr, Typeface.BOLD)
+        } else {
+            tfRegular = gsReg
+            tfMedium = gsMed
+            tfBold = tfLatinBold
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(KEY_PROMPTED_USAGE, promptedUsageThisSession)
-        outState.putBoolean(KEY_ATTEMPTED_AUTO_SHIZUKU, attemptedAutoShizukuThisSession)
-        outState.putBoolean(KEY_SHIZUKU_FAILED, shizukuFailedThisSession)
+        if (::mainScrollView.isInitialized) {
+            outState.putInt(KEY_SCROLL_Y, mainScrollView.scrollY)
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        try {
-            Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener)
-            Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
-            Shizuku.removeRequestPermissionResultListener(shizukuPermissionResultListener)
-        } catch (_: Throwable) {}
         usageDialog?.dismiss()
         usageDialog = null
         adbDialog?.dismiss()
@@ -333,7 +302,7 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_RUNTIME_PERMS) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
-                ThreeFingerAccessibilityService.instance?.ensureCallStateCallbackRegistered()
+                sendInternalServiceAction(AccessibilityHelper.ACTION_REFRESH_CALL_CALLBACK)
             }
             updateStatus()
         }
@@ -341,107 +310,575 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // If Shizuku Manager crashed/closed during requestPermission() without delivering a callback,
-        // detect the orphaned request cleanly after returning to MainActivity and stop looping into Shizuku.
-        if (awaitingShizukuPermissionDialog) {
-            uiHandler.postDelayed({
-                if (isFinishing || isDestroyed || !awaitingShizukuPermissionDialog) return@postDelayed
-                awaitingShizukuPermissionDialog = false
-                val fallbackToSettings = pendingShizukuEnableFallback
-                pendingShizukuEnableFallback = false
-                if (!ShizukuSetupHelper.hasShizukuPermission()) {
-                    shizukuFailedThisSession = true
-                    updateStatus()
-                    if (fallbackToSettings && !AccessibilityHelper.isServiceBound(this)) {
-                        openAccessibilitySettingsFallback()
-                    }
-                }
-            }, 500L)
-        }
-        // Cancel any active InstaPay watchdog cleanly using cross-process marker
         try {
-            AccessibilityHelper.setWatchdogActive(this, false)
-            InstaPayWatchdogService.cancelHeartbeatAlarm(this)
+            InstaPayWatchdogJobHelper.cancelWatch(this)
             stopService(Intent(this, InstaPayWatchdogService::class.java))
-            (getSystemService(NOTIFICATION_SERVICE) as? android.app.NotificationManager)
-                ?.cancel(InstaPayWatchdogService.NOTIF_RESUME_PROMPT_ID)
         } catch (_: Exception) {}
 
         if (AccessibilityHelper.isServiceBound(this)) {
             AccessibilityHelper.setUserManuallyDisabled(this, false)
-            ThreeFingerAccessibilityService.instance?.ensureLiveAfterAppForeground()
+            ServiceKeepAliveHelper.ensurePeriodicGuardianScheduled(this)
         } else if (!AccessibilityHelper.isUserManuallyDisabled(this) &&
             AccessibilityHelper.hasSecureSettingsPermission(this)
         ) {
+            ServiceKeepAliveHelper.ensurePeriodicGuardianScheduled(this)
             if (AccessibilityHelper.isServiceInSecureSettings(this)) {
-                AccessibilityHelper.forceResetAndEnable(this, ignoreInstaPayCheck = true) {
+                AccessibilityHelper.forceResetAndEnable(this) {
                     uiHandler.post { if (!isFinishing && !isDestroyed) updateStatus() }
                 }
             } else {
                 AccessibilityHelper.setServiceEnabled(this, true, openSettingsFallback = false)
             }
-            uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) updateStatus() }, 500L)
-            uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) updateStatus() }, 1200L)
+            uiHandler.postDelayed({ updateStatus() }, 500L)
         }
         updateStatus()
-        refreshCrashDiagnosticsBanner()
-        AppUpdateHelper.resumePendingInstallIfReady(this)
-        refreshAvailableUpdate(force = false, showUpToDateToast = false)
-        if (!maybeAutoSetupViaShizuku()) {
-            maybePromptUsageAccess()
+        maybePromptUsageAccess()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Never fire immediate revive alarms on every Settings exit (avoids AMS reset storms on Android 15/16);
+        // the persisted periodic guardian & onUnbind throttled self-heal handle genuine OEM kills safely.
+        if (!isChangingConfigurations &&
+            !AccessibilityHelper.isUserManuallyDisabled(this) &&
+            !AccessibilityHelper.isWatchdogActive(this)
+        ) {
+            ServiceKeepAliveHelper.ensurePeriodicGuardianScheduled(this)
         }
     }
 
-    private fun refreshCrashDiagnosticsBanner() {
-        val appCtx = applicationContext
-        Thread {
-            val report = CrashDiagnosticsHelper.getUnacknowledgedReport(appCtx)
-            uiHandler.post {
-                if (isFinishing || isDestroyed) return@post
-                activeCrashReport = report
-                if (report != null) {
-                    tvCrashSummary.text = report.summary
-                    cardCrashBanner.visibility = View.VISIBLE
+    private fun sendInternalServiceAction(action: String) {
+        try {
+            sendBroadcast(
+                Intent(action).apply { setPackage(packageName) },
+                AccessibilityHelper.PERMISSION_INTERNAL_CONTROL
+            )
+        } catch (_: Exception) {}
+    }
+
+    // ── Root Layout (Card-Free Minimalist Editorial Studio) ──────────────────
+
+    private fun buildRootView(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.bg)
+            layoutDirection = if (isAr) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // ── Minimal Top Action Bar: Pause + Theme + Language ONLY (Zero logo/name/studio/active clutter!) ──
+        val headerWrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.header)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58))
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+
+        // Single clean "Pause" / "إيقاف" button: pauses or resumes service, turns translucent red when paused!
+        topPauseBtn = TextView(this).apply {
+            text = tr(R.string.hero_action_pause)
+            textSize = 13f
+            typeface = tfBold
+            gravity = Gravity.CENTER
+            minWidth = dp(82)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            includeFontPadding = false
+            setOnClickListener {
+                buzzLight()
+                handlePrimaryActionClick()
+            }
+        }
+        headerRow.addView(topPauseBtn)
+
+        headerRow.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f)
+        })
+
+        // Dark / Light one-tap outlined toggle button (zero background fill)
+        topThemeBtn = TextView(this).apply {
+            text = if (pal.isLight) "🌙  ${tr(R.string.theme_dark)}" else "☀️  ${tr(R.string.theme_light)}"
+            textSize = 12.5f
+            typeface = tfBold
+            gravity = Gravity.CENTER
+            setTextColor(pal.textPrimary)
+            setPadding(dp(13), dp(8), dp(13), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            background = makeOutlinedRipple(pal.border, dp(999).toFloat(), dp(1.2f))
+            includeFontPadding = false
+            setOnClickListener {
+                buzzLight()
+                val wantLight = !ThreeFingerPreferences.isLightTheme
+                ThreeFingerPreferences.setLightTheme(this@MainActivity, wantLight)
+                pal = if (wantLight) lightPalette() else darkPalette()
+                rebuildUiInPlace()
+            }
+        }
+        headerRow.addView(topThemeBtn)
+
+        // Arabic / English one-tap outlined toggle button (zero background fill)
+        topLangBtn = TextView(this).apply {
+            text = if (isAr) "EN" else "عربي"
+            textSize = 12.5f
+            typeface = tfBold
+            gravity = Gravity.CENTER
+            minWidth = dp(58)
+            setTextColor(pal.textPrimary)
+            setPadding(dp(13), dp(8), dp(13), dp(8))
+            background = makeOutlinedRipple(pal.border, dp(999).toFloat(), dp(1.2f))
+            includeFontPadding = false
+            setOnClickListener {
+                buzzLight()
+                val wantAr = !isAr
+                val wantCode = if (wantAr) "ar" else "en"
+                ThreeFingerPreferences.setAppLanguage(this@MainActivity, wantCode)
+                isAr = wantAr
+                uiCtx = buildLocalizedContext(wantCode)
+                rebuildUiInPlace()
+            }
+        }
+        headerRow.addView(topLangBtn)
+        headerWrapper.addView(headerRow)
+
+        headerWrapper.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
+            setBackgroundColor(pal.divider)
+        })
+        root.addView(headerWrapper)
+
+        // ── Clean Organized Card-Free Scroll Body ──
+        val scrollBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(dp(20), dp(10), dp(20), dp(36))
+        }
+
+        scrollBody.addView(buildSetupChecklistSection())
+        scrollBody.addView(buildControlsSection())
+        scrollBody.addView(buildSmartLensStudioSection())
+        scrollBody.addView(buildShortcutsSection())
+
+        val scrollView = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            isSmoothScrollingEnabled = true
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(scrollBody)
+        }
+        mainScrollView = scrollView
+        root.addView(scrollView)
+
+        fun applyInsetPadding(left: Int, top: Int, right: Int, bottom: Int) {
+            lastInsetLeft = left
+            lastInsetTop = top
+            lastInsetRight = right
+            lastInsetBottom = bottom
+            headerWrapper.setPadding(left, top, right, 0)
+            scrollView.setPadding(left, 0, right, bottom)
+        }
+
+        // Apply existing root/cached insets IMMEDIATELY before first draw so switching language/theme
+        // never shifts the top bar under the status bar even for a single frame!
+        val currentRootInsets = ViewCompat.getRootWindowInsets(window.decorView)
+            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        if (currentRootInsets != null) {
+            applyInsetPadding(
+                currentRootInsets.left,
+                currentRootInsets.top,
+                currentRootInsets.right,
+                currentRootInsets.bottom
+            )
+        } else if (lastInsetTop > 0 || lastInsetBottom > 0 || lastInsetLeft > 0 || lastInsetRight > 0) {
+            applyInsetPadding(lastInsetLeft, lastInsetTop, lastInsetRight, lastInsetBottom)
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            applyInsetPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
+        return root
+    }
+
+    // ── 1. Permissions & Activation Section (Explicit Outlined Buttons) ──────
+
+    private fun buildSetupChecklistSection(): View {
+        val wrapper = makeSectionWrapper(topMarginDp = 12)
+        wrapper.addView(makeSectionHeader(tr(R.string.section_setup)))
+
+        btnAccessibility = makeOutlinedActionButton { enableAccessibilityService() }
+        wrapper.addView(
+            makePermissionRow(
+                iconRes = R.drawable.ic_gesture_swipe,
+                title = tr(R.string.setup_accessibility_title),
+                subtitle = tr(R.string.setup_accessibility_desc),
+                actionButton = btnAccessibility
+            ) { enableAccessibilityService() }
+        )
+
+        wrapper.addView(makeRowDivider())
+
+        btnUsage = makeOutlinedActionButton { openUsageAccessSettings() }
+        wrapper.addView(
+            makePermissionRow(
+                iconRes = R.drawable.ic_tool_check,
+                title = tr(R.string.setup_usage_title),
+                subtitle = tr(R.string.setup_usage_desc),
+                actionButton = btnUsage
+            ) { openUsageAccessSettings() }
+        )
+
+        wrapper.addView(makeRowDivider())
+
+        btnAdb = makeOutlinedActionButton { showAdbSecureGuideDialog() }
+        wrapper.addView(
+            makePermissionRow(
+                iconRes = R.drawable.ic_tools_studio,
+                title = tr(R.string.setup_adb_title),
+                subtitle = tr(R.string.setup_adb_desc),
+                actionButton = btnAdb
+            ) { showAdbSecureGuideDialog() }
+        )
+
+        wrapper.addView(makeRowDivider())
+
+        btnBattery = makeOutlinedActionButton { requestBatteryExemption() }
+        wrapper.addView(
+            makePermissionRow(
+                iconRes = R.drawable.ic_tip_bulb,
+                title = tr(R.string.setup_battery_title),
+                subtitle = tr(R.string.setup_battery_desc),
+                actionButton = btnBattery
+            ) { requestBatteryExemption() }
+        )
+
+        wrapper.addView(makeRowDivider())
+
+        btnRuntime = makeOutlinedActionButton { requestRuntimePermissions() }
+        wrapper.addView(
+            makePermissionRow(
+                iconRes = R.drawable.ic_preview_record,
+                title = tr(R.string.setup_runtime_title),
+                subtitle = tr(R.string.setup_runtime_desc),
+                actionButton = btnRuntime
+            ) { requestRuntimePermissions() }
+        )
+
+        dividerAutoStart = makeRowDivider().apply { visibility = View.GONE }
+        wrapper.addView(dividerAutoStart)
+
+        val btnAutoStart = makeOutlinedActionButton { openAutoStartSettings() }.apply {
+            text = tr(R.string.badge_setup)
+        }
+        rowSetupAutoStart = makePermissionRow(
+            iconRes = R.drawable.ic_scroll_shot,
+            title = tr(R.string.setup_autostart_title),
+            subtitle = tr(R.string.setup_autostart_desc),
+            actionButton = btnAutoStart
+        ) { openAutoStartSettings() }.apply { visibility = View.GONE }
+        wrapper.addView(rowSetupAutoStart)
+
+        return wrapper
+    }
+
+    // ── 2. Live Controls & Preferences (Flat Rows + Outlined Selectors) ──────
+
+    private fun buildControlsSection(): View {
+        val wrapper = makeSectionWrapper()
+        wrapper.addView(makeSectionHeader(tr(R.string.section_controls)))
+
+        lensSwitch = PremiumSwitchView(this)
+        wrapper.addView(
+            makeToggleRow(
+                iconRes = R.drawable.ic_lens_translate_spark,
+                title = tr(R.string.ctrl_lens_title),
+                subtitle = tr(R.string.ctrl_lens_desc),
+                switchView = lensSwitch
+            ) { checked ->
+                buzzLight()
+                ThreeFingerPreferences.setSmartLensSwipeUpEnabled(this, checked)
+            }
+        )
+
+        wrapper.addView(makeRowDivider())
+
+        volumeSwitch = PremiumSwitchView(this)
+        wrapper.addView(
+            makeToggleRow(
+                iconRes = R.drawable.ic_shortcut_volume,
+                title = tr(R.string.ctrl_volume_title),
+                subtitle = tr(R.string.ctrl_volume_desc),
+                switchView = volumeSwitch
+            ) { checked ->
+                buzzLight()
+                ThreeFingerPreferences.setVolumeShortcutEnabled(this, checked)
+            }
+        )
+
+        wrapper.addView(makeRowDivider())
+
+        secretCamSwitch = PremiumSwitchView(this)
+        wrapper.addView(
+            makeToggleRow(
+                iconRes = R.drawable.ic_preview_record,
+                title = tr(R.string.ctrl_secret_cam_title),
+                subtitle = tr(R.string.ctrl_secret_cam_desc),
+                switchView = secretCamSwitch
+            ) { checked ->
+                buzzLight()
+                ThreeFingerPreferences.setSecretCameraEnabled(this, checked)
+            }
+        )
+
+        wrapper.addView(makeRowDivider())
+
+        wrapper.addView(makeSubLabel(tr(R.string.ctrl_secret_vib_title)))
+        wrapper.addView(makeSubHint(tr(R.string.ctrl_secret_vib_desc)))
+        secretVibBar = SegmentedLevelBar(
+            this,
+            listOf(tr(R.string.badge_vib_strong), tr(R.string.badge_vib_quiet))
+        ) { idx ->
+            val quiet = (idx == 1)
+            ThreeFingerPreferences.setSecretVibrationQuiet(this, quiet)
+            SecretVibrator.vibrate(this, started = true)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply {
+                topMargin = dp(10)
+            }
+        }
+        wrapper.addView(secretVibBar)
+
+        wrapper.addView(makeRowDivider())
+
+        shutterSoundSwitch = PremiumSwitchView(this)
+        wrapper.addView(
+            makeToggleRow(
+                iconRes = R.drawable.ic_tile_screenshot,
+                title = tr(R.string.ctrl_shutter_sound_title),
+                subtitle = tr(R.string.ctrl_shutter_sound_desc),
+                switchView = shutterSoundSwitch
+            ) { checked ->
+                buzzLight()
+                ThreeFingerPreferences.setShutterSoundEnabled(this, checked)
+            }
+        )
+
+        wrapper.addView(makeRowDivider())
+
+        wrapper.addView(makeSubLabel(tr(R.string.ctrl_preview_time_title)))
+        wrapper.addView(makeSubHint(tr(R.string.ctrl_preview_time_desc)))
+        val durationValues = longArrayOf(2000L, 4000L, 6000L)
+        previewDurationBar = SegmentedLevelBar(
+            this,
+            listOf(
+                tr(R.string.badge_seconds_2),
+                tr(R.string.badge_seconds_4),
+                tr(R.string.badge_seconds_6)
+            )
+        ) { idx ->
+            buzzLight()
+            ThreeFingerPreferences.setPreviewDurationMs(this, durationValues.getOrElse(idx) { 4000L })
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply {
+                topMargin = dp(10)
+            }
+        }
+        wrapper.addView(previewDurationBar)
+
+        return wrapper
+    }
+
+    // ── 3. Smart Translation Studio (Card-Free + Outlined CTA) ───────────────
+
+    private fun buildSmartLensStudioSection(): View {
+        val wrapper = makeSectionWrapper()
+        wrapper.addView(makeSectionHeader(tr(R.string.section_lens_studio)))
+
+        val titleLine = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        titleLine.addView(TextView(this).apply {
+            text = tr(R.string.lens_studio_title)
+            textSize = 15f
+            typeface = tfBold
+            setTextColor(pal.textPrimary)
+            includeFontPadding = false
+        })
+        titleLine.addView(TextView(this).apply {
+            text = tr(R.string.lens_studio_pair)
+            textSize = 11f
+            typeface = tfBold
+            setTextColor(pal.textPrimary)
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(10) }
+            background = outlinedDrawable(pal.border, dp(999).toFloat(), dp(1.1f))
+            includeFontPadding = false
+        })
+        wrapper.addView(titleLine)
+
+        wrapper.addView(TextView(this).apply {
+            text = tr(R.string.lens_studio_subtitle)
+            textSize = 12.5f
+            typeface = tfRegular
+            setTextColor(pal.textSecondary)
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(8), 0, 0)
+        })
+
+        fun makeChipRow(leftRes: Int, rightRes: Int, topMarginDp: Int): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(topMarginDp) }
+                addView(makeFeatureTag(tr(leftRes), hasEndMargin = true))
+                addView(makeFeatureTag(tr(rightRes), hasEndMargin = false))
+            }
+        }
+        wrapper.addView(makeChipRow(R.string.lens_feat_fontsize, R.string.lens_feat_arabic_guard, 12))
+        wrapper.addView(makeChipRow(R.string.lens_feat_entities, R.string.lens_feat_offline, 8))
+
+        val launchLensBtn = TextView(this).apply {
+            text = tr(R.string.lens_btn_launch_now)
+            textSize = 13.8f
+            typeface = tfBold
+            setTextColor(pal.textPrimary)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(46)
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(14) }
+            background = makeOutlinedRipple(pal.border, dp(12).toFloat(), dp(1.3f))
+            setOnClickListener {
+                buzzLight()
+                if (!AccessibilityHelper.isServiceBound(this@MainActivity)) {
+                    enableAccessibilityService()
                 } else {
-                    cardCrashBanner.visibility = View.GONE
+                    if (!ThreeFingerPreferences.smartLensSwipeUpEnabled) {
+                        ThreeFingerPreferences.setSmartLensSwipeUpEnabled(this@MainActivity, true)
+                        updateControlsUi()
+                    }
+                    moveTaskToBack(true)
+                    uiHandler.postDelayed({
+                        sendInternalServiceAction(AccessibilityHelper.ACTION_TRIGGER_SMART_LENS)
+                    }, 420L)
                 }
             }
-        }.apply {
-            name = "CrashDiagCheck"
-            isDaemon = true
-            start()
+        }
+        wrapper.addView(launchLensBtn)
+
+        return wrapper
+    }
+
+    private fun makeFeatureTag(label: String, hasEndMargin: Boolean): TextView = TextView(this).apply {
+        text = label
+        textSize = 11.5f
+        typeface = tfMedium
+        setTextColor(pal.textPrimary)
+        gravity = Gravity.CENTER
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+        background = outlinedDrawable(pal.borderSubtle, dp(10).toFloat(), dp(1))
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            if (hasEndMargin) marginEnd = dp(8)
         }
     }
 
-    private fun copyActiveCrashReport() {
-        val report = activeCrashReport ?: return
-        try {
-            val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText("3-Finger Shot Crash Report", report.details))
-            HapticFeedbackHelper.playLightCopyHaptic(this)
-            Toast.makeText(this, getString(R.string.toast_crash_copied), Toast.LENGTH_SHORT).show()
-        } catch (_: Throwable) {}
+    // ── 4. Shortcuts & Quick Tip (Flat Guide, Zero Cards) ────────────────────
+
+    private fun buildShortcutsSection(): View {
+        val wrapper = makeSectionWrapper()
+        wrapper.addView(makeSectionHeader(tr(R.string.section_shortcuts)))
+
+        wrapper.addView(
+            makeInfoRow(
+                iconRes = R.drawable.ic_gesture_swipe,
+                title = tr(R.string.shortcut_swipe_title),
+                subtitle = tr(R.string.shortcut_swipe_desc)
+            )
+        )
+        wrapper.addView(makeRowDivider())
+        wrapper.addView(
+            makeInfoRow(
+                iconRes = R.drawable.ic_gesture_swipe_up,
+                title = tr(R.string.shortcut_lens_title),
+                subtitle = tr(R.string.shortcut_lens_desc)
+            )
+        )
+        wrapper.addView(makeRowDivider())
+        wrapper.addView(
+            makeInfoRow(
+                iconRes = R.drawable.ic_shortcut_volume,
+                title = tr(R.string.shortcut_volume_title),
+                subtitle = tr(R.string.shortcut_volume_desc)
+            )
+        )
+        wrapper.addView(makeRowDivider())
+        wrapper.addView(
+            makeInfoRow(
+                iconRes = R.drawable.ic_tools_studio,
+                title = tr(R.string.shortcut_tools_title),
+                subtitle = tr(R.string.shortcut_tools_desc)
+            )
+        )
+        wrapper.addView(makeRowDivider())
+        wrapper.addView(
+            makeInfoRow(
+                iconRes = R.drawable.ic_tip_bulb,
+                title = tr(R.string.tip_swipe_title),
+                subtitle = tr(R.string.tip_swipe_desc)
+            )
+        )
+
+        return wrapper
     }
 
-    private fun dismissActiveCrashReport() {
-        val report = activeCrashReport
-        activeCrashReport = null
-        cardCrashBanner.visibility = View.GONE
-        if (report != null) {
-            CrashDiagnosticsHelper.dismissReport(this, report.timestampMs)
-        }
-    }
+    // ── State Sync & Actions ─────────────────────────────────────────────────
 
     private fun handlePrimaryActionClick() {
         val active = AccessibilityHelper.isServiceBound(this)
         if (active) {
             if (AccessibilityHelper.hasSecureSettingsPermission(this)) {
-                // Allow instant 1-tap manual pause (e.g. before banking)
                 AccessibilityHelper.setUserManuallyDisabled(this, true)
                 AccessibilityHelper.cancelPendingReset()
+                ServiceKeepAliveHelper.cancelAllGuardians(this)
                 AccessibilityHelper.setServiceEnabled(this, false, openSettingsFallback = false)
-                try { ThreeFingerAccessibilityService.instance?.disableSelf() } catch (_: Exception) {}
-                Toast.makeText(this, getString(R.string.toast_service_paused), Toast.LENGTH_SHORT).show()
+                sendInternalServiceAction(AccessibilityHelper.ACTION_DISABLE_SERVICE_SELF)
+                Toast.makeText(this, tr(R.string.toast_service_paused), Toast.LENGTH_SHORT).show()
+                updatePauseButtonStyle(isRunning = false)
                 uiHandler.postDelayed({ updateStatus() }, 350L)
             } else {
                 AccessibilityHelper.setServiceEnabled(this, true, openSettingsFallback = true)
@@ -451,44 +888,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun enableAccessibilityService(allowShizukuShortcut: Boolean = true) {
+    private fun enableAccessibilityService() {
         AccessibilityHelper.setUserManuallyDisabled(this, false)
-        // Only use the instant Shizuku shortcut when Shizuku is ALREADY authorized and healthy in
-        // this session; never hijack Enable into Shizuku's permission UI (which may error/stop on
-        // some devices) and always fall back directly to Android Accessibility Settings.
-        if (allowShizukuShortcut &&
-            !AccessibilityHelper.hasSecureSettingsPermission(this) &&
-            !shizukuFailedThisSession &&
-            ShizukuSetupHelper.isShizukuRunning() &&
-            ShizukuSetupHelper.hasShizukuPermission()
-        ) {
-            runShizukuAutoSetup(
-                showProgressToast = true,
-                fallbackToAccessibilitySettings = true
-            )
-            return
-        }
-        openAccessibilitySettingsFallback()
-    }
-
-    private fun openAccessibilitySettingsFallback() {
+        ServiceKeepAliveHelper.ensurePeriodicGuardianScheduled(this)
         if (AccessibilityHelper.hasSecureSettingsPermission(this) &&
             AccessibilityHelper.isServiceInSecureSettings(this) &&
             !AccessibilityHelper.isServiceBound(this)
         ) {
-            AccessibilityHelper.forceResetAndEnable(this, ignoreInstaPayCheck = true) {
+            AccessibilityHelper.forceResetAndEnable(this) {
                 uiHandler.post { if (!isFinishing && !isDestroyed) updateStatus() }
             }
-            Toast.makeText(this, getString(R.string.toast_service_refreshed), Toast.LENGTH_SHORT).show()
-        } else if (AccessibilityHelper.hasSecureSettingsPermission(this)) {
-            val handled = AccessibilityHelper.setServiceEnabled(this, true, openSettingsFallback = true)
-            if (handled) {
-                Toast.makeText(this, getString(R.string.toast_service_enabled), Toast.LENGTH_SHORT).show()
-            }
+            Toast.makeText(this, tr(R.string.toast_service_refreshed), Toast.LENGTH_SHORT).show()
         } else {
-            AccessibilityHelper.openAccessibilitySettings(this)
+            val handled = AccessibilityHelper.setServiceEnabled(this, true)
+            if (handled && AccessibilityHelper.hasSecureSettingsPermission(this)) {
+                Toast.makeText(this, tr(R.string.toast_service_enabled), Toast.LENGTH_SHORT).show()
+            }
         }
-        uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) updateStatus() }, 450L)
+        uiHandler.postDelayed({ updateStatus() }, 450L)
         updateStatus()
     }
 
@@ -501,12 +918,13 @@ class MainActivity : AppCompatActivity() {
             try {
                 usageDialog?.dismiss()
                 usageDialog = AlertDialog.Builder(this)
-                    .setTitle(R.string.dialog_usage_title)
-                    .setMessage(R.string.dialog_usage_message)
-                    .setPositiveButton(R.string.action_enable_now) { _, _ ->
+                    .setTitle(tr(R.string.dialog_usage_title))
+                    .setMessage(tr(R.string.dialog_usage_message))
+                    .setPositiveButton(tr(R.string.action_enable_now)) { _, _ ->
+                        buzzLight()
                         openUsageAccessSettings()
                     }
-                    .setNegativeButton(R.string.action_later, null)
+                    .setNegativeButton(tr(R.string.action_later), null)
                     .show()
             } catch (_: Exception) {}
         }, 400L)
@@ -551,334 +969,116 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isBatteryUnrestricted(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
         val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return false
         return pm.isIgnoringBatteryOptimizations(packageName)
     }
 
-    private fun applyBadgeState(badge: TextView, ready: Boolean) {
-        if (ready) {
-            badge.setText(R.string.badge_ready)
-            badge.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
-            badge.setBackgroundResource(R.drawable.bg_badge_ready)
+    private fun updatePauseButtonStyle(isRunning: Boolean) {
+        topPauseBtn.text = tr(if (isRunning) R.string.hero_action_pause else R.string.hero_action_resume)
+        if (isRunning) {
+            topPauseBtn.setTextColor(pal.textPrimary)
+            topPauseBtn.background = makeOutlinedRipple(pal.border, dp(999).toFloat(), dp(1.2f))
         } else {
-            badge.setText(R.string.badge_setup)
-            badge.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-            badge.setBackgroundResource(R.drawable.bg_badge_setup)
+            // When paused/stopped: translucent crimson red background + crisp red border
+            topPauseBtn.setTextColor(pal.pausedTextRed)
+            topPauseBtn.background = makeTintedRipple(
+                fill = pal.pausedFillRed,
+                stroke = pal.pausedStrokeRed,
+                radius = dp(999).toFloat(),
+                strokeW = dp(1.3f)
+            )
         }
+    }
+
+    private fun applyActionButtonState(btn: TextView, ready: Boolean, customLabel: String? = null) {
+        val label = customLabel ?: if (ready) "${tr(R.string.badge_ready)} ✓" else tr(R.string.badge_setup)
+        btn.text = label
+        // ZERO green: calm monochrome Off-White/Charcoal when ready, high-contrast primary when setup needed
+        btn.setTextColor(if (ready) pal.textReadyMuted else pal.textPrimary)
+        btn.background = makeOutlinedRipple(
+            stroke = if (ready) pal.borderSubtle else pal.border,
+            radius = dp(999).toFloat(),
+            strokeW = if (ready) dp(1) else dp(1.3f)
+        )
     }
 
     private fun updateStatus() {
         val active = AccessibilityHelper.isServiceBound(this)
-        if (active) {
-            layoutStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_active)
-            viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot)
-            tvStatusBadge.setText(R.string.status_active)
-            tvStatusBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+        val hasSecure = AccessibilityHelper.hasSecureSettingsPermission(this)
 
-            if (AccessibilityHelper.hasSecureSettingsPermission(this)) {
-                btnPrimaryAction.setText(R.string.btn_pause_service)
-                btnPrimaryAction.setBackgroundResource(R.drawable.bg_secondary_button)
-                btnPrimaryAction.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            } else {
-                btnPrimaryAction.setText(R.string.btn_enabled_refresh)
-                btnPrimaryAction.setBackgroundResource(R.drawable.bg_secondary_button)
-                btnPrimaryAction.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
-            }
+        updatePauseButtonStyle(isRunning = active)
+
+        applyActionButtonState(btnAccessibility, active)
+        applyActionButtonState(btnUsage, AccessibilityHelper.hasUsageStatsPermission(this))
+        if (hasSecure) {
+            applyActionButtonState(btnAdb, true)
         } else {
-            layoutStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_inactive)
-            viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot_red)
-            tvStatusBadge.setText(R.string.status_paused)
-            tvStatusBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_crimson))
-
-            btnPrimaryAction.setText(R.string.btn_enable_service)
-            btnPrimaryAction.setBackgroundResource(R.drawable.bg_enable_button)
-            btnPrimaryAction.setTextColor(ContextCompat.getColor(this, R.color.text_on_accent))
+            applyActionButtonState(btnAdb, false, tr(R.string.badge_optional))
         }
+        applyActionButtonState(btnBattery, isBatteryUnrestricted())
+        applyActionButtonState(btnRuntime, hasAllRuntimePermissions())
 
-        applyBadgeState(badgeAccessibility, active)
-        applyBadgeState(badgeUsage, AccessibilityHelper.hasUsageStatsPermission(this))
-        val hasAdbSecure = AccessibilityHelper.hasSecureSettingsPermission(this)
-        if (hasAdbSecure) {
-            applyBadgeState(badgeAdb, true)
-        } else {
-            val shizukuHealthy = !shizukuFailedThisSession && ShizukuSetupHelper.isShizukuRunning()
-            badgeAdb.setText(if (shizukuHealthy) R.string.badge_shizuku else R.string.badge_optional)
-            badgeAdb.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-            badgeAdb.setBackgroundResource(R.drawable.bg_badge_setup)
-        }
-        applyBadgeState(badgeBattery, isBatteryUnrestricted())
-        applyBadgeState(badgeRuntime, hasAllRuntimePermissions())
         updateControlsUi()
 
-        // Always visible across Android brands: opens OEM autostart/background settings or App Details fallback
-        rowSetupAutoStart.visibility = View.VISIBLE
+        val autoStartIntent = Intent("com.cyin.himgr.applicationmanager.view.activities.AUTO_START_ACTIVITY")
+        val hasAutoStartScreen = packageManager.resolveActivity(autoStartIntent, 0) != null
+        rowSetupAutoStart.visibility = if (hasAutoStartScreen) View.VISIBLE else View.GONE
+        dividerAutoStart.visibility = if (hasAutoStartScreen) View.VISIBLE else View.GONE
     }
 
     private fun updateControlsUi() {
         ThreeFingerPreferences.ensureLoaded(this)
-        isBindingControls = true
-        try {
-            switchCtrlLens.isChecked = ThreeFingerPreferences.smartLensSwipeUpEnabled
-            switchCtrlVolume.isChecked = ThreeFingerPreferences.volumeShortcutEnabled
-            switchCtrlSecretCam.isChecked = ThreeFingerPreferences.secretCameraEnabled
-            switchCtrlShutterSound.isChecked = ThreeFingerPreferences.shutterSoundEnabled
-        } finally {
-            isBindingControls = false
+        lensSwitch.setChecked(ThreeFingerPreferences.smartLensSwipeUpEnabled, animate = false)
+        volumeSwitch.setChecked(ThreeFingerPreferences.volumeShortcutEnabled, animate = false)
+        secretCamSwitch.setChecked(ThreeFingerPreferences.secretCameraEnabled, animate = false)
+        secretVibBar.setSelectedIndex(if (ThreeFingerPreferences.secretVibrationQuiet) 1 else 0)
+        shutterSoundSwitch.setChecked(ThreeFingerPreferences.shutterSoundEnabled, animate = false)
+
+        val durIdx = when (ThreeFingerPreferences.previewDurationMs) {
+            2000L -> 0
+            6000L -> 2
+            else -> 1
         }
-
-        val themeLabelRes = when (ThreeFingerPreferences.themeMode) {
-            ThreeFingerPreferences.THEME_LIGHT -> R.string.badge_theme_light
-            ThreeFingerPreferences.THEME_DARK -> R.string.badge_theme_dark
-            else -> R.string.badge_theme_system
-        }
-        badgeCtrlTheme.setText(themeLabelRes)
-        badgeCtrlTheme.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-        badgeCtrlTheme.setBackgroundResource(R.drawable.bg_badge_setup)
-
-        val quietVib = ThreeFingerPreferences.secretVibrationQuiet
-        badgeCtrlSecretVib.setText(if (quietVib) R.string.badge_vib_quiet else R.string.badge_vib_strong)
-        badgeCtrlSecretVib.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-        badgeCtrlSecretVib.setBackgroundResource(R.drawable.bg_badge_setup)
-
-        val durRes = when (ThreeFingerPreferences.previewDurationMs) {
-            2000L -> R.string.badge_seconds_2
-            6000L -> R.string.badge_seconds_6
-            else -> R.string.badge_seconds_4
-        }
-        badgeCtrlPreviewTime.setText(durRes)
-        badgeCtrlPreviewTime.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-        badgeCtrlPreviewTime.setBackgroundResource(R.drawable.bg_badge_setup)
-    }
-
-    private fun needsDeveloperSetup(): Boolean {
-        return !AccessibilityHelper.hasSecureSettingsPermission(this) ||
-            !AccessibilityHelper.hasUsageStatsPermission(this) ||
-            !isBatteryUnrestricted() ||
-            !hasAllRuntimePermissions()
-    }
-
-    private fun maybeAutoSetupViaShizuku(): Boolean {
-        if (attemptedAutoShizukuThisSession || shizukuFailedThisSession) return false
-        if (!ShizukuSetupHelper.isShizukuRunning() || !needsDeveloperSetup()) return false
-        // Never auto-launch Shizuku's permission Activity on app open: if Shizuku Manager is
-        // broken or crashing on the device, prompting automatically blocks the user on launch.
-        if (!ShizukuSetupHelper.hasShizukuPermission()) return false
-        attemptedAutoShizukuThisSession = true
-        runShizukuAutoSetup(showProgressToast = false, fallbackToAccessibilitySettings = false)
-        return true
-    }
-
-    private fun triggerShizukuActivation(fallbackToAccessibilitySettings: Boolean = false) {
-        if (ShizukuSetupHelper.hasShizukuPermission()) {
-            runShizukuAutoSetup(
-                showProgressToast = true,
-                fallbackToAccessibilitySettings = fallbackToAccessibilitySettings
-            )
-        } else {
-            pendingShizukuEnableFallback = fallbackToAccessibilitySettings
-            awaitingShizukuPermissionDialog = true
-            val requested = ShizukuSetupHelper.requestShizukuPermission()
-            if (!requested) {
-                awaitingShizukuPermissionDialog = false
-                pendingShizukuEnableFallback = false
-                shizukuFailedThisSession = true
-                updateStatus()
-                Toast.makeText(this, getString(R.string.toast_shizuku_failed), Toast.LENGTH_SHORT).show()
-                if (fallbackToAccessibilitySettings) {
-                    openAccessibilitySettingsFallback()
-                } else {
-                    showAdbSecureGuideDialog()
-                }
-            }
-        }
-    }
-
-    private fun runShizukuAutoSetup(
-        showProgressToast: Boolean,
-        fallbackToAccessibilitySettings: Boolean = false
-    ) {
-        if (showProgressToast) {
-            Toast.makeText(this, getString(R.string.toast_shizuku_activating), Toast.LENGTH_SHORT).show()
-        }
-        ShizukuSetupHelper.activateAllViaShizuku(this) { success ->
-            if (isFinishing || isDestroyed) return@activateAllViaShizuku
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
-                ThreeFingerAccessibilityService.instance?.ensureCallStateCallbackRegistered()
-            }
-            updateStatus()
-            uiHandler.postDelayed({
-                if (!isFinishing && !isDestroyed) updateStatus()
-            }, 350L)
-            uiHandler.postDelayed({
-                if (!isFinishing && !isDestroyed) updateStatus()
-            }, 950L)
-            if (success) {
-                shizukuFailedThisSession = false
-                Toast.makeText(this, getString(R.string.toast_shizuku_success), Toast.LENGTH_SHORT).show()
-                if (fallbackToAccessibilitySettings) {
-                    uiHandler.postDelayed({
-                        if (!isFinishing && !isDestroyed && !AccessibilityHelper.isServiceBound(this)) {
-                            shizukuFailedThisSession = true
-                            openAccessibilitySettingsFallback()
-                        }
-                    }, 1250L)
-                }
-            } else {
-                shizukuFailedThisSession = true
-                if (showProgressToast) {
-                    Toast.makeText(this, getString(R.string.toast_shizuku_failed), Toast.LENGTH_SHORT).show()
-                }
-                if (fallbackToAccessibilitySettings && !AccessibilityHelper.isServiceBound(this)) {
-                    openAccessibilitySettingsFallback()
-                }
-            }
-        }
-    }
-
-    private fun refreshAvailableUpdate(force: Boolean, showUpToDateToast: Boolean) {
-        if (AppUpdateHelper.isDownloading) return
-        if (force) {
-            tvSetupUpdateDesc.setText(R.string.setup_update_desc_checking)
-        }
-        AppUpdateHelper.checkForUpdateDetailed(this, force = force) { outcome ->
-            if (isFinishing || isDestroyed || AppUpdateHelper.isDownloading) return@checkForUpdateDetailed
-            val localSha = AppUpdateHelper.getLocalCommitSha(this)
-            when (outcome) {
-                is AppUpdateHelper.CheckOutcome.UpdateAvailable -> {
-                    val info = outcome.info
-                    pendingUpdateInfo = info
-                    cardUpdateBanner.visibility = View.VISIBLE
-                    tvUpdateTitle.setText(R.string.update_banner_title)
-                    tvUpdateSubtitle.text = getString(R.string.update_banner_subtitle_sha, info.remoteSha)
-                    btnUpdateNow.setText(R.string.action_update_now)
-                    tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_available, info.remoteSha)
-                    badgeUpdate.setText(R.string.badge_update_available)
-                    badgeUpdate.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-                    badgeUpdate.setBackgroundResource(R.drawable.bg_badge_setup)
-                }
-                AppUpdateHelper.CheckOutcome.UpToDate -> {
-                    pendingUpdateInfo = null
-                    cardUpdateBanner.visibility = View.GONE
-                    tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_current, localSha)
-                    badgeUpdate.setText(R.string.badge_up_to_date)
-                    badgeUpdate.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
-                    badgeUpdate.setBackgroundResource(R.drawable.bg_badge_ready)
-                    if (showUpToDateToast) {
-                        Toast.makeText(
-                            this,
-                            getString(R.string.toast_update_latest, localSha),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-                AppUpdateHelper.CheckOutcome.Failed -> {
-                    pendingUpdateInfo = null
-                    cardUpdateBanner.visibility = View.GONE
-                    tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_current, localSha)
-                    if (showUpToDateToast) {
-                        Toast.makeText(
-                            this,
-                            getString(R.string.toast_update_failed),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-            }
-        }
-    }
-
-    private fun handleManualUpdateRowClick() {
-        if (AppUpdateHelper.isDownloading) return
-        if (pendingUpdateInfo != null) {
-            startInAppUpdate()
-        } else {
-            refreshAvailableUpdate(force = true, showUpToDateToast = true)
-        }
-    }
-
-    private fun startInAppUpdate() {
-        val info = pendingUpdateInfo ?: return
-        if (AppUpdateHelper.isDownloading) return
-
-        cardUpdateBanner.visibility = View.VISIBLE
-        val initialProgress = getString(R.string.update_progress_fmt, 0)
-        tvUpdateSubtitle.text = initialProgress
-        tvSetupUpdateDesc.text = initialProgress
-        btnUpdateNow.text = "0%"
-
-        AppUpdateHelper.downloadAndInstall(
-            context = this,
-            updateInfo = info,
-            onProgress = { pct ->
-                if (isFinishing || isDestroyed) return@downloadAndInstall
-                val progressText = getString(R.string.update_progress_fmt, pct)
-                tvUpdateSubtitle.text = progressText
-                tvSetupUpdateDesc.text = progressText
-                btnUpdateNow.text = "$pct%"
-            },
-            onInstalling = { silentViaShizuku ->
-                if (isFinishing || isDestroyed) return@downloadAndInstall
-                val installMsg = getString(
-                    if (silentViaShizuku) R.string.update_installing_silent else R.string.update_installing_prompt
-                )
-                tvUpdateSubtitle.text = installMsg
-                tvSetupUpdateDesc.text = installMsg
-                btnUpdateNow.text = "…"
-            },
-            onError = {
-                if (isFinishing || isDestroyed) return@downloadAndInstall
-                tvUpdateSubtitle.text = getString(R.string.update_banner_subtitle_sha, info.remoteSha)
-                btnUpdateNow.setText(R.string.action_update_now)
-                tvSetupUpdateDesc.text = getString(R.string.setup_update_desc_available, info.remoteSha)
-                Toast.makeText(this, getString(R.string.toast_update_failed), Toast.LENGTH_SHORT).show()
-            }
-        )
-    }
-
-    private fun handleAdbOrShizukuClick() {
-        if (!shizukuFailedThisSession && ShizukuSetupHelper.isShizukuRunning()) {
-            if (!ShizukuSetupHelper.hasShizukuPermission() &&
-                ShizukuSetupHelper.isShizukuPermissionPermanentlyDenied()
-            ) {
-                Toast.makeText(this, getString(R.string.toast_shizuku_denied), Toast.LENGTH_SHORT).show()
-                if (!ShizukuSetupHelper.openShizukuApp(this)) {
-                    showAdbSecureGuideDialog()
-                }
-                return
-            }
-            triggerShizukuActivation(fallbackToAccessibilitySettings = false)
-        } else {
-            showAdbSecureGuideDialog()
-        }
+        previewDurationBar.setSelectedIndex(durIdx)
     }
 
     private fun showAdbSecureGuideDialog() {
         val adbCmd = "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
         adbDialog?.dismiss()
-        val builder = AlertDialog.Builder(this)
-            .setTitle(R.string.dialog_adb_title)
-            .setMessage(R.string.dialog_adb_message)
-            .setPositiveButton(R.string.action_copy_cmd) { _, _ ->
+        adbDialog = AlertDialog.Builder(this)
+            .setTitle(tr(R.string.dialog_adb_title))
+            .setMessage(tr(R.string.dialog_adb_message))
+            .setPositiveButton(tr(R.string.action_copy_cmd)) { _, _ ->
+                buzzLight()
                 try {
                     val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.setPrimaryClip(ClipData.newPlainText("ADB Command", adbCmd))
-                    HapticFeedbackHelper.playLightCopyHaptic(this)
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                        Toast.makeText(this, getString(R.string.toast_adb_copied), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, tr(R.string.toast_adb_copied), Toast.LENGTH_SHORT).show()
                     }
                 } catch (_: Exception) {}
             }
-            .setNegativeButton(R.string.editor_done, null)
-        if (ShizukuSetupHelper.isShizukuInstalled(this)) {
-            builder.setNeutralButton(R.string.action_open_shizuku) { _, _ ->
-                ShizukuSetupHelper.openShizukuApp(this)
-            }
-        }
-        adbDialog = builder.show()
+            .setNegativeButton(tr(R.string.editor_done), null)
+            .show()
     }
 
     private fun openAutoStartSettings() {
-        DeviceCompatHelper.openAutostartSettings(this)
+        try {
+            startActivity(
+                Intent("com.cyin.himgr.applicationmanager.view.activities.AUTO_START_ACTIVITY").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                )
+            } catch (_: Exception) {}
+        }
     }
 
     private fun openUsageAccessSettings() {
@@ -897,23 +1097,507 @@ class MainActivity : AppCompatActivity() {
 
     @Suppress("BatteryLife")
     private fun requestBatteryExemption() {
-        val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return
-        if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-            try {
-                startActivity(
-                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                )
-            } catch (_: Exception) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                    )
+                } catch (_: Exception) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    } catch (_: Exception) {}
+                }
+            } else {
                 try {
                     startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 } catch (_: Exception) {}
             }
-        } else {
-            try {
-                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            } catch (_: Exception) {}
         }
+    }
+
+    private fun buzzLight() {
+        try {
+            val vib = cachedVibrator ?: (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(VIBRATOR_SERVICE) as? Vibrator
+            })?.also { cachedVibrator = it }
+            if (vib != null && vib.hasVibrator()) {
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                        vib.vibrate(
+                            VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK),
+                            VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
+                        )
+                    }
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                        vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                    }
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
+                        vib.vibrate(VibrationEffect.createOneShot(10L, 68))
+                    }
+                    else -> {
+                        @Suppress("DEPRECATION")
+                        vib.vibrate(10L)
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    // ── Reusable Card-Free Editorial UI Builders ─────────────────────────────
+
+    private fun makeSectionWrapper(topMarginDp: Int = 24): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = dp(topMarginDp)
+            bottomMargin = dp(4)
+        }
+    }
+
+    /**
+     * Distinct, unmistakable section header colored with Electric/Cobalt Blue (`pal.sectionAccent`)
+     * so section titles immediately stand out from the monochrome Off-White / Black rows beneath!
+     */
+    private fun makeSectionHeader(label: String): View {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val accentBar = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(4), dp(18)).apply {
+                marginEnd = dp(10)
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(99).toFloat()
+                setColor(pal.sectionAccent)
+            }
+        }
+        titleRow.addView(accentBar)
+
+        titleRow.addView(TextView(this).apply {
+            text = label
+            textSize = 15.5f
+            typeface = tfBold
+            letterSpacing = if (isAr) 0f else 0.06f
+            setTextColor(pal.sectionAccent)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        header.addView(titleRow)
+
+        header.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1.2f)).apply {
+                topMargin = dp(9)
+            }
+            setBackgroundColor(pal.border)
+        })
+        return header
+    }
+
+    private fun makeSubLabel(textStr: String): TextView = TextView(this).apply {
+        text = textStr
+        textSize = 14f
+        typeface = tfBold
+        setTextColor(pal.textPrimary)
+        gravity = Gravity.START
+        textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+        includeFontPadding = false
+    }
+
+    private fun makeSubHint(textStr: String): TextView = TextView(this).apply {
+        text = textStr
+        textSize = 12f
+        typeface = tfRegular
+        setTextColor(pal.textSecondary)
+        gravity = Gravity.START
+        textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+        setPadding(0, dp(3), 0, 0)
+        includeFontPadding = false
+    }
+
+    private fun makeRowDivider(topDp: Int = 13, bottomDp: Int = 13): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            topMargin = dp(topDp)
+            bottomMargin = dp(bottomDp)
+        }
+        setBackgroundColor(pal.divider)
+    }
+
+    private fun makeIconBadge(
+        iconRes: Int,
+        sizeDp: Int = 36,
+        iconDp: Int = 19
+    ): FrameLayout {
+        val box = FrameLayout(this).apply {
+            val s = dp(sizeDp)
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = dp(12) }
+            background = outlinedDrawable(pal.borderSubtle, dp(10).toFloat(), dp(1))
+        }
+        box.addView(ImageView(this).apply {
+            setImageResource(iconRes)
+            setColorFilter(pal.iconTint, PorterDuff.Mode.SRC_IN)
+            val s = dp(iconDp)
+            layoutParams = FrameLayout.LayoutParams(s, s, Gravity.CENTER)
+        })
+        return box
+    }
+
+    private fun makeOutlinedActionButton(onClick: () -> Unit): TextView = TextView(this).apply {
+        textSize = 12f
+        typeface = tfBold
+        gravity = Gravity.CENTER
+        minWidth = dp(70)
+        setTextColor(pal.textPrimary)
+        setPadding(dp(13), dp(7), dp(13), dp(7))
+        background = makeOutlinedRipple(pal.border, dp(999).toFloat(), dp(1.2f))
+        includeFontPadding = false
+        setOnClickListener {
+            buzzLight()
+            onClick()
+        }
+    }
+
+    private fun makeToggleRow(
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        switchView: PremiumSwitchView,
+        onToggled: (Boolean) -> Unit
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                val next = !switchView.isChecked
+                switchView.setChecked(next, animate = true)
+                onToggled(next)
+            }
+        }
+        row.addView(makeIconBadge(iconRes))
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(12)
+            }
+        }
+        col.addView(TextView(this).apply {
+            text = title
+            textSize = 14.5f
+            typeface = tfBold
+            setTextColor(pal.textPrimary)
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = false
+        })
+        col.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 12f
+            typeface = tfRegular
+            setTextColor(pal.textSecondary)
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            setPadding(0, dp(3), 0, 0)
+            includeFontPadding = false
+        })
+        row.addView(col)
+
+        switchView.layoutParams = LinearLayout.LayoutParams(dp(48), dp(28))
+        switchView.onToggle = onToggled
+        row.addView(switchView)
+        return row
+    }
+
+    private fun makePermissionRow(
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        actionButton: TextView,
+        onClick: () -> Unit
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                buzzLight()
+                onClick()
+            }
+        }
+        row.addView(makeIconBadge(iconRes))
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
+            }
+        }
+        col.addView(TextView(this).apply {
+            text = title
+            textSize = 14.5f
+            typeface = tfBold
+            setTextColor(pal.textPrimary)
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = false
+        })
+        col.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 12f
+            typeface = tfRegular
+            setTextColor(pal.textSecondary)
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            setPadding(0, dp(3), 0, 0)
+            includeFontPadding = false
+        })
+        row.addView(col)
+        row.addView(actionButton)
+        return row
+    }
+
+    private fun makeInfoRow(
+        iconRes: Int,
+        title: String,
+        subtitle: String
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        row.addView(makeIconBadge(iconRes))
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(TextView(this).apply {
+            text = title
+            textSize = 14.2f
+            typeface = tfBold
+            setTextColor(pal.textPrimary)
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = false
+        })
+        col.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 12.2f
+            typeface = tfRegular
+            setTextColor(pal.textSecondary)
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(3), 0, 0)
+        })
+        row.addView(col)
+        return row
+    }
+
+    private fun outlinedDrawable(stroke: Int, radius: Float, strokeW: Int = dp(1)): GradientDrawable =
+        GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(Color.TRANSPARENT)
+            if (stroke != Color.TRANSPARENT && strokeW > 0) setStroke(strokeW, stroke)
+        }
+
+    private fun makeOutlinedRipple(stroke: Int, radius: Float, strokeW: Int = dp(1.2f)): RippleDrawable {
+        val content = outlinedDrawable(stroke, radius, strokeW)
+        val mask = GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(Color.WHITE)
+        }
+        return RippleDrawable(ColorStateList.valueOf(pal.ripple), content, mask)
+    }
+
+    private fun makeTintedRipple(fill: Int, stroke: Int, radius: Float, strokeW: Int = dp(1.2f)): RippleDrawable {
+        val content = GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(fill)
+            if (stroke != Color.TRANSPARENT && strokeW > 0) setStroke(strokeW, stroke)
+        }
+        val mask = GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(Color.WHITE)
+        }
+        return RippleDrawable(ColorStateList.valueOf(pal.ripple), content, mask)
+    }
+
+    private fun dp(v: Int): Int =
+        if (v <= 0) 0 else (v * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+
+    private fun dp(v: Float): Int =
+        if (v <= 0f) 0 else (v * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+
+    // ── Minimal Outlined 60fps Switch ────────────────────────────────────────
+
+    private inner class PremiumSwitchView(context: Context) : View(context) {
+        var isChecked: Boolean = false
+            private set
+        var onToggle: ((Boolean) -> Unit)? = null
+
+        private var progress = 0f
+        private var animator: ValueAnimator? = null
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.3f).toFloat()
+        }
+        private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rect = RectF()
+
+        init {
+            setOnClickListener {
+                val next = !isChecked
+                setChecked(next, animate = true)
+                onToggle?.invoke(next)
+            }
+        }
+
+        fun setChecked(checked: Boolean, animate: Boolean) {
+            isChecked = checked
+            val target = if (checked) 1f else 0f
+            animator?.cancel()
+            if (!animate) {
+                progress = target
+                invalidate()
+                return
+            }
+            animator = ValueAnimator.ofFloat(progress, target).apply {
+                duration = 160L
+                interpolator = DecelerateInterpolator(1.6f)
+                addUpdateListener {
+                    progress = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val r = h / 2f
+            val inset = dp(1.2f).toFloat()
+            rect.set(inset, inset, w - inset, h - inset)
+
+            if (progress > 0.01f) {
+                fillPaint.color = pal.switchOnTrack
+                fillPaint.alpha = (progress * 255).toInt().coerceIn(0, 255)
+                canvas.drawRoundRect(rect, r, r, fillPaint)
+            }
+
+            borderPaint.color = pal.border
+            canvas.drawRoundRect(rect, r, r, borderPaint)
+
+            val pad = dp(4f).toFloat()
+            val thumbR = (h - pad * 2f) / 2f
+            val effectiveProg = if (layoutDirection == LAYOUT_DIRECTION_RTL) (1f - progress) else progress
+            val cx = pad + thumbR + effectiveProg * (w - pad * 2f - thumbR * 2f)
+            thumbPaint.color = blendColor(pal.switchThumbOff, pal.switchThumbOn, progress)
+            canvas.drawCircle(cx, h / 2f, thumbR, thumbPaint)
+        }
+
+        override fun onDetachedFromWindow() {
+            animator?.cancel()
+            super.onDetachedFromWindow()
+        }
+    }
+
+    // ── Transparent Outlined Segmented Control (Zero Background Fill) ────────
+
+    private inner class SegmentedLevelBar(
+        context: Context,
+        labels: List<String>,
+        private val onSelected: (Int) -> Unit
+    ) : LinearLayout(context) {
+        private val chips = ArrayList<TextView>(labels.size)
+        private var selectedIdx = 0
+
+        init {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = outlinedDrawable(pal.borderSubtle, dp(12).toFloat(), dp(1.1f))
+
+            labels.forEachIndexed { idx, label ->
+                val tv = TextView(context).apply {
+                    text = label
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
+                    setOnClickListener {
+                        if (selectedIdx != idx) {
+                            setSelectedIndex(idx)
+                        }
+                        onSelected(idx)
+                    }
+                }
+                chips.add(tv)
+                addView(tv)
+            }
+            setSelectedIndex(0)
+        }
+
+        fun setSelectedIndex(index: Int) {
+            selectedIdx = index.coerceIn(0, (chips.size - 1).coerceAtLeast(0))
+            chips.forEachIndexed { i, tv ->
+                val sel = i == selectedIdx
+                tv.typeface = if (sel) tfBold else tfMedium
+                tv.setTextColor(if (sel) pal.textPrimary else pal.textSecondary)
+                tv.background = if (sel) {
+                    outlinedDrawable(pal.border, dp(9).toFloat(), dp(1.4f))
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    private fun blendColor(c1: Int, c2: Int, ratio: Float): Int {
+        val t = ratio.coerceIn(0f, 1f)
+        val r = (Color.red(c1) + (Color.red(c2) - Color.red(c1)) * t).toInt()
+        val g = (Color.green(c1) + (Color.green(c2) - Color.green(c1)) * t).toInt()
+        val b = (Color.blue(c1) + (Color.blue(c2) - Color.blue(c1)) * t).toInt()
+        return Color.rgb(r, g, b)
     }
 }

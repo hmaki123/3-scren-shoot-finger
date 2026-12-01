@@ -15,7 +15,6 @@ import android.view.MotionEvent
 import android.view.RoundedCorner
 import android.view.ScaleGestureDetector
 import android.view.View
-import android.view.ViewConfiguration
 import kotlin.math.abs
 
 /**
@@ -39,10 +38,7 @@ class ScreenRecordRegionView @JvmOverloads constructor(
         private set
 
     private val savedCropRect = RectF()
-    private val doubleTapSlop = ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat()
     private var lastDownTime = 0L
-    private var lastDownX = 0f
-    private var lastDownY = 0f
     private var isDragStateNotified = false
 
     var onRegionChanged: ((RectF) -> Unit)? = null
@@ -116,13 +112,6 @@ class ScreenRecordRegionView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeWidth = 1.5f * density
         isAntiAlias = true
-    }
-
-    private val cornerHandlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.STROKE
-        strokeWidth = 3.5f * density
-        strokeCap = Paint.Cap.ROUND
     }
 
     private val touchRadius = 48f * density
@@ -244,7 +233,6 @@ class ScreenRecordRegionView @JvmOverloads constructor(
                 clampCropRectToBounds()
             }
             updateGestureExclusion(w, h)
-            onRegionChanged?.invoke(cropRect)
         }
     }
 
@@ -259,8 +247,10 @@ class ScreenRecordRegionView @JvmOverloads constructor(
                 override fun onDisplayRemoved(displayId: Int) {}
                 override fun onDisplayChanged(displayId: Int) {
                     if (displayId != android.view.Display.DEFAULT_DISPLAY) return
-                    // Redraw so onDraw skips while display is OFF and reappears immediately when STATE_ON resumes
-                    invalidate()
+                    val d = dm.getDisplay(displayId)
+                    if (d?.state != null && d.state != android.view.Display.STATE_ON) {
+                        visibility = View.GONE
+                    }
                 }
             }
             displayListener = listener
@@ -326,6 +316,7 @@ class ScreenRecordRegionView @JvmOverloads constructor(
         if (cropRect.isEmpty) return
         val dState = display?.state
         if (dState != null && dState != android.view.Display.STATE_ON) {
+            visibility = View.GONE
             return
         }
 
@@ -339,7 +330,12 @@ class ScreenRecordRegionView @JvmOverloads constructor(
         canvas.save()
         clipPath.reset()
         clipPath.addRoundRect(drawRect, cornerRadius, cornerRadius, Path.Direction.CW)
-        canvas.clipOutPath(clipPath)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            canvas.clipOutPath(clipPath)
+        } else {
+            @Suppress("DEPRECATION")
+            canvas.clipPath(clipPath, Region.Op.DIFFERENCE)
+        }
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimSelectPaint)
         canvas.restore()
 
@@ -360,28 +356,6 @@ class ScreenRecordRegionView @JvmOverloads constructor(
             canvas.drawLine(drawRect.left, drawRect.top + oneThirdH, drawRect.right, drawRect.top + oneThirdH, gridPaint)
             canvas.drawLine(drawRect.left, drawRect.top + oneThirdH * 2f, drawRect.right, drawRect.top + oneThirdH * 2f, gridPaint)
         }
-
-        // 5. Crisp visible corner grabbers so users immediately see how to resize the recording box
-        if (!isFullScreen && drawRect.width() >= 40f * density && drawRect.height() >= 40f * density) {
-            val handleLen = (18f * density).coerceAtMost(minOf(drawRect.width(), drawRect.height()) * 0.28f)
-            // Top-Left
-            canvas.drawLine(drawRect.left, drawRect.top + handleLen, drawRect.left, drawRect.top, cornerHandlePaint)
-            canvas.drawLine(drawRect.left, drawRect.top, drawRect.left + handleLen, drawRect.top, cornerHandlePaint)
-            // Top-Right
-            canvas.drawLine(drawRect.right - handleLen, drawRect.top, drawRect.right, drawRect.top, cornerHandlePaint)
-            canvas.drawLine(drawRect.right, drawRect.top, drawRect.right, drawRect.top + handleLen, cornerHandlePaint)
-            // Bottom-Left
-            canvas.drawLine(drawRect.left, drawRect.bottom - handleLen, drawRect.left, drawRect.bottom, cornerHandlePaint)
-            canvas.drawLine(drawRect.left, drawRect.bottom, drawRect.left + handleLen, drawRect.bottom, cornerHandlePaint)
-            // Bottom-Right
-            canvas.drawLine(drawRect.right - handleLen, drawRect.bottom, drawRect.right, drawRect.bottom, cornerHandlePaint)
-            canvas.drawLine(drawRect.right, drawRect.bottom, drawRect.right, drawRect.bottom - handleLen, cornerHandlePaint)
-        }
-    }
-
-    override fun performClick(): Boolean {
-        super.performClick()
-        return true
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -398,10 +372,7 @@ class ScreenRecordRegionView @JvmOverloads constructor(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val now = android.os.SystemClock.uptimeMillis()
-                val dxTap = x - lastDownX
-                val dyTap = y - lastDownY
-                val withinDoubleTapSlop = (dxTap * dxTap + dyTap * dyTap) <= (doubleTapSlop * doubleTapSlop)
-                if (now - lastDownTime < 320L && withinDoubleTapSlop && cropRect.contains(x, y)) {
+                if (now - lastDownTime < 320L && cropRect.contains(x, y)) {
                     parent?.requestDisallowInterceptTouchEvent(true)
                     toggleFullScreen()
                     updateGestureExclusion(width, height)
@@ -409,8 +380,6 @@ class ScreenRecordRegionView @JvmOverloads constructor(
                     return true
                 }
                 lastDownTime = now
-                lastDownX = x
-                lastDownY = y
 
                 activeHandle = detectHandle(x, y)
                 lastTouchX = x
@@ -450,38 +419,22 @@ class ScreenRecordRegionView @JvmOverloads constructor(
     }
 
     private fun detectHandle(x: Float, y: Float): Handle {
-        // Scale touch radius proportionally on small boxes and pick the CLOSEST corner so TOP_LEFT never steals touches
-        val effectiveRadius = minOf(
-            touchRadius,
-            (cropRect.width() * 0.35f).coerceAtLeast(18f * density),
-            (cropRect.height() * 0.35f).coerceAtLeast(18f * density)
-        )
-        val corners = listOf(
-            Triple(Handle.TOP_LEFT, cropRect.left, cropRect.top),
-            Triple(Handle.TOP_RIGHT, cropRect.right, cropRect.top),
-            Triple(Handle.BOTTOM_LEFT, cropRect.left, cropRect.bottom),
-            Triple(Handle.BOTTOM_RIGHT, cropRect.right, cropRect.bottom)
-        )
-        var bestCorner = Handle.NONE
-        var bestDistSq = effectiveRadius * effectiveRadius
-        for ((handle, cx, cy) in corners) {
-            val dx = x - cx
-            val dy = y - cy
-            val distSq = dx * dx + dy * dy
-            if (distSq <= bestDistSq) {
-                bestDistSq = distSq
-                bestCorner = handle
-            }
-        }
-        if (bestCorner != Handle.NONE) return bestCorner
+        if (isNearPoint(x, y, cropRect.left, cropRect.top)) return Handle.TOP_LEFT
+        if (isNearPoint(x, y, cropRect.right, cropRect.top)) return Handle.TOP_RIGHT
+        if (isNearPoint(x, y, cropRect.left, cropRect.bottom)) return Handle.BOTTOM_LEFT
+        if (isNearPoint(x, y, cropRect.right, cropRect.bottom)) return Handle.BOTTOM_RIGHT
 
-        if (abs(x - cropRect.left) <= effectiveRadius && y in (cropRect.top - effectiveRadius)..(cropRect.bottom + effectiveRadius)) return Handle.EDGE_LEFT
-        if (abs(x - cropRect.right) <= effectiveRadius && y in (cropRect.top - effectiveRadius)..(cropRect.bottom + effectiveRadius)) return Handle.EDGE_RIGHT
-        if (abs(y - cropRect.top) <= effectiveRadius && x in (cropRect.left - effectiveRadius)..(cropRect.right + effectiveRadius)) return Handle.EDGE_TOP
-        if (abs(y - cropRect.bottom) <= effectiveRadius && x in (cropRect.left - effectiveRadius)..(cropRect.right + effectiveRadius)) return Handle.EDGE_BOTTOM
+        if (abs(x - cropRect.left) <= touchRadius && y in (cropRect.top - touchRadius)..(cropRect.bottom + touchRadius)) return Handle.EDGE_LEFT
+        if (abs(x - cropRect.right) <= touchRadius && y in (cropRect.top - touchRadius)..(cropRect.bottom + touchRadius)) return Handle.EDGE_RIGHT
+        if (abs(y - cropRect.top) <= touchRadius && x in (cropRect.left - touchRadius)..(cropRect.right + touchRadius)) return Handle.EDGE_TOP
+        if (abs(y - cropRect.bottom) <= touchRadius && x in (cropRect.left - touchRadius)..(cropRect.right + touchRadius)) return Handle.EDGE_BOTTOM
 
         if (cropRect.contains(x, y)) return Handle.CENTER
         return Handle.NONE
+    }
+
+    private fun isNearPoint(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
+        return abs(x1 - x2) <= touchRadius && abs(y1 - y2) <= touchRadius
     }
 
     private fun updateCropRect(dx: Float, dy: Float) {

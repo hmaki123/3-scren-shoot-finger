@@ -1,6 +1,5 @@
 package com.fasha.threefingershot
 
-import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -10,54 +9,33 @@ import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
-import java.util.concurrent.Executors
+import androidx.annotation.RequiresApi
 
+@RequiresApi(Build.VERSION_CODES.N)
 class ThreeFingerTileService : TileService() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private val bgExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "ThreeFingerTileWorker").apply { isDaemon = true }
-    }
 
     override fun onStartListening() {
         super.onStartListening()
-        // Update UI immediately on main thread without blocking Quick Settings pull-down
-        updateTileState()
-
-        // Run UsageStats / auto-restore check strictly off the Main Thread
-        val appCtx = applicationContext
-        try {
-            if (!bgExecutor.isShutdown) {
-                bgExecutor.execute {
-                    try {
-                        val watchActive = AccessibilityHelper.isWatchdogActive(appCtx)
-                        val bound = AccessibilityHelper.isServiceBound(appCtx)
-                        if (!bound) {
-                            if (watchActive) {
-                                val intent = Intent(appCtx, InstaPayWatchdogService::class.java).apply {
-                                    action = InstaPayWatchdogService.ACTION_HEARTBEAT_TICK
-                                }
-                                try {
-                                    appCtx.startForegroundService(intent)
-                                } catch (_: Throwable) {}
-                            } else if (!AccessibilityHelper.isUserManuallyDisabled(appCtx) &&
-                                !AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx) &&
-                                AccessibilityHelper.hasSecureSettingsPermission(appCtx)
-                            ) {
-                                if (AccessibilityHelper.isServiceInSecureSettings(appCtx)) {
-                                    AccessibilityHelper.forceResetAndEnable(appCtx) {
-                                        handler.post { updateTileState() }
-                                    }
-                                } else {
-                                    AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
-                                    handler.post { updateTileState() }
-                                }
-                            }
-                        }
-                    } catch (_: Throwable) {}
+        val watchActive = AccessibilityHelper.isWatchdogActive(this)
+        val bound = AccessibilityHelper.isServiceBound(this)
+        if (!bound) {
+            if (watchActive) {
+                InstaPayWatchdogJobHelper.scheduleImmediateJob(this)
+            } else if (!AccessibilityHelper.isUserManuallyDisabled(this) &&
+                !AccessibilityHelper.isInstaPayRecentlyInForeground(this) &&
+                AccessibilityHelper.hasSecureSettingsPermission(this)
+            ) {
+                ServiceKeepAliveHelper.ensurePeriodicGuardianScheduled(this)
+                if (AccessibilityHelper.isServiceInSecureSettings(this)) {
+                    AccessibilityHelper.forceResetAndEnable(this)
+                } else {
+                    AccessibilityHelper.setServiceEnabled(this, true, openSettingsFallback = false)
                 }
             }
-        } catch (_: Throwable) {}
+        }
+        updateTileState()
     }
 
     override fun onStopListening() {
@@ -67,7 +45,6 @@ class ThreeFingerTileService : TileService() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        bgExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -78,8 +55,10 @@ class ThreeFingerTileService : TileService() {
         AccessibilityHelper.setUserManuallyDisabled(this, !targetActive)
         if (!targetActive) {
             AccessibilityHelper.cancelPendingReset()
+            ServiceKeepAliveHelper.cancelAllGuardians(this)
         } else {
-            AccessibilityHelper.setWatchdogActive(this, false)
+            InstaPayWatchdogJobHelper.cancelWatch(this)
+            ServiceKeepAliveHelper.ensurePeriodicGuardianScheduled(this)
             try {
                 stopService(Intent(this, InstaPayWatchdogService::class.java))
             } catch (_: Exception) {}
@@ -94,13 +73,21 @@ class ThreeFingerTileService : TileService() {
             AccessibilityHelper.hasSecureSettingsPermission(this) &&
             AccessibilityHelper.isServiceInSecureSettings(this)
         ) {
-            AccessibilityHelper.forceResetAndEnable(this, ignoreInstaPayCheck = true)
+            AccessibilityHelper.forceResetAndEnable(this)
             Toast.makeText(this, getString(R.string.toast_service_enabled), Toast.LENGTH_SHORT).show()
         } else {
             val handled = AccessibilityHelper.setServiceEnabled(this, targetActive, openSettingsFallback = false)
             if (!targetActive) {
                 try {
                     ThreeFingerAccessibilityService.instance?.disableSelf()
+                } catch (_: Exception) {}
+                try {
+                    sendBroadcast(
+                        Intent(AccessibilityHelper.ACTION_DISABLE_SERVICE_SELF).apply {
+                            setPackage(packageName)
+                        },
+                        AccessibilityHelper.PERMISSION_INTERNAL_CONTROL
+                    )
                 } catch (_: Exception) {}
             }
             if (handled && AccessibilityHelper.hasSecureSettingsPermission(this)) {
@@ -133,17 +120,12 @@ class ThreeFingerTileService : TileService() {
                 )
                 startActivityAndCollapse(pi)
             } else {
-                startActivityAndCollapseLegacy(settingsIntent)
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(settingsIntent)
             }
         } catch (_: Exception) {
             try { startActivity(settingsIntent) } catch (_: Exception) {}
         }
-    }
-
-    @SuppressLint("StartActivityAndCollapseDeprecated")
-    @Suppress("DEPRECATION")
-    private fun startActivityAndCollapseLegacy(intent: Intent) {
-        startActivityAndCollapse(intent)
     }
 
     private fun updateTileState() {

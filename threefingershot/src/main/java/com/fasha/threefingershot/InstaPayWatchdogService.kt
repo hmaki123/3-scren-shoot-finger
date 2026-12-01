@@ -7,16 +7,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -25,130 +27,383 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
-import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 100% Notification-free InstaPay Watchdog Coordinator (Android 15+ background-safe).
+ *
+ * Replaces Foreground Service notifications with a silent JobScheduler + AlarmManager guardian
+ * in `:watchdog` that NEVER posts a status-bar notification and NEVER throws
+ * `ForegroundServiceStartNotAllowedException` when waking from OEM kills.
+ */
+object InstaPayWatchdogJobHelper {
+    private const val TAG = "InstaPayWatchdogJob"
+    private const val JOB_ID_WATCH = 9450
+    private const val REQ_HEARTBEAT = 8821
+
+    fun startWatch(context: Context, triggerWallTime: Long, reason: String) {
+        val appCtx = context.applicationContext
+        val nowWall = System.currentTimeMillis()
+        val seenInsta = reason.startsWith("pkg:") ||
+            reason.startsWith("poller:") ||
+            reason.startsWith("connect:")
+        AccessibilityHelper.setWatchdogActive(appCtx, true, wallTimeMs = nowWall)
+        try {
+            appCtx.getSharedPreferences(InstaPayWatchdogService.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong("trigger_wall_time", triggerWallTime)
+                .putLong("start_wall_time", nowWall)
+                .putBoolean("seen_insta_active", seenInsta)
+                .apply()
+        } catch (_: Exception) {}
+        scheduleImmediateJob(appCtx)
+        scheduleHeartbeatAlarm(appCtx, delayMs = 25_000L)
+    }
+
+    fun scheduleImmediateJob(context: Context, minLatencyMs: Long = 0L) {
+        val appCtx = context.applicationContext
+        if (!AccessibilityHelper.isWatchdogActive(appCtx) ||
+            AccessibilityHelper.isUserManuallyDisabled(appCtx)
+        ) {
+            return
+        }
+        try {
+            val js = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+            val builder = JobInfo.Builder(
+                JOB_ID_WATCH,
+                ComponentName(appCtx, InstaPayWatchdogJobService::class.java)
+            )
+            if (minLatencyMs > 0L) {
+                builder.setMinimumLatency(minLatencyMs)
+                builder.setOverrideDeadline(minLatencyMs + 1500L)
+            } else {
+                builder.setOverrideDeadline(200L)
+            }
+            js.schedule(builder.build())
+        } catch (e: Exception) {
+            Log.w(TAG, "scheduleImmediateJob failed: ${e.message}")
+        }
+    }
+
+    fun scheduleHeartbeatAlarm(context: Context, delayMs: Long = 30_000L) {
+        val appCtx = context.applicationContext
+        if (!AccessibilityHelper.isWatchdogActive(appCtx) ||
+            AccessibilityHelper.isUserManuallyDisabled(appCtx)
+        ) {
+            return
+        }
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && !pm.isInteractive) return
+        try {
+            val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(appCtx, WatchdogHeartbeatReceiver::class.java).apply {
+                action = InstaPayWatchdogService.ACTION_HEARTBEAT_TICK
+                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+            }
+            val pi = PendingIntent.getBroadcast(
+                appCtx,
+                REQ_HEARTBEAT,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceIn(5_000L, 60_000L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    am.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, 2_000L, pi)
+                } catch (_: SecurityException) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "scheduleHeartbeatAlarm warning: ${e.message}")
+        }
+    }
+
+    fun cancelHeartbeatAlarm(context: Context) {
+        val appCtx = context.applicationContext
+        try {
+            val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(appCtx, WatchdogHeartbeatReceiver::class.java).apply {
+                action = InstaPayWatchdogService.ACTION_HEARTBEAT_TICK
+            }
+            val pi = PendingIntent.getBroadcast(
+                appCtx,
+                REQ_HEARTBEAT,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                am.cancel(pi)
+                pi.cancel()
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun cancelWatch(context: Context) {
+        val appCtx = context.applicationContext
+        AccessibilityHelper.setWatchdogActive(appCtx, false)
+        cancelHeartbeatAlarm(appCtx)
+        try {
+            val js = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
+            js?.cancel(JOB_ID_WATCH)
+        } catch (_: Exception) {}
+    }
+}
 
 /**
  * Manifest-registered receiver in :watchdog process so AlarmManager wakes up :watchdog
- * even if the OEM memory reclaimer kills the process or Android 14/15 blocks FGS start
- * during an InstaPay session. Directly restores AccessibilityService via Settings.Secure
- * without requiring startForegroundService()!
+ * even if XOS kills the process during an InstaPay session — 100% notification-free and
+ * Android 15 background-safe (uses JobScheduler / direct restore, NEVER startForegroundService!).
  */
 class WatchdogHeartbeatReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val appCtx = context.applicationContext
-        try {
+        if (!AccessibilityHelper.isWatchdogActive(appCtx) ||
+            AccessibilityHelper.isUserManuallyDisabled(appCtx)
+        ) {
+            InstaPayWatchdogJobHelper.cancelWatch(appCtx)
+            return
+        }
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && !pm.isInteractive) {
+            return
+        }
+
+        // Fast-path: if InstaPay already closed while :watchdog was killed by XOS, restore immediately!
+        val watchStart = AccessibilityHelper.getWatchdogStartWallTime(appCtx)
+        val elapsed = if (watchStart > 0L) (System.currentTimeMillis() - watchStart).coerceAtLeast(0L) else 60_000L
+        val instaStillOpen = AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx)
+        if (!instaStillOpen && elapsed >= 6_000L && AccessibilityHelper.hasSecureSettingsPermission(appCtx)) {
+            val pending = goAsync()
+            Log.w("InstaPayWatchdog", "Heartbeat detected InstaPay already closed -> restoring silently NOW")
+            InstaPayWatchdogJobHelper.cancelWatch(appCtx)
+            try {
+                AccessibilityHelper.forceResetAndEnable(appCtx, ignoreInstaPayCheck = true) {
+                    try { pending.finish() } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {
+                try { pending.finish() } catch (_: Exception) {}
+            }
+            return
+        }
+
+        // Otherwise schedule the silent JobService (100% legal from background on Android 15, ZERO notifications!)
+        InstaPayWatchdogJobHelper.scheduleImmediateJob(appCtx)
+        InstaPayWatchdogJobHelper.scheduleHeartbeatAlarm(appCtx, delayMs = 25_000L)
+    }
+}
+
+/**
+ * Notification-free silent JobService in `:watchdog` that monitors InstaPay exit via UsageStats
+ * and restores ThreeFingerAccessibilityService automatically with ZERO status-bar notifications.
+ */
+class InstaPayWatchdogJobService : JobService() {
+    companion object {
+        private const val TAG = "InstaPayWatchdogJob"
+        private const val POLL_INTERVAL_MS = 1200L
+        private const val MAX_WATCH_DURATION_MS = 30 * 60 * 1000L
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pollerThread: HandlerThread? = null
+    @Volatile private var pollerHandler: Handler? = null
+    @Volatile private var activeParams: JobParameters? = null
+    @Volatile private var isRestoring = false
+    @Volatile private var isStopped = false
+    private var watchStartWall = 0L
+    private var receiversRegistered = false
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (isRestoring || isStopped) return
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    pollerHandler?.removeCallbacks(pollRunnable)
+                    InstaPayWatchdogJobHelper.cancelHeartbeatAlarm(applicationContext)
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    InstaPayWatchdogJobHelper.scheduleHeartbeatAlarm(applicationContext, 25_000L)
+                    pollerHandler?.removeCallbacks(pollRunnable)
+                    pollerHandler?.post(pollRunnable)
+                }
+            }
+        }
+    }
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (isRestoring || isStopped) return
+            val appCtx = applicationContext
             if (!AccessibilityHelper.isWatchdogActive(appCtx) ||
                 AccessibilityHelper.isUserManuallyDisabled(appCtx)
             ) {
-                InstaPayWatchdogService.cancelHeartbeatAlarm(appCtx)
+                mainHandler.post { finishCleanly(reschedule = false) }
                 return
             }
-
-            // If InstaPayWatchdogService is actively polling in this process right now, just
-            // keep the safety alarm armed and let the fast 500ms poller handle restoration.
-            if (InstaPayWatchdogService.isServiceAliveInProcess &&
-                (SystemClock.elapsedRealtime() - InstaPayWatchdogService.lastActivePollElapsedMs) < 3500L
-            ) {
-                InstaPayWatchdogService.scheduleHeartbeatAlarm(appCtx, delayMs = 15_000L, allowWakeup = true)
-                return
-            }
-
             val nowWall = System.currentTimeMillis()
-            val triggerWall = AccessibilityHelper.getWatchdogTriggerTime(appCtx)
-            val elapsedWall = if (triggerWall > 0L) (nowWall - triggerWall).coerceAtLeast(0L) else 10_000L
-
-            val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (pm != null && !pm.isInteractive) {
-                if (elapsedWall < InstaPayWatchdogService.MAX_WATCH_DURATION_MS) {
-                    // Keep non-wakeup alarm armed so the chain never dies across brief screen locks
-                    InstaPayWatchdogService.scheduleHeartbeatAlarm(appCtx, delayMs = 30_000L, allowWakeup = false)
-                } else {
-                    AccessibilityHelper.setWatchdogActive(appCtx, false)
-                    InstaPayWatchdogService.cancelHeartbeatAlarm(appCtx)
-                }
+            val elapsed = (nowWall - watchStartWall).coerceAtLeast(0L)
+            if (elapsed >= MAX_WATCH_DURATION_MS) {
+                Log.w(TAG, "Silent watchdog 30m cap reached -> restoring")
+                mainHandler.post { performSilentRestore() }
                 return
             }
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null && !pm.isInteractive) {
+                return
+            }
+            if (!AccessibilityHelper.hasUsageStatsPermission(appCtx)) {
+                pollerHandler?.postDelayed(this, 10_000L)
+                return
+            }
+            val instaActive = AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx)
+            if (!instaActive && elapsed >= 1500L) {
+                Log.w(TAG, "InstaPay exited -> restoring ThreeFingerAccessibilityService silently!")
+                mainHandler.post { performSilentRestore() }
+                return
+            }
+            pollerHandler?.postDelayed(this, POLL_INTERVAL_MS)
+        }
+    }
 
-            val hasUsage = AccessibilityHelper.hasUsageStatsPermission(appCtx)
-            val hasSecure = AccessibilityHelper.hasSecureSettingsPermission(appCtx)
+    override fun onStartJob(params: JobParameters): Boolean {
+        val appCtx = applicationContext
+        if (!AccessibilityHelper.isWatchdogActive(appCtx) ||
+            AccessibilityHelper.isUserManuallyDisabled(appCtx)
+        ) {
+            InstaPayWatchdogJobHelper.cancelWatch(appCtx)
+            return false
+        }
+        activeParams = params
+        isRestoring = false
+        isStopped = false
+        val savedStart = AccessibilityHelper.getWatchdogStartWallTime(appCtx)
+        watchStartWall = if (savedStart > 0L) savedStart else System.currentTimeMillis()
+        registerScreenReceiver()
+        InstaPayWatchdogJobHelper.scheduleHeartbeatAlarm(appCtx, 25_000L)
+        val thread = HandlerThread("SilentInstaPayPoller").apply { start() }
+        pollerThread = thread
+        val h = Handler(thread.looper).also { pollerHandler = it }
+        h.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+        Log.w(TAG, "Silent InstaPay Watchdog Job started (0 notifications)")
+        return true
+    }
 
-            // Direct zero-FGS restore check whenever Usage Access + WRITE_SECURE_SETTINGS are granted
-            if (hasUsage && hasSecure) {
-                val timedOut = elapsedWall >= InstaPayWatchdogService.MAX_WATCH_DURATION_MS
-                val dynamicLookbackMs = (elapsedWall + 15_000L)
-                    .coerceIn(5 * 60_000L, InstaPayWatchdogService.MAX_WATCH_DURATION_MS + 60_000L)
-                val instaExited = elapsedWall >= 2500L &&
-                    !AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx, lookbackMs = dynamicLookbackMs)
-                if (timedOut || instaExited) {
-                    Log.w("InstaPayWatchdog", "WatchdogHeartbeatReceiver directly restoring Accessibility (timedOut=$timedOut, elapsed=${elapsedWall}ms)")
-                    AccessibilityHelper.setWatchdogActive(appCtx, false)
-                    InstaPayWatchdogService.cancelHeartbeatAlarm(appCtx)
-                    try { appCtx.stopService(Intent(appCtx, InstaPayWatchdogService::class.java)) } catch (_: Throwable) {}
+    override fun onStopJob(params: JobParameters): Boolean {
+        isStopped = true
+        cleanupThreads()
+        val stillWatching = !isRestoring &&
+            AccessibilityHelper.isWatchdogActive(applicationContext) &&
+            !AccessibilityHelper.isUserManuallyDisabled(applicationContext)
+        if (stillWatching) {
+            InstaPayWatchdogJobHelper.scheduleHeartbeatAlarm(applicationContext, 10_000L)
+        }
+        return stillWatching
+    }
 
-                    val pendingResult = goAsync()
-                    val finished = AtomicBoolean(false)
-                    val finishOnce = {
-                        if (finished.compareAndSet(false, true)) {
-                            try { pendingResult.finish() } catch (_: Throwable) {}
-                        }
-                    }
-                    val mainHandler = Handler(Looper.getMainLooper())
-                    mainHandler.postDelayed({ finishOnce() }, 8500L)
+    private fun performSilentRestore() {
+        if (isRestoring) return
+        isRestoring = true
+        val appCtx = applicationContext
+        pollerHandler?.removeCallbacksAndMessages(null)
+        InstaPayWatchdogJobHelper.cancelHeartbeatAlarm(appCtx)
+        AccessibilityHelper.setWatchdogActive(appCtx, false)
 
-                    val restoreStartWall = System.currentTimeMillis()
-                    AccessibilityHelper.wakeMainProcess(appCtx)
-                    if (AccessibilityHelper.isServiceInSecureSettings(appCtx) &&
-                        !AccessibilityHelper.isServiceBound(appCtx)
-                    ) {
-                        AccessibilityHelper.forceResetAndEnable(appCtx, ignoreInstaPayCheck = true) {
-                            finishOnce()
-                        }
-                    } else {
-                        AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
-                        mainHandler.postDelayed({
-                            try {
-                                val confirmedLive = AccessibilityHelper.getServiceConnectedMarkerTime(appCtx) >= restoreStartWall
-                                if (!confirmedLive && !AccessibilityHelper.isUserManuallyDisabled(appCtx)) {
-                                    AccessibilityHelper.wakeMainProcess(appCtx)
-                                    AccessibilityHelper.forceResetAndEnable(appCtx, ignoreInstaPayCheck = true) {
-                                        finishOnce()
-                                    }
-                                } else {
-                                    finishOnce()
-                                }
-                            } catch (_: Throwable) {
-                                finishOnce()
-                            }
-                        }, 3800L)
-                    }
+        if (AccessibilityHelper.isUserManuallyDisabled(appCtx)) {
+            finishCleanly(reschedule = false)
+            return
+        }
+        if (!AccessibilityHelper.hasSecureSettingsPermission(appCtx)) {
+            try {
+                sendBroadcast(
+                    Intent(AccessibilityHelper.ACTION_RESUME_FROM_INSTAPAY_DORMANT).apply {
+                        setPackage(packageName)
+                    },
+                    AccessibilityHelper.PERMISSION_INTERNAL_CONTROL
+                )
+            } catch (_: Exception) {}
+            finishCleanly(reschedule = false)
+            return
+        }
+
+        val restoreStartWall = System.currentTimeMillis()
+        AccessibilityHelper.wakeMainProcess(appCtx)
+        if (AccessibilityHelper.isServiceInSecureSettings(appCtx) &&
+            !AccessibilityHelper.isServiceBound(appCtx)
+        ) {
+            AccessibilityHelper.forceResetAndEnable(appCtx, ignoreInstaPayCheck = true)
+        } else {
+            AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
+        }
+        try {
+            sendBroadcast(
+                Intent(AccessibilityHelper.ACTION_RESUME_FROM_INSTAPAY_DORMANT).apply {
+                    setPackage(packageName)
+                },
+                AccessibilityHelper.PERMISSION_INTERNAL_CONTROL
+            )
+        } catch (_: Exception) {}
+
+        var tick = 0
+        val verifier = object : Runnable {
+            override fun run() {
+                tick++
+                if (AccessibilityHelper.getServiceConnectedMarkerTime(appCtx) >= restoreStartWall) {
+                    Log.w(TAG, "Silent restore confirmed LIVE!")
+                    finishCleanly(reschedule = false)
                     return
                 }
+                if (tick >= 40) {
+                    AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
+                    finishCleanly(reschedule = false)
+                    return
+                }
+                if (tick == 18) {
+                    AccessibilityHelper.wakeMainProcess(appCtx)
+                    AccessibilityHelper.forceResetAndEnable(appCtx, ignoreInstaPayCheck = true)
+                }
+                mainHandler.postDelayed(this, 250L)
             }
+        }
+        mainHandler.postDelayed(verifier, 200L)
+    }
 
-            // InstaPay is still active (or permissions missing): keep alarm armed every 5s
-            if (elapsedWall < InstaPayWatchdogService.MAX_WATCH_DURATION_MS) {
-                InstaPayWatchdogService.scheduleHeartbeatAlarm(appCtx, delayMs = 5_000L, allowWakeup = true)
+    private fun registerScreenReceiver() {
+        if (receiversRegistered) return
+        try {
+            val f = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, f, Context.RECEIVER_EXPORTED)
             } else {
-                AccessibilityHelper.setWatchdogActive(appCtx, false)
-                InstaPayWatchdogService.cancelHeartbeatAlarm(appCtx)
-                return
+                registerReceiver(screenReceiver, f)
             }
+            receiversRegistered = true
+        } catch (_: Exception) {}
+    }
 
-            // Best-effort revival of fast-polling service (never required for direct restore above)
-            try {
-                val svcIntent = Intent(appCtx, InstaPayWatchdogService::class.java).apply {
-                    action = InstaPayWatchdogService.ACTION_HEARTBEAT_TICK
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    appCtx.startForegroundService(svcIntent)
-                } else {
-                    appCtx.startService(svcIntent)
-                }
-            } catch (t: Throwable) {
-                Log.w("InstaPayWatchdog", "Heartbeat FGS revival skipped/denied (direct restore remains active): ${t.message}")
-            }
-        } catch (t: Throwable) {
-            Log.w("InstaPayWatchdog", "WatchdogHeartbeatReceiver error: ${t.message}")
+    private fun cleanupThreads() {
+        mainHandler.removeCallbacksAndMessages(null)
+        pollerHandler?.removeCallbacksAndMessages(null)
+        pollerHandler = null
+        pollerThread?.quitSafely()
+        pollerThread = null
+        if (receiversRegistered) {
+            try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
+            receiversRegistered = false
+        }
+    }
+
+    private fun finishCleanly(reschedule: Boolean) {
+        isStopped = true
+        cleanupThreads()
+        val p = activeParams
+        activeParams = null
+        if (p != null) {
+            try { jobFinished(p, reschedule) } catch (_: Exception) {}
         }
     }
 }
@@ -158,19 +413,18 @@ class WatchdogHeartbeatReceiver : BroadcastReceiver() {
  * 1. Runs in a dedicated ":watchdog" process so unbinding ThreeFingerAccessibilityService
  *    never kills or freezes the guardian on Android 12-16 / Infinix XOS (Usf_Hiber).
  * 2. Uses cross-process disk marker flags (never conflicting SharedPreferences) and pauses
- *    polling while screen is OFF to keep battery impact near zero.
- * 3. Uses a strictly capped 3-minute zero-volume keep-alive AudioTrack on Transsion devices
- *    plus an AlarmManager zero-FGS direct-restore failsafe in WatchdogHeartbeatReceiver.
- * 4. Restores ThreeFingerAccessibilityService immediately as soon as InstaPay exits.
+ *    polling/alarms while screen is OFF to keep battery impact near zero.
+ * 3. Uses lightweight AlarmManager heartbeats + monotonic elapsedRealtime() caps immune to
+ *    wall-clock/NTP jumps without waking the Audio HAL.
+ * 4. Restores ThreeFingerAccessibilityService cleanly as soon as InstaPay exits.
  */
 class InstaPayWatchdogService : Service() {
 
     companion object {
         private const val TAG = "InstaPayWatchdog"
         private const val NOTIF_CHANNEL_ID = "fasha_instapay_watchdog"
-        private const val NOTIF_MANUAL_RESUME_CHANNEL_ID = "fasha_instapay_manual_resume"
         private const val NOTIF_ID = 7701
-        const val NOTIF_RESUME_PROMPT_ID = 7702
+        private const val NOTIF_RESUME_PROMPT_ID = 7702
 
         const val PREFS_NAME = "instapay_watchdog_prefs"
         const val KEY_WATCH_ACTIVE = "watch_active"
@@ -185,84 +439,17 @@ class InstaPayWatchdogService : Service() {
         const val EXTRA_TRIGGER_WALL_TIME = "extra_trigger_wall_time"
         const val EXTRA_TRIGGER_REASON = "extra_trigger_reason"
 
-        const val MAX_WATCH_DURATION_MS = 30 * 60 * 1000L // 30 minutes safety cap
-        private const val SILENT_AUDIO_CAP_MS = 3 * 60 * 1000L // Strict 3-minute Transsion Usf_Hiber cap
-        private const val POLL_INTERVAL_MS = 500L
-        private const val HEARTBEAT_INTERVAL_MS = 15_000L
-        private const val USAGE_QUERY_WINDOW_MS = MAX_WATCH_DURATION_MS + 60_000L
-
-        @Volatile var isServiceAliveInProcess = false
-        @Volatile var lastActivePollElapsedMs = 0L
-
-        fun scheduleHeartbeatAlarm(
-            context: Context,
-            delayMs: Long = HEARTBEAT_INTERVAL_MS,
-            allowWakeup: Boolean = true
-        ) {
-            val appCtx = context.applicationContext
-            if (!AccessibilityHelper.hasUsageStatsPermission(appCtx)) return
-            try {
-                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-                val intent = Intent(appCtx, WatchdogHeartbeatReceiver::class.java).apply {
-                    action = ACTION_HEARTBEAT_TICK
-                    addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-                }
-                val pi = PendingIntent.getBroadcast(
-                    appCtx,
-                    8821,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(2_000L)
-                val alarmType = if (allowWakeup) {
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP
-                } else {
-                    AlarmManager.ELAPSED_REALTIME
-                }
-                val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
-                if (canExact) {
-                    am.setExactAndAllowWhileIdle(alarmType, triggerAt, pi)
-                } else {
-                    am.setAndAllowWhileIdle(alarmType, triggerAt, pi)
-                }
-            } catch (e: Throwable) {
-                Log.w(TAG, "Heartbeat schedule warning: ${e.message}")
-            }
-        }
-
-        fun cancelHeartbeatAlarm(context: Context) {
-            val appCtx = context.applicationContext
-            try {
-                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-                val intent = Intent(appCtx, WatchdogHeartbeatReceiver::class.java).apply {
-                    action = ACTION_HEARTBEAT_TICK
-                }
-                val pi = PendingIntent.getBroadcast(
-                    appCtx,
-                    8821,
-                    intent,
-                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-                )
-                if (pi != null) {
-                    am.cancel(pi)
-                    pi.cancel()
-                }
-            } catch (_: Throwable) {}
-        }
+        private const val MAX_WATCH_DURATION_MS = 30 * 60 * 1000L // 30 minutes safety cap
+        private const val POLL_INTERVAL_MS = 1200L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pollerThread: HandlerThread? = null
     @Volatile private var pollerHandler: Handler? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private var keepAliveAudioTrack: AudioTrack? = null
-    private val stopSilentAudioRunnable = Runnable { stopKeepAliveSilentAudio() }
 
-    @Volatile private var serviceStartElapsedMs = 0L
-    @Volatile private var triggerWallTime = 0L
-    private var isForegroundStarted = false
-    private var lastForegroundHasUsage = false
-    private var lastForegroundHasSecureSettings = false
+    private var serviceStartElapsedMs = 0L
+    private var triggerWallTime = 0L
 
     @Volatile private var hasSeenInstaPayActive = false
     @Volatile private var persistedSeenInstaActive = false
@@ -272,7 +459,6 @@ class InstaPayWatchdogService : Service() {
     private val checkRunnable = object : Runnable {
         override fun run() {
             if (isRestoring || isCleaningUp) return
-            lastActivePollElapsedMs = SystemClock.elapsedRealtime()
 
             if (!AccessibilityHelper.isWatchdogActive(this@InstaPayWatchdogService) ||
                 AccessibilityHelper.isUserManuallyDisabled(this@InstaPayWatchdogService)
@@ -301,7 +487,7 @@ class InstaPayWatchdogService : Service() {
                 return
             }
 
-            if (!isInstaPayStillActive(usagePermissionAlreadyVerified = true)) {
+            if (!isInstaPayStillActive()) {
                 Log.w(TAG, "InstaPay exited! Restoring 3-Finger Shot NOW...")
                 mainHandler.post { restoreAccessibilityService() }
                 return
@@ -332,7 +518,6 @@ class InstaPayWatchdogService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        isServiceAliveInProcess = true
         Log.w(TAG, "InstaPayWatchdog (:watchdog) onCreate")
         ensurePoller()
         startForegroundNotification(hasUsageAccess = AccessibilityHelper.hasUsageStatsPermission(this))
@@ -343,31 +528,8 @@ class InstaPayWatchdogService : Service() {
         val action = intent?.action
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val hasUsage = AccessibilityHelper.hasUsageStatsPermission(this)
-        val hasSecureSettings = AccessibilityHelper.hasSecureSettingsPermission(this)
-        // Attempt foreground promotion; if Android 14/15 denies FGS from background, NEVER wipe
-        // out the watchdog flag or stop polling — keep polling & arm WatchdogHeartbeatReceiver!
-        if (!isForegroundStarted ||
-            lastForegroundHasUsage != hasUsage ||
-            lastForegroundHasSecureSettings != hasSecureSettings
-        ) {
-            val fgOk = startForegroundNotification(hasUsageAccess = hasUsage)
-            if (!fgOk) {
-                Log.w(TAG, "FGS notification denied in onStartCommand — handing off to AlarmManager direct restorer cleanly")
-                if (action == ACTION_START_WATCH) {
-                    val trigger = intent.getLongExtra(EXTRA_TRIGGER_WALL_TIME, System.currentTimeMillis())
-                    AccessibilityHelper.setWatchdogActive(this, true)
-                    AccessibilityHelper.saveWatchdogTriggerTime(this, trigger)
-                }
-                if (hasUsage && AccessibilityHelper.isWatchdogActive(this)) {
-                    scheduleHeartbeatAlarm(this, delayMs = 4_000L, allowWakeup = true)
-                }
-                stopSelf(startId)
-                return START_NOT_STICKY
-            }
-            if (!receiversRegistered) {
-                registerWatchdogReceivers()
-            }
-        }
+        // Always satisfy startForegroundService() contract immediately before any branch can stopSelf()
+        startForegroundNotification(hasUsageAccess = hasUsage)
 
         if (action == ACTION_CANCEL_WATCH) {
             AccessibilityHelper.setWatchdogActive(this, false)
@@ -378,7 +540,7 @@ class InstaPayWatchdogService : Service() {
         if (action == ACTION_FORCE_RESTORE) {
             Log.w(TAG, "User tapped notification -> forcing immediate restore")
             AccessibilityHelper.setWatchdogActive(this, false)
-            if (!hasSecureSettings) {
+            if (!AccessibilityHelper.hasSecureSettingsPermission(applicationContext)) {
                 try {
                     sendBroadcast(
                         Intent(AccessibilityHelper.ACTION_RESUME_FROM_INSTAPAY_DORMANT).apply {
@@ -388,7 +550,13 @@ class InstaPayWatchdogService : Service() {
                     )
                 } catch (_: Exception) {}
                 if (!AccessibilityHelper.isServiceBound(applicationContext)) {
-                    showManualResumeNotification()
+                    try {
+                        startActivity(
+                            Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    } catch (_: Exception) {}
                 }
                 cleanupAndStop()
                 return START_NOT_STICKY
@@ -417,44 +585,27 @@ class InstaPayWatchdogService : Service() {
             persistedSeenInstaActive = hasSeenInstaPayActive
 
             AccessibilityHelper.setWatchdogActive(this, true)
-            AccessibilityHelper.saveWatchdogTriggerTime(this, triggerWallTime)
             prefs.edit()
                 .putLong(KEY_TRIGGER_WALL_TIME, triggerWallTime)
                 .putLong(KEY_START_WALL_TIME, nowWall)
                 .putBoolean(KEY_SEEN_INSTA_ACTIVE, hasSeenInstaPayActive)
                 .apply()
 
+            // Schedule lightweight AlarmManager heartbeat without waking the Audio HAL
             if (hasUsage) {
-                if (DeviceCompatHelper.isTranssionDevice()) {
-                    startKeepAliveSilentAudioOnce()
-                }
-                scheduleNextHeartbeat(delayMs = if (isForegroundStarted) HEARTBEAT_INTERVAL_MS else 5_000L)
+                scheduleNextHeartbeat()
             }
 
             Log.w(
                 TAG,
-                "Watchdog session active (reason=$reason, fg=$isForegroundStarted, hasUsage=$hasUsage, seenInsta=$hasSeenInstaPayActive)"
+                "Watchdog session active (reason=$reason, hasUsage=$hasUsage, seenInsta=$hasSeenInstaPayActive)"
             )
-            lastActivePollElapsedMs = nowElapsed
             ensurePoller().postDelayed(checkRunnable, POLL_INTERVAL_MS)
             return START_STICKY
         }
 
         // Sticky restart (intent == null) or ACTION_HEARTBEAT_TICK
-        if (isCleaningUp) {
-            isForegroundStarted = false
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    stopForeground(true)
-                }
-            } catch (_: Throwable) {}
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-        if (isRestoring) return START_NOT_STICKY
+        if (isRestoring || isCleaningUp) return START_NOT_STICKY
 
         val watchActive = AccessibilityHelper.isWatchdogActive(this)
         if (!watchActive || AccessibilityHelper.isUserManuallyDisabled(this)) {
@@ -463,15 +614,10 @@ class InstaPayWatchdogService : Service() {
         }
 
         if (triggerWallTime == 0L) {
-            val diskTrigger = AccessibilityHelper.getWatchdogTriggerTime(this)
-            triggerWallTime = if (diskTrigger > 0L) {
-                diskTrigger
-            } else {
-                prefs.getLong(KEY_TRIGGER_WALL_TIME, nowWall - 15_000L)
-            }
+            triggerWallTime = prefs.getLong(KEY_TRIGGER_WALL_TIME, nowWall - 15_000L)
         }
         if (serviceStartElapsedMs == 0L) {
-            val savedStartWall = prefs.getLong(KEY_START_WALL_TIME, triggerWallTime.takeIf { it > 0L } ?: nowWall)
+            val savedStartWall = prefs.getLong(KEY_START_WALL_TIME, nowWall)
             val alreadyElapsed = (nowWall - savedStartWall).coerceIn(0L, MAX_WATCH_DURATION_MS)
             serviceStartElapsedMs = (nowElapsed - alreadyElapsed).coerceAtLeast(0L)
         }
@@ -483,7 +629,7 @@ class InstaPayWatchdogService : Service() {
         if (hasUsage) {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             if (pm == null || pm.isInteractive) {
-                scheduleNextHeartbeat(delayMs = if (isForegroundStarted) HEARTBEAT_INTERVAL_MS else 5_000L)
+                scheduleNextHeartbeat()
             }
         }
         val poller = ensurePoller()
@@ -519,8 +665,8 @@ class InstaPayWatchdogService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun startForegroundNotification(hasUsageAccess: Boolean): Boolean {
-        return try {
+    private fun startForegroundNotification(hasUsageAccess: Boolean) {
+        try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
@@ -537,35 +683,21 @@ class InstaPayWatchdogService : Service() {
                 nm.createNotificationChannel(channel)
             }
 
-            val hasSecureSettings = AccessibilityHelper.hasSecureSettingsPermission(this)
-            val contentPi = if (hasSecureSettings) {
-                val restoreIntent = Intent(this, InstaPayWatchdogService::class.java).apply {
-                    action = ACTION_FORCE_RESTORE
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    PendingIntent.getForegroundService(
-                        this,
-                        7702,
-                        restoreIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
-                } else {
-                    PendingIntent.getService(
-                        this,
-                        7702,
-                        restoreIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
-                }
-            } else {
-                // Direct Activity PendingIntent avoids Android 12-16 notification trampoline restrictions
-                val settingsIntent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                PendingIntent.getActivity(
+            val restoreIntent = Intent(this, InstaPayWatchdogService::class.java).apply {
+                action = ACTION_FORCE_RESTORE
+            }
+            val restorePi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
                     this,
-                    7703,
-                    settingsIntent,
+                    7702,
+                    restoreIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getService(
+                    this,
+                    7702,
+                    restoreIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             }
@@ -583,16 +715,13 @@ class InstaPayWatchdogService : Service() {
                 getString(R.string.notif_watchdog_active_manual)
             }
 
-            notifBuilder
+            val notification = notifBuilder
                 .setSmallIcon(R.drawable.ic_tile_screenshot)
                 .setContentTitle(getString(R.string.app_name))
                 .setContentText(text)
-                .setContentIntent(contentPi)
+                .setContentIntent(restorePi)
                 .setOngoing(true)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                notifBuilder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-            }
-            val notification = notifBuilder.build()
+                .build()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
@@ -605,13 +734,8 @@ class InstaPayWatchdogService : Service() {
             } else {
                 startForeground(NOTIF_ID, notification)
             }
-            isForegroundStarted = true
-            lastForegroundHasUsage = hasUsageAccess
-            lastForegroundHasSecureSettings = hasSecureSettings
-            true
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to startForeground watchdog notification", t)
-            false
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to startForeground watchdog notification", e)
         }
     }
 
@@ -620,11 +744,11 @@ class InstaPayWatchdogService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
-                    NOTIF_MANUAL_RESUME_CHANNEL_ID,
-                    getString(R.string.notif_watchdog_resume_title),
+                    NOTIF_CHANNEL_ID,
+                    getString(R.string.notif_watchdog_channel),
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = getString(R.string.notif_watchdog_resume_text)
+                    description = getString(R.string.notif_watchdog_desc)
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
@@ -639,7 +763,7 @@ class InstaPayWatchdogService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this, NOTIF_MANUAL_RESUME_CHANNEL_ID)
+                Notification.Builder(this, NOTIF_CHANNEL_ID)
             } else {
                 @Suppress("DEPRECATION")
                 Notification.Builder(this)
@@ -657,70 +781,59 @@ class InstaPayWatchdogService : Service() {
         }
     }
 
-    /**
-     * Bounded zero-volume 48kHz static AudioTrack active ONLY on Transsion/Infinix devices during
-     * an active InstaPay watch session (strict <= 3 min cap, 0% idle battery) so Transsion's
-     * Usf_Hiber never freezes :watchdog mid-session.
-     */
-    private fun startKeepAliveSilentAudioOnce() {
-        stopKeepAliveSilentAudio()
-        mainHandler.postDelayed(stopSilentAudioRunnable, SILENT_AUDIO_CAP_MS)
+    private fun scheduleNextHeartbeat() {
+        if (isRestoring || isCleaningUp) return
+        if (!AccessibilityHelper.hasUsageStatsPermission(this)) return
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && !pm.isInteractive) return
         try {
-            val sampleRate = 48000
-            val numFrames = sampleRate / 2
-            val byteCount = numFrames * 4
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(this, WatchdogHeartbeatReceiver::class.java).apply {
+                action = ACTION_HEARTBEAT_TICK
+                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+            }
+            val pi = PendingIntent.getBroadcast(
+                this,
+                8821,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            // Schedule 45s heartbeat while screen is ON
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + 45_000L,
+                    pi
                 )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                        .build()
+            } else {
+                am.set(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + 45_000L,
+                    pi
                 )
-                .setBufferSizeInBytes(byteCount)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
-                .build()
-            val silence = ByteArray(byteCount)
-            track.write(silence, 0, silence.size)
-            track.setLoopPoints(0, numFrames, -1)
-            track.setVolume(0f)
-            track.play()
-            keepAliveAudioTrack = track
-        } catch (t: Throwable) {
-            Log.w(TAG, "Watchdog silent keep-alive unavailable: ${t.message}")
-            stopKeepAliveSilentAudio()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Heartbeat schedule warning: ${e.message}")
         }
     }
 
-    private fun stopKeepAliveSilentAudio() {
-        mainHandler.removeCallbacks(stopSilentAudioRunnable)
-        val track = keepAliveAudioTrack ?: return
-        keepAliveAudioTrack = null
-        try { track.pause() } catch (_: Throwable) {}
-        try { track.stop() } catch (_: Throwable) {}
-        try { track.release() } catch (_: Throwable) {}
-    }
-
-    private fun scheduleNextHeartbeat(delayMs: Long = HEARTBEAT_INTERVAL_MS) {
-        if (isRestoring || isCleaningUp) return
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val interactive = pm == null || pm.isInteractive
-        scheduleHeartbeatAlarm(
-            context = this,
-            delayMs = if (interactive) delayMs else 30_000L,
-            allowWakeup = interactive
-        )
-    }
-
     private fun cancelHeartbeat() {
-        cancelHeartbeatAlarm(this)
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(this, WatchdogHeartbeatReceiver::class.java).apply {
+                action = ACTION_HEARTBEAT_TICK
+            }
+            val pi = PendingIntent.getBroadcast(
+                this,
+                8821,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                am.cancel(pi)
+                pi.cancel()
+            }
+        } catch (_: Exception) {}
     }
 
     private var receiversRegistered = false
@@ -730,8 +843,7 @@ class InstaPayWatchdogService : Service() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     pollerHandler?.removeCallbacks(checkRunnable)
-                    stopKeepAliveSilentAudio()
-                    scheduleNextHeartbeat(delayMs = 30_000L)
+                    cancelHeartbeat()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     scheduleNextHeartbeat()
@@ -763,16 +875,75 @@ class InstaPayWatchdogService : Service() {
     }
 
     private fun isSystemOrOverlayEvent(pkg: String, cls: String?): Boolean {
-        return AccessibilityHelper.isOverlayOrTransientEvent(pkg, cls, packageName)
+        val l = pkg.lowercase()
+        val c = cls?.lowercase() ?: ""
+
+        if (l == "android") {
+            return c.contains("chooser") ||
+                c.contains("resolver") ||
+                c.contains("biometric") ||
+                c.contains("credential") ||
+                c.contains("confirm") ||
+                c.contains("grant") ||
+                c.contains("applock")
+        }
+
+        if (l == packageName.lowercase() ||
+            l == "com.android.systemui" ||
+            l == "com.google.android.gms" ||
+            l == "com.fasha.keyboard"
+        ) {
+            return true
+        }
+
+        if (l == "com.android.settings" && (
+                c.contains("confirmdevicecredential") ||
+                c.contains("confirmlock") ||
+                c.contains("biometric") ||
+                c.contains("fingerprint") ||
+                c.contains("password") ||
+                c.contains("credential") ||
+                c.contains("chooselock") ||
+                c.contains("applock") ||
+                c.contains("usbdialog") ||
+                c.contains("usbmtp") ||
+                c.contains("chooser") ||
+                c.contains("dialog")
+            )
+        ) {
+            return true
+        }
+
+        return l.contains("biometric") ||
+            l.contains("fingerprint") ||
+            l.contains("facelock") ||
+            l.contains("faceunlock") ||
+            l.contains("faceid") ||
+            l.contains("applock") ||
+            l.contains("keyguard") ||
+            l.contains("permissioncontroller") ||
+            l.contains("packageinstaller") ||
+            l.contains("intentresolver") ||
+            l.contains("credentialmanager") ||
+            l.contains("autofill") ||
+            l.contains("documentsui") ||
+            l.contains("photopicker") ||
+            l.contains("mediaprovider") ||
+            l.contains("inputmethod") ||
+            l.contains("keyboard") ||
+            l.contains("latinime") ||
+            l.contains("gboard") ||
+            l.contains("securitycenter") ||
+            c.contains("confirmdevicecredential") ||
+            c.contains("biometricprompt")
     }
 
     /**
-     * Bounded rolling UsageEvents scan (5-minute window) with ACTIVITY_PAUSED fallback so
-     * Recents swipe-kills, stale SplashActivity counts, or direct switches to MainActivity /
-     * Accessibility Settings ALWAYS trigger reliable restore when InstaPay exits.
+     * Bounded rolling UsageEvents scan (capped to recent 3 minutes max so Binder cost stays minimal)
+     * with per-activity reference counting so Activity recreations never trigger premature restores.
      */
-    private fun isInstaPayStillActive(usagePermissionAlreadyVerified: Boolean = false): Boolean {
-        if (!usagePermissionAlreadyVerified && !AccessibilityHelper.hasUsageStatsPermission(this)) {
+    private fun isInstaPayStillActive(): Boolean {
+        if (!AccessibilityHelper.hasUsageStatsPermission(this)) {
             return true
         }
 
@@ -782,14 +953,13 @@ class InstaPayWatchdogService : Service() {
             val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return true
 
             val queryStart = (triggerWallTime - 10_000L)
-                .coerceAtLeast(now - USAGE_QUERY_WINDOW_MS)
+                .coerceAtLeast(now - 90_000L)
                 .coerceAtMost(now)
 
             val events = usm.queryEvents(queryStart, now)
             val activeInstaCounts = HashMap<String, Int>()
             val activeOverlayActivities = HashSet<String>()
             var latestInstaResumedTime = 0L
-            var latestInstaPausedTime = 0L
             var latestInstaStoppedTime = 0L
             var latestOverlayResumedTime = 0L
             var latestOverlayStoppedTime = 0L
@@ -815,11 +985,6 @@ class InstaPayWatchdogService : Service() {
                                 }
                                 if (ts >= triggerWallTime - 5000L) {
                                     hasSeenInstaPayActive = true
-                                }
-                            }
-                            UsageEvents.Event.ACTIVITY_PAUSED -> {
-                                if (ts >= latestInstaPausedTime) {
-                                    latestInstaPausedTime = ts
                                 }
                             }
                             UsageEvents.Event.ACTIVITY_STOPPED -> {
@@ -851,7 +1016,7 @@ class InstaPayWatchdogService : Service() {
                         }
                     } else if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
                         activeOverlayActivities.clear()
-                        if (ts >= triggerWallTime - 1500L && ts >= latestOtherAppResumedTime) {
+                        if (ts > triggerWallTime && ts >= latestOtherAppResumedTime) {
                             latestOtherAppPkg = pkg
                             latestOtherAppResumedTime = ts
                         }
@@ -871,10 +1036,7 @@ class InstaPayWatchdogService : Service() {
                 latestOtherAppPkg != null &&
                 latestOtherAppResumedTime > latestInstaResumedTime &&
                 latestOtherAppResumedTime >= latestOverlayResumedTime &&
-                (activeInstaCounts.isEmpty() ||
-                    latestInstaStoppedTime >= latestOtherAppResumedTime - 1500L ||
-                    latestInstaPausedTime >= latestInstaResumedTime ||
-                    (now - latestOtherAppResumedTime) >= 1000L) &&
+                (activeInstaCounts.isEmpty() || latestInstaStoppedTime >= latestOtherAppResumedTime - 1500L) &&
                 (now - latestOtherAppResumedTime) >= 350L &&
                 elapsedSinceStart >= 900L
             ) {
@@ -898,15 +1060,13 @@ class InstaPayWatchdogService : Service() {
                 return true
             }
 
-            val instaExitedWhileUnlocked = hasSeenInstaPayActive && (
-                (activeInstaCounts.isEmpty() &&
-                    latestInstaStoppedTime > latestInstaResumedTime &&
-                    (now - latestInstaStoppedTime) >= 650L) ||
-                (latestInstaPausedTime > latestInstaResumedTime &&
-                    (now - latestInstaPausedTime) >= 1800L)
-            )
-            if (instaExitedWhileUnlocked && elapsedSinceStart >= 1200L) {
-                Log.w(TAG, "All InstaPay activities stopped/paused while unlocked -> InstaPay closed!")
+            if (hasSeenInstaPayActive &&
+                activeInstaCounts.isEmpty() &&
+                latestInstaStoppedTime > latestInstaResumedTime &&
+                (now - latestInstaStoppedTime) >= 650L &&
+                elapsedSinceStart >= 1200L
+            ) {
+                Log.w(TAG, "All InstaPay activities stopped while unlocked -> InstaPay closed!")
                 return false
             }
 
@@ -999,10 +1159,10 @@ class InstaPayWatchdogService : Service() {
                     return
                 }
 
-                // Wait ~4.5s (pollTick=18) before issuing a fallback OFF->ON reset so we NEVER abort
+                // Wait ~4.5s (pollTick=18) before ONE fallback OFF->ON reset so we NEVER abort
                 // a legitimate cold process startup & onServiceConnected() mid-bind on Android 15/16!
                 if (pollTick == 18) {
-                    Log.w(TAG, "Service not yet confirmed live at tick=$pollTick -> forcing wake + OFF->ON reset")
+                    Log.w(TAG, "Service not yet confirmed live at tick=$pollTick -> forcing wake + 750ms OFF->ON reset")
                     AccessibilityHelper.wakeMainProcess(applicationContext)
                     AccessibilityHelper.forceResetAndEnable(applicationContext, ignoreInstaPayCheck = true)
                 }
@@ -1016,7 +1176,6 @@ class InstaPayWatchdogService : Service() {
     private fun releaseLocalResources() {
         mainHandler.removeCallbacksAndMessages(null)
         stopPoller()
-        stopKeepAliveSilentAudio()
         if (receiversRegistered) {
             try {
                 unregisterReceiver(watchdogReceiver)
@@ -1029,8 +1188,6 @@ class InstaPayWatchdogService : Service() {
     private fun cleanupAndStop() {
         if (isCleaningUp) return
         isCleaningUp = true
-        isForegroundStarted = false
-        isServiceAliveInProcess = false
         cancelHeartbeat()
         AccessibilityHelper.setWatchdogActive(this, false)
         releaseLocalResources()
@@ -1047,14 +1204,13 @@ class InstaPayWatchdogService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        isServiceAliveInProcess = false
         val stillWatching = !isRestoring &&
             !isCleaningUp &&
             AccessibilityHelper.isWatchdogActive(this) &&
             !AccessibilityHelper.isUserManuallyDisabled(this)
         releaseLocalResources()
         if (stillWatching) {
-            scheduleNextHeartbeat(delayMs = 5_000L)
+            scheduleNextHeartbeat()
         } else {
             cancelHeartbeat()
         }

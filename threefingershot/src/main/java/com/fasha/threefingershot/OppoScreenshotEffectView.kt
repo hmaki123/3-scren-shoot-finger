@@ -1,7 +1,6 @@
 package com.fasha.threefingershot
 
 import android.content.Context
-import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -11,8 +10,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.drawable.BitmapDrawable
-import android.os.Build
 import android.view.View
 import kotlin.math.PI
 import kotlin.math.abs
@@ -87,10 +84,8 @@ internal object OppoScreenshotAnimationMath {
     private const val WINDOW_OFFSET_Y_DP = -90f
     private const val ROOT_PADDING_START_DP = 10f
     private const val ROOT_PADDING_VERTICAL_DP = 14f
-    private const val THUMB_WIDTH_PORTRAIT_DP = 102f
-    private const val THUMB_HEIGHT_PORTRAIT_DP = 210f
-    private const val THUMB_WIDTH_LANDSCAPE_DP = 172f
-    private const val THUMB_HEIGHT_LANDSCAPE_DP = 106f
+    private const val THUMB_WIDTH_DP = 102f
+    private const val THUMB_HEIGHT_DP = 210f
     private const val THUMB_PADDING_DP = 2f
     private const val THUMB_OUTER_RADIUS_DP = 17f
     private const val THUMB_INNER_RADIUS_DP = 15f
@@ -105,14 +100,13 @@ internal object OppoScreenshotAnimationMath {
     ): FloatingPreviewMetrics {
         val safeW = screenW.coerceAtLeast(1)
         val safeH = screenH.coerceAtLeast(1)
-        val isLandscape = safeW > safeH
         val windowX = (WINDOW_MARGIN_START_DP * density).toInt()
         val rawDefaultY = (WINDOW_OFFSET_Y_DP * density).toInt()
 
         val padStart = dpToPxInt(ROOT_PADDING_START_DP, density)
         val padVertical = dpToPxInt(ROOT_PADDING_VERTICAL_DP, density)
-        val thumbW = dpToPxInt(if (isLandscape) THUMB_WIDTH_LANDSCAPE_DP else THUMB_WIDTH_PORTRAIT_DP, density)
-        val thumbH = dpToPxInt(if (isLandscape) THUMB_HEIGHT_LANDSCAPE_DP else THUMB_HEIGHT_PORTRAIT_DP, density)
+        val thumbW = dpToPxInt(THUMB_WIDTH_DP, density)
+        val thumbH = dpToPxInt(THUMB_HEIGHT_DP, density)
         val rootH = thumbH + (padVertical * 2)
 
         val maxUpShift = minOf(safeH / 4, ((safeH - rootH) / 2).coerceAtLeast(0))
@@ -187,27 +181,6 @@ internal object OppoScreenshotAnimationMath {
         return IntRectBounds(left, top, right, bottom)
     }
 
-    internal class MutableOppoEffectFrameState {
-        var cardLeft: Float = 0f
-        var cardTop: Float = 0f
-        var cardRight: Float = 0f
-        var cardBottom: Float = 0f
-        var borderThicknessPx: Float = 0f
-        var outerRadiusPx: Float = 0f
-        var innerRadiusPx: Float = 0f
-        var scrimAlpha: Int = 0
-        var shadowAlpha: Int = 0
-        var shadowOffsetYPx: Float = 0f
-        var shadowSpreadPx: Float = 0f
-        var edgeFlashAlpha: Int = 0
-        var edgeFlashStrokePx: Float = 0f
-        var shutterFlashAlpha: Int = 0
-        var frameWhiteMix: Float = 0f
-        var sheenAlpha: Int = 0
-        var sheenSlide: Float = 0f
-        var srcCropProgress: Float = 0f
-    }
-
     fun evaluateFrame(
         progress: Float,
         screenW: Float,
@@ -215,38 +188,6 @@ internal object OppoScreenshotAnimationMath {
         density: Float,
         metrics: FloatingPreviewMetrics
     ): OppoEffectFrameState {
-        val out = MutableOppoEffectFrameState()
-        evaluateFrameInto(progress, screenW, screenH, density, metrics, out)
-        return OppoEffectFrameState(
-            cardLeft = out.cardLeft,
-            cardTop = out.cardTop,
-            cardRight = out.cardRight,
-            cardBottom = out.cardBottom,
-            borderThicknessPx = out.borderThicknessPx,
-            outerRadiusPx = out.outerRadiusPx,
-            innerRadiusPx = out.innerRadiusPx,
-            scrimAlpha = out.scrimAlpha,
-            shadowAlpha = out.shadowAlpha,
-            shadowOffsetYPx = out.shadowOffsetYPx,
-            shadowSpreadPx = out.shadowSpreadPx,
-            edgeFlashAlpha = out.edgeFlashAlpha,
-            edgeFlashStrokePx = out.edgeFlashStrokePx,
-            shutterFlashAlpha = out.shutterFlashAlpha,
-            frameWhiteMix = out.frameWhiteMix,
-            sheenAlpha = out.sheenAlpha,
-            sheenSlide = out.sheenSlide,
-            srcCropProgress = out.srcCropProgress
-        )
-    }
-
-    internal fun evaluateFrameInto(
-        progress: Float,
-        screenW: Float,
-        screenH: Float,
-        density: Float,
-        metrics: FloatingPreviewMetrics,
-        out: MutableOppoEffectFrameState
-    ) {
         val p = progress.coerceIn(0f, 1f)
         val w = screenW.coerceAtLeast(1f)
         val h = screenH.coerceAtLeast(1f)
@@ -369,24 +310,26 @@ internal object OppoScreenshotAnimationMath {
             0
         }
 
-        out.cardLeft = cardLeft
-        out.cardTop = cardTop
-        out.cardRight = cardRight
-        out.cardBottom = cardBottom
-        out.borderThicknessPx = borderPx
-        out.outerRadiusPx = outerRadius
-        out.innerRadiusPx = innerRadius
-        out.scrimAlpha = scrimAlpha
-        out.shadowAlpha = shadowAlpha
-        out.shadowOffsetYPx = shadowOffsetYPx
-        out.shadowSpreadPx = shadowSpreadPx
-        out.edgeFlashAlpha = edgeFlashAlpha
-        out.edgeFlashStrokePx = edgeFlashStrokePx
-        out.shutterFlashAlpha = shutterFlashAlpha
-        out.frameWhiteMix = frameWhiteMix
-        out.sheenAlpha = sheenAlpha
-        out.sheenSlide = sheenU
-        out.srcCropProgress = glideT
+        return OppoEffectFrameState(
+            cardLeft = cardLeft,
+            cardTop = cardTop,
+            cardRight = cardRight,
+            cardBottom = cardBottom,
+            borderThicknessPx = borderPx,
+            outerRadiusPx = outerRadius,
+            innerRadiusPx = innerRadius,
+            scrimAlpha = scrimAlpha,
+            shadowAlpha = shadowAlpha,
+            shadowOffsetYPx = shadowOffsetYPx,
+            shadowSpreadPx = shadowSpreadPx,
+            edgeFlashAlpha = edgeFlashAlpha,
+            edgeFlashStrokePx = edgeFlashStrokePx,
+            shutterFlashAlpha = shutterFlashAlpha,
+            frameWhiteMix = frameWhiteMix,
+            sheenAlpha = sheenAlpha,
+            sheenSlide = sheenU,
+            srcCropProgress = glideT
+        )
     }
 
     fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
@@ -451,6 +394,17 @@ internal class OppoScreenshotEffectView(
     private var firstDrawNotified: Boolean = false
     var onFirstDraw: (() -> Unit)? = null
 
+    private val targetInnerW = (previewMetrics.thumbnailRight - previewMetrics.thumbnailLeft - 2f * previewMetrics.framePaddingPx).coerceAtLeast(1f)
+    private val targetInnerH = (previewMetrics.thumbnailBottom - previewMetrics.thumbnailTop - 2f * previewMetrics.framePaddingPx).coerceAtLeast(1f)
+    private val targetCropBounds: IntRectBounds = frameBitmap?.let { bmp ->
+        OppoScreenshotAnimationMath.computeCenterCropSrcBounds(
+            bitmapWidth = bmp.width,
+            bitmapHeight = bmp.height,
+            targetInnerWidth = targetInnerW,
+            targetInnerHeight = targetInnerH
+        )
+    } ?: IntRectBounds(0, 0, 1, 1)
+
     // Pre-allocated paints (zero per-frame allocations in onDraw)
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -474,7 +428,7 @@ internal class OppoScreenshotEffectView(
     }
     private val edgeFlashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.parseColor("#090B0A")
+        color = Color.parseColor("#080A0F")
     }
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -498,15 +452,11 @@ internal class OppoScreenshotEffectView(
     private val shadowRect = RectF()
     private val edgeRect = RectF()
     private val innerClipPath = Path()
-    private val frameState = OppoScreenshotAnimationMath.MutableOppoEffectFrameState()
 
-    // Exact match to bg_screenshot_frame (#FF0B0D0C) for zero-seam handoff
+    // Exact match to bg_screenshot_frame (#F80B0E16) for zero-seam handoff
     private val obsidianFrameR = 0x0B
-    private val obsidianFrameG = 0x0D
-    private val obsidianFrameB = 0x0C
-
-    @Volatile
-    private var softwareFallbackBitmap: Bitmap? = null
+    private val obsidianFrameG = 0x0E
+    private val obsidianFrameB = 0x16
 
     fun setProgress(p: Float) {
         progress = p.coerceIn(0f, 1f)
@@ -516,20 +466,6 @@ internal class OppoScreenshotEffectView(
     fun release() {
         frameBitmap = null
         onFirstDraw = null
-        val sw = softwareFallbackBitmap
-        softwareFallbackBitmap = null
-        if (sw != null && !sw.isRecycled) {
-            try { sw.recycle() } catch (_: Throwable) {}
-        }
-    }
-
-    private fun resolveSoftwareFallback(source: Bitmap): Bitmap? {
-        softwareFallbackBitmap?.takeIf { !it.isRecycled }?.let { return it }
-        return try {
-            source.copy(Bitmap.Config.ARGB_8888, false)?.also { softwareFallbackBitmap = it }
-        } catch (_: Throwable) {
-            null
-        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -548,14 +484,12 @@ internal class OppoScreenshotEffectView(
         val w = width.toFloat()
         val h = height.toFloat()
 
-        val state = frameState
-        OppoScreenshotAnimationMath.evaluateFrameInto(
+        val state = OppoScreenshotAnimationMath.evaluateFrame(
             progress = progress,
             screenW = w,
             screenH = h,
             density = density,
-            metrics = previewMetrics,
-            out = state
+            metrics = previewMetrics
         )
 
         // 1. Soft dark backdrop scrim for 3D separation during lift & early flight
@@ -627,11 +561,11 @@ internal class OppoScreenshotEffectView(
             )
         }
 
-        // 4. Sleek Jet-Black Frame throughout flight, smoothly matching bg_screenshot_frame (#FF0B0D0C) on landing
+        // 4. Sleek Jet-Black Frame throughout flight, smoothly matching bg_screenshot_frame (#FF0B0E16) on landing
         val blackFlightMix = state.frameWhiteMix.coerceIn(0f, 1f)
-        val frameR = OppoScreenshotAnimationMath.lerp(obsidianFrameR.toFloat(), 8f, blackFlightMix).roundToInt()
-        val frameG = OppoScreenshotAnimationMath.lerp(obsidianFrameG.toFloat(), 9f, blackFlightMix).roundToInt()
-        val frameB = OppoScreenshotAnimationMath.lerp(obsidianFrameB.toFloat(), 9f, blackFlightMix).roundToInt()
+        val frameR = OppoScreenshotAnimationMath.lerp(obsidianFrameR.toFloat(), 6f, blackFlightMix).roundToInt()
+        val frameG = OppoScreenshotAnimationMath.lerp(obsidianFrameG.toFloat(), 8f, blackFlightMix).roundToInt()
+        val frameB = OppoScreenshotAnimationMath.lerp(obsidianFrameB.toFloat(), 13f, blackFlightMix).roundToInt()
         frameFillPaint.color = Color.argb(255, frameR, frameG, frameB)
         canvas.drawRoundRect(cardRect, state.outerRadiusPx, state.outerRadiusPx, frameFillPaint)
 
@@ -688,116 +622,34 @@ internal class OppoScreenshotEffectView(
         )
 
         val saveCount = canvas.save()
-        try {
-            canvas.clipPath(innerClipPath)
-            val isHardwareBmp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                bmp.config == Bitmap.Config.HARDWARE
-            val drawBmp = if (!canvas.isHardwareAccelerated && isHardwareBmp) {
-                resolveSoftwareFallback(bmp)
-            } else {
-                bmp
-            }
-            if (drawBmp != null && !drawBmp.isRecycled) {
-                try {
-                    canvas.drawBitmap(drawBmp, bitmapMatrix, bitmapPaint)
-                } catch (_: Throwable) {
-                    if (drawBmp === bmp && isHardwareBmp) {
-                        val fallback = resolveSoftwareFallback(bmp)
-                        if (fallback != null && !fallback.isRecycled) {
-                            try {
-                                canvas.drawBitmap(fallback, bitmapMatrix, bitmapPaint)
-                            } catch (_: Throwable) {}
-                        }
-                    }
-                }
-            }
+        canvas.clipPath(innerClipPath)
+        canvas.drawBitmap(bmp, bitmapMatrix, bitmapPaint)
 
-            // 6. Clean OPPO camera-shutter flash veil inside the photo
-            if (state.shutterFlashAlpha > 0) {
-                flashPaint.alpha = state.shutterFlashAlpha
-                canvas.drawRect(innerRect, flashPaint)
-            }
-
-            // 7. Delicate diagonal glossy glass sheen sweeping across the shrinking screenshot
-            if (state.sheenAlpha > 0) {
-                val tx = OppoScreenshotAnimationMath.lerp(
-                    innerRect.left - 180f * density,
-                    innerRect.right,
-                    state.sheenSlide
-                )
-                val ty = OppoScreenshotAnimationMath.lerp(
-                    innerRect.top - 90f * density,
-                    innerRect.bottom,
-                    state.sheenSlide
-                )
-                sheenMatrix.reset()
-                sheenMatrix.setTranslate(tx, ty)
-                sheenShader.setLocalMatrix(sheenMatrix)
-                sheenPaint.alpha = state.sheenAlpha
-                canvas.drawRect(innerRect, sheenPaint)
-            }
-        } finally {
-            canvas.restoreToCount(saveCount)
+        // 6. Clean OPPO camera-shutter flash veil inside the photo
+        if (state.shutterFlashAlpha > 0) {
+            flashPaint.alpha = state.shutterFlashAlpha
+            canvas.drawRect(innerRect, flashPaint)
         }
+
+        // 7. Delicate diagonal glossy glass sheen sweeping across the shrinking screenshot
+        if (state.sheenAlpha > 0) {
+            val tx = OppoScreenshotAnimationMath.lerp(
+                innerRect.left - 180f * density,
+                innerRect.right,
+                state.sheenSlide
+            )
+            val ty = OppoScreenshotAnimationMath.lerp(
+                innerRect.top - 90f * density,
+                innerRect.bottom,
+                state.sheenSlide
+            )
+            sheenMatrix.reset()
+            sheenMatrix.setTranslate(tx, ty)
+            sheenShader.setLocalMatrix(sheenMatrix)
+            sheenPaint.alpha = state.sheenAlpha
+            canvas.drawRect(innerRect, sheenPaint)
+        }
+
+        canvas.restoreToCount(saveCount)
     }
 }
-
-/**
- * Drop-in [BitmapDrawable] wrapper that renders zero-copy GPU [Bitmap.Config.HARDWARE] bitmaps
- * at full speed on hardware-accelerated canvases while safely falling back to an ARGB_8888 copy
- * if Android or an OEM falls back to software rendering on a service overlay window.
- */
-internal class HardwareSafeBitmapDrawable(
-    private val res: Resources,
-    bitmap: Bitmap
-) : BitmapDrawable(res, bitmap) {
-
-    @Volatile
-    private var softwareFallback: BitmapDrawable? = null
-
-    override fun draw(canvas: Canvas) {
-        val bmp = bitmap ?: return
-        if (bmp.isRecycled) return
-        val isHardwareBmp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            bmp.config == Bitmap.Config.HARDWARE
-        if (canvas.isHardwareAccelerated || !isHardwareBmp) {
-            try {
-                super.draw(canvas)
-                return
-            } catch (_: Throwable) {
-                if (!isHardwareBmp) return
-            }
-        }
-        val fallback = getOrCreateSoftwareFallback(bmp) ?: return
-        fallback.bounds = bounds
-        fallback.alpha = alpha
-        fallback.colorFilter = colorFilter
-        fallback.gravity = gravity
-        try {
-            fallback.draw(canvas)
-        } catch (_: Throwable) {}
-    }
-
-    private fun getOrCreateSoftwareFallback(source: Bitmap): BitmapDrawable? {
-        softwareFallback?.let { existing ->
-            val fbBmp = existing.bitmap
-            if (fbBmp != null && !fbBmp.isRecycled) return existing
-        }
-        val copied = try {
-            source.copy(Bitmap.Config.ARGB_8888, false)
-        } catch (_: Throwable) {
-            null
-        } ?: return null
-        return BitmapDrawable(res, copied).also { softwareFallback = it }
-    }
-
-    fun releaseFallback() {
-        val fb = softwareFallback
-        softwareFallback = null
-        val fbBmp = fb?.bitmap
-        if (fbBmp != null && !fbBmp.isRecycled) {
-            try { fbBmp.recycle() } catch (_: Throwable) {}
-        }
-    }
-}
-
