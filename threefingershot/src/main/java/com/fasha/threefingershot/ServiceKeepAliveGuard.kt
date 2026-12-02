@@ -28,6 +28,7 @@ object ServiceKeepAliveHelper {
 
     private const val TAG = "ServiceKeepAlive"
     const val ACTION_REVIVE_CHECK = "com.fasha.threefingershot.ACTION_SERVICE_REVIVE_CHECK"
+    const val ACTION_SIBLING_INSTAPAY_ENTER = "com.fasha.threefingershot.ACTION_SIBLING_INSTAPAY_ENTER"
 
     private const val JOB_ID_PERIODIC_GUARD = 9401
     private const val REQ_ALARM_PRIMARY = 9411
@@ -44,7 +45,9 @@ object ServiceKeepAliveHelper {
     fun shouldAttemptSelfHeal(context: Context): Boolean {
         val appCtx = context.applicationContext
         if (AccessibilityHelper.isUserManuallyDisabled(appCtx)) return false
-        if (AccessibilityHelper.isResetCooldownActive(appCtx, cooldownMs = 20_000L)) return false
+        if (AccessibilityHelper.isResetPending()) return false
+        val strippedInSettings = !AccessibilityHelper.isServiceInSecureSettings(appCtx)
+        if (!strippedInSettings && AccessibilityHelper.isResetCooldownActive(appCtx, cooldownMs = 20_000L)) return false
         if (AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx)) return false
         if (AccessibilityHelper.isWatchdogActive(appCtx)) {
             val watchStart = AccessibilityHelper.getWatchdogStartWallTime(appCtx)
@@ -120,10 +123,11 @@ object ServiceKeepAliveHelper {
         } catch (_: Exception) {}
     }
 
-    /** Cancels both periodic job and immediate alarms (used ONLY when user explicitly pauses the app). */
+    /** Cancels both periodic job, immediate alarms, and main-process keep-alive FGS (used ONLY when user explicitly pauses the app). */
     fun cancelAllGuardians(context: Context) {
         val appCtx = context.applicationContext
         cancelImmediateReviveChecks(appCtx)
+        ThreeFingerKeepAliveService.stop(appCtx)
         try {
             val js = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
             js?.cancel(JOB_ID_PERIODIC_GUARD)
@@ -164,13 +168,41 @@ object ServiceKeepAliveHelper {
  */
 class ServiceKeepAliveReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != ServiceKeepAliveHelper.ACTION_REVIVE_CHECK) return
+        val action = intent?.action ?: return
         val appCtx = context.applicationContext
+        if (action == ServiceKeepAliveHelper.ACTION_SIBLING_INSTAPAY_ENTER) {
+            // Sibling app (Falcon Notch) spotted InstaPay launch click first -> strip & pause immediately!
+            ThreeFingerKeepAliveService.stop(appCtx)
+            if (AccessibilityHelper.hasSecureSettingsPermission(appCtx)) {
+                AccessibilityHelper.setServiceEnabled(appCtx, enabled = false, openSettingsFallback = false)
+            }
+            if (!AccessibilityHelper.isWatchdogActive(appCtx)) {
+                InstaPayWatchdogJobHelper.startWatch(appCtx, System.currentTimeMillis(), "launch:sibling_falcon")
+            }
+            try {
+                appCtx.sendBroadcast(
+                    Intent(AccessibilityHelper.ACTION_DISABLE_SERVICE_SELF).apply {
+                        setPackage(appCtx.packageName)
+                        putExtra("pause_reason", "sibling:falcon_notch")
+                    },
+                    AccessibilityHelper.PERMISSION_INTERNAL_CONTROL
+                )
+            } catch (_: Exception) {}
+            return
+        }
+        if (action != ServiceKeepAliveHelper.ACTION_REVIVE_CHECK) return
         if (AccessibilityHelper.isServiceBound(appCtx)) {
             ServiceKeepAliveHelper.cancelImmediateReviveChecks(appCtx)
             return
         }
         if (!ServiceKeepAliveHelper.shouldAttemptSelfHeal(appCtx)) return
+
+        if (!AccessibilityHelper.isServiceInSecureSettings(appCtx)) {
+            Log.w("ServiceKeepAlive", "AccessibilityService was stranded OFF in Settings.Secure -> re-enabling directly")
+            AccessibilityHelper.wakeMainProcess(appCtx)
+            AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
+            return
+        }
 
         val pendingResult = goAsync()
         Log.w("ServiceKeepAlive", "Detected unbound AccessibilityService after Recents/OEM kill -> restoring NOW")
@@ -189,19 +221,38 @@ class ServiceKeepAliveReceiver : BroadcastReceiver() {
  * even if the main process is silently SIGKILL'd by lmkd or PhoneMaster RAM Cleaner.
  */
 class ServiceKeepAliveJobService : JobService() {
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var jobCancelled = false
+
     override fun onStartJob(params: JobParameters): Boolean {
         val appCtx = applicationContext
         if (!ServiceKeepAliveHelper.shouldAttemptSelfHeal(appCtx)) {
             return false
         }
+        jobCancelled = false
         Log.w("ServiceKeepAlive", "Periodic 24/7 guard detected unbound service -> restoring cleanly")
         AccessibilityHelper.forceResetAndEnable(appCtx) {
-            try { jobFinished(params, false) } catch (_: Exception) {}
+            mainHandler.postDelayed({
+                if (jobCancelled) return@postDelayed
+                try {
+                    if (!AccessibilityHelper.isUserManuallyDisabled(appCtx) &&
+                        !AccessibilityHelper.isWatchdogActive(appCtx) &&
+                        !AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx) &&
+                        !AccessibilityHelper.isServiceInSecureSettings(appCtx)
+                    ) {
+                        AccessibilityHelper.wakeMainProcess(appCtx)
+                        AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
+                    }
+                } catch (_: Exception) {}
+                try { jobFinished(params, false) } catch (_: Exception) {}
+            }, 900L)
         }
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
+        jobCancelled = true
+        mainHandler.removeCallbacksAndMessages(null)
         return false
     }
 }

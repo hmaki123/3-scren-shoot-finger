@@ -34,6 +34,14 @@ class OppoScreenshotEffectMathTest {
         assertTrue("Expected subtle shutter glint", flash.shutterFlashAlpha in 20..60)
         assertEquals(1f, flash.frameWhiteMix, 0.001f)
 
+        // Warmup sample (p = 0.12f) must activate ALL 7 GPU shader layers simultaneously
+        val warmup = OppoScreenshotAnimationMath.evaluateFrame(0.12f, screenW.toFloat(), screenH.toFloat(), density, metrics)
+        assertTrue(warmup.scrimAlpha > 0)
+        assertTrue(warmup.edgeFlashAlpha > 0)
+        assertTrue(warmup.shadowAlpha > 0)
+        assertTrue(warmup.shutterFlashAlpha > 0)
+        assertTrue(warmup.sheenAlpha > 0)
+
         // Mid-flight: shrinks & glides toward left preview slot with thin black frame & sheen
         val mid = OppoScreenshotAnimationMath.evaluateFrame(0.35f, screenW.toFloat(), screenH.toFloat(), density, metrics)
         assertTrue("Mid-flight width should be smaller than screen", (mid.cardRight - mid.cardLeft) < screenW * 0.75f)

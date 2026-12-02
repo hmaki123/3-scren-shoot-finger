@@ -25,10 +25,17 @@ object ThreeFingerPreferences {
     private const val KEY_VOLUME_SHORTCUT = "volume_shortcut_enabled"
     private const val KEY_SECRET_CAMERA = "secret_camera_enabled"
     private const val KEY_SECRET_VIB_QUIET = "secret_camera_vib_quiet"
+    private const val KEY_SECRET_SAVE_MODE = "secret_camera_save_mode"
+    private const val KEY_SECRET_TREE_URI = "secret_camera_tree_uri"
+    private const val KEY_SECRET_FOLDER_LABEL = "secret_camera_folder_label"
     private const val KEY_SHUTTER_SOUND = "shutter_sound_enabled"
     private const val KEY_PREVIEW_DURATION_MS = "preview_duration_ms"
     private const val KEY_LIGHT_THEME = "app_light_theme"
     private const val KEY_APP_LANGUAGE = "app_language_code"
+
+    const val SAVE_MODE_PRIVATE = "private"
+    const val SAVE_MODE_CUSTOM = "custom"
+    const val SAVE_MODE_GALLERY = "gallery"
 
     const val DEFAULT_PREVIEW_DURATION_MS = 4000L
 
@@ -44,6 +51,13 @@ object ThreeFingerPreferences {
     @Volatile var secretCameraEnabled: Boolean = false
         private set
     @Volatile var secretVibrationQuiet: Boolean = false
+        private set
+    /** Where Quick Lockscreen Camera saves videos: "private" (hidden .nomedia vault), "custom" (SAF folder), or "gallery" (DCIM/Camera). */
+    @Volatile var secretCameraSaveMode: String = SAVE_MODE_PRIVATE
+        private set
+    @Volatile var secretCameraTreeUri: String = ""
+        private set
+    @Volatile var secretCameraFolderLabel: String = ""
         private set
     @Volatile var shutterSoundEnabled: Boolean = true
         private set
@@ -93,6 +107,9 @@ object ThreeFingerPreferences {
                     volumeShortcutEnabled = props.getProperty(KEY_VOLUME_SHORTCUT)?.toBooleanStrictOrNull() ?: false
                     secretCameraEnabled = props.getProperty(KEY_SECRET_CAMERA)?.toBooleanStrictOrNull() ?: false
                     secretVibrationQuiet = props.getProperty(KEY_SECRET_VIB_QUIET)?.toBooleanStrictOrNull() ?: false
+                    secretCameraSaveMode = normalizeSaveMode(props.getProperty(KEY_SECRET_SAVE_MODE))
+                    secretCameraTreeUri = props.getProperty(KEY_SECRET_TREE_URI) ?: ""
+                    secretCameraFolderLabel = props.getProperty(KEY_SECRET_FOLDER_LABEL) ?: ""
                     shutterSoundEnabled = props.getProperty(KEY_SHUTTER_SOUND)?.toBooleanStrictOrNull() ?: true
                     previewDurationMs = (props.getProperty(KEY_PREVIEW_DURATION_MS)?.toLongOrNull() ?: DEFAULT_PREVIEW_DURATION_MS)
                         .coerceIn(2000L, 6000L)
@@ -108,6 +125,9 @@ object ThreeFingerPreferences {
                 volumeShortcutEnabled = prefs.getBoolean(KEY_VOLUME_SHORTCUT, false)
                 secretCameraEnabled = prefs.getBoolean(KEY_SECRET_CAMERA, false)
                 secretVibrationQuiet = prefs.getBoolean(KEY_SECRET_VIB_QUIET, false)
+                secretCameraSaveMode = normalizeSaveMode(prefs.getString(KEY_SECRET_SAVE_MODE, SAVE_MODE_PRIVATE))
+                secretCameraTreeUri = prefs.getString(KEY_SECRET_TREE_URI, "") ?: ""
+                secretCameraFolderLabel = prefs.getString(KEY_SECRET_FOLDER_LABEL, "") ?: ""
                 shutterSoundEnabled = prefs.getBoolean(KEY_SHUTTER_SOUND, true)
                 previewDurationMs = prefs.getLong(KEY_PREVIEW_DURATION_MS, DEFAULT_PREVIEW_DURATION_MS)
                     .coerceIn(2000L, 6000L)
@@ -140,6 +160,27 @@ object ThreeFingerPreferences {
     fun setSecretVibrationQuiet(context: Context, quiet: Boolean) {
         ensureLoaded(context)
         secretVibrationQuiet = quiet
+        persistAndNotify(context, notifyService = true)
+    }
+
+    private fun normalizeSaveMode(raw: String?): String = when (raw) {
+        SAVE_MODE_PRIVATE, SAVE_MODE_CUSTOM, SAVE_MODE_GALLERY -> raw
+        else -> SAVE_MODE_PRIVATE
+    }
+
+    fun setSecretCameraSaveMode(context: Context, mode: String) {
+        ensureLoaded(context)
+        secretCameraSaveMode = normalizeSaveMode(mode)
+        persistAndNotify(context, notifyService = true)
+    }
+
+    fun setSecretCameraCustomFolder(context: Context, treeUri: String, folderLabel: String) {
+        ensureLoaded(context)
+        secretCameraTreeUri = treeUri
+        secretCameraFolderLabel = folderLabel
+        if (treeUri.isNotBlank()) {
+            secretCameraSaveMode = SAVE_MODE_CUSTOM
+        }
         persistAndNotify(context, notifyService = true)
     }
 
@@ -197,6 +238,9 @@ object ThreeFingerPreferences {
                 setProperty(KEY_VOLUME_SHORTCUT, volumeShortcutEnabled.toString())
                 setProperty(KEY_SECRET_CAMERA, secretCameraEnabled.toString())
                 setProperty(KEY_SECRET_VIB_QUIET, secretVibrationQuiet.toString())
+                setProperty(KEY_SECRET_SAVE_MODE, secretCameraSaveMode)
+                setProperty(KEY_SECRET_TREE_URI, secretCameraTreeUri)
+                setProperty(KEY_SECRET_FOLDER_LABEL, secretCameraFolderLabel)
                 setProperty(KEY_SHUTTER_SOUND, shutterSoundEnabled.toString())
                 setProperty(KEY_PREVIEW_DURATION_MS, previewDurationMs.toString())
                 setProperty(KEY_LIGHT_THEME, isLightTheme.toString())

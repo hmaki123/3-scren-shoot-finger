@@ -135,6 +135,8 @@
     <string name="notif_watchdog_active_manual">الوضع البنكي نشط — اضغط هنا لإعادة التفعيل بعد إغلاق InstaPay</string>
     <string name="notif_watchdog_resume_title">تم إغلاق InstaPay — اضغط لإعادة التفعيل</string>
     <string name="notif_watchdog_resume_text">اضغط لتشغيل 3-Finger Shot من إعدادات إمكانية الوصول</string>
+    <string name="notif_keepalive_channel">حماية العمل في الخلفية (صامت)</string>
+    <string name="notif_keepalive_text">نشط — السحب بـ 3 أصابع جاهز</string>
 
     <!-- Live Controls & ADB Status -->
     <string name="section_controls">التحكم السريع وتخصيص الميزات</string>
@@ -148,6 +150,29 @@
     <string name="ctrl_secret_vib_desc">قوية للجيب أو هادئة صامتة على المكتب</string>
     <string name="badge_vib_strong">قوية</string>
     <string name="badge_vib_quiet">هادئة</string>
+    <string name="ctrl_secret_save_title">مكان حفظ فيديوهات الكاميرا السرية</string>
+    <string name="ctrl_secret_save_desc">احفظ التسجيلات بعيداً عن المعرض العادي في خزنة مخفية أو مجلد تختاره بنفسك</string>
+    <string name="badge_save_private">خزنة مخفية</string>
+    <string name="badge_save_custom">مجلد مخصص</string>
+    <string name="badge_save_gallery">المعرض</string>
+    <string name="secret_save_status_private">مخفية عن المعرض تماماً (خزنة التطبيق .nomedia)</string>
+    <string name="secret_save_status_custom">المجلد المختار: %1$s</string>
+    <string name="secret_save_status_custom_unset">لم يتم اختيار مجلد بعد — اضغط اختيار مجلد</string>
+    <string name="secret_save_status_gallery">المعرض العادي (DCIM/Camera)</string>
+    <string name="btn_choose_secret_folder">اختيار مجلد</string>
+    <string name="btn_change_secret_folder">تغيير المجلد</string>
+    <string name="btn_view_private_videos">الفيديوهات المخفية (%1$d)</string>
+    <string name="toast_secret_folder_set">تم تحديد مجلد الحفظ: %1$s</string>
+    <string name="toast_secret_folder_failed">تعذّر الوصول لهذا المجلد — اختر مجلداً آخر</string>
+    <string name="dialog_private_videos_title">فيديوهات الخزنة المخفية</string>
+    <string name="dialog_private_videos_empty">لا توجد فيديوهات في الخزنة المخفية بعد. اضغط زرار تعلية الصوت 3 مرات سريعة والشاشة مقفولة أو مطفية للتسجيل.</string>
+    <string name="action_play_video">تشغيل</string>
+    <string name="action_export_gallery">نسخ للمعرض</string>
+    <string name="action_delete_video">حذف</string>
+    <string name="toast_video_exported_gallery">تم النسخ إلى المعرض</string>
+    <string name="toast_video_deleted">تم حذف الفيديو</string>
+    <string name="toast_video_open_failed">لا يوجد مشغل فيديو متاح</string>
+    <string name="dialog_delete_video_confirm">هل تريد حذف هذا الفيديو المخفي نهائياً؟</string>
     <string name="ctrl_shutter_sound_title">صوت الكاميرا عند السكرين شوت</string>
     <string name="ctrl_shutter_sound_desc">تشغيل صوت الالتقاط عندما يكون الهاتف غير صامت</string>
     <string name="ctrl_preview_time_title">مدة بقاء المعاينة العائمة</string>

@@ -135,6 +135,8 @@
     <string name="notif_watchdog_active_manual">Bank Mode active — tap here to resume after closing InstaPay</string>
     <string name="notif_watchdog_resume_title">InstaPay closed — Tap to resume</string>
     <string name="notif_watchdog_resume_text">Tap to re-enable 3-Finger Shot in Accessibility Settings</string>
+    <string name="notif_keepalive_channel">Background Protection (Silent)</string>
+    <string name="notif_keepalive_text">Active — 3-finger swipe ready</string>
 
     <!-- Live Controls & ADB Status -->
     <string name="section_controls">LIVE CONTROLS &amp; PREFERENCES</string>
@@ -148,6 +150,29 @@
     <string name="ctrl_secret_vib_desc">Pocket feel vs ultra-quiet desk pulse</string>
     <string name="badge_vib_strong">Strong</string>
     <string name="badge_vib_quiet">Quiet</string>
+    <string name="ctrl_secret_save_title">Quick Camera Save Location</string>
+    <string name="ctrl_secret_save_desc">Keep recordings out of regular Gallery using Private Vault or your own folder</string>
+    <string name="badge_save_private">Private</string>
+    <string name="badge_save_custom">Folder</string>
+    <string name="badge_save_gallery">Gallery</string>
+    <string name="secret_save_status_private">Hidden from Gallery (.nomedia app vault)</string>
+    <string name="secret_save_status_custom">Folder: %1$s</string>
+    <string name="secret_save_status_custom_unset">No folder selected yet — tap Choose Folder</string>
+    <string name="secret_save_status_gallery">Public Gallery (DCIM/Camera)</string>
+    <string name="btn_choose_secret_folder">Choose Folder</string>
+    <string name="btn_change_secret_folder">Change Folder</string>
+    <string name="btn_view_private_videos">Private Videos (%1$d)</string>
+    <string name="toast_secret_folder_set">Save folder set: %1$s</string>
+    <string name="toast_secret_folder_failed">Could not access that folder — please pick another</string>
+    <string name="dialog_private_videos_title">Private Vault Videos</string>
+    <string name="dialog_private_videos_empty">No videos in Private Vault yet. Press Volume Up 3x fast while screen is locked or off to record.</string>
+    <string name="action_play_video">Play</string>
+    <string name="action_export_gallery">Copy to Gallery</string>
+    <string name="action_delete_video">Delete</string>
+    <string name="toast_video_exported_gallery">Copied to Gallery</string>
+    <string name="toast_video_deleted">Video deleted</string>
+    <string name="toast_video_open_failed">No video player app found</string>
+    <string name="dialog_delete_video_confirm">Delete this private video permanently?</string>
     <string name="ctrl_shutter_sound_title">Screenshot Shutter Sound</string>
     <string name="ctrl_shutter_sound_desc">Play camera click sound when phone is not silent</string>
     <string name="ctrl_preview_time_title">Floating Preview Duration</string>

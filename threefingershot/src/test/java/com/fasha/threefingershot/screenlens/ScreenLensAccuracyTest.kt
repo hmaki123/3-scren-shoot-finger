@@ -181,4 +181,77 @@ class ScreenLensAccuracyTest {
         assertTrue(runs.any { !it.second && it.first.contains("iPhone") })
         assertTrue(runs.any { it.second && it.first.contains("ممتاز") })
     }
+
+    @Test
+    fun shortEnglishUiWordsNeverEchoUntranslatedAndFontTiersStayUniform() {
+        val engine = ScreenOcrEngine()
+
+        // Short English UI buttons/labels must be rejected when echoed back untranslated,
+        // while proper brands and short acronyms remain allowed
+        for (untranslated in listOf("Settings", "Home", "More", "Save", "Cancel", "Back", "Open", "OK", "SAVE", "NEXT")) {
+            assertFalse(
+                "Expected unchanged English '$untranslated' to be rejected by isValidTranslation",
+                ScreenTranslationEngine.isValidTranslation(untranslated, untranslated)
+            )
+        }
+        for (translatable in listOf("Settings", "Home", "More", "Save", "Cancel", "Back", "Open", "OK")) {
+            assertTrue("Expected '$translatable' considered translatable", engine.isTranslatableText(translatable))
+        }
+        assertTrue(ScreenTranslationEngine.isValidTranslation("WhatsApp", "WhatsApp"))
+        assertTrue(ScreenTranslationEngine.isValidTranslation("InstaPay", "InstaPay"))
+        assertTrue(ScreenTranslationEngine.isValidTranslation("USB", "USB"))
+        assertTrue(ScreenTranslationEngine.hasPartialUntranslatedEnglish("Privacy Settings", "Privacy إعدادات"))
+        assertFalse(ScreenTranslationEngine.hasPartialUntranslatedEnglish("WhatsApp Settings", "إعدادات WhatsApp"))
+
+        // Short pure-ASCII English lists must detect "en" directly rather than "auto"
+        assertEquals("en", ScreenTranslationEngine.detectOptimalSourceLang(listOf("Home", "Save")))
+
+        // Compound/PascalCase English tokens must NOT be misclassified as Arabic OCR noise,
+        // while real Arabic hallucinations keep getting blocked
+        for (compoundWord in listOf("SmartCaller", "QuickStep", "Firewall", "Treadmill", "Football", "Waterfall")) {
+            assertFalse("Expected valid English '$compoundWord' kept", engine.isLikelyArabicAsLatinOcrNoiseToken(compoundWord))
+        }
+        for (noise in listOf("oJl", "aJl", "oJall", "Jlasil", "Lils", "dlJl", "alll", "loli")) {
+            assertTrue("Expected hallucination '$noise' rejected", engine.isLikelyArabicAsLatinOcrNoiseToken(noise))
+        }
+
+        // Same typography tier (e.g. body rows varying in ascenders/descenders) snaps cleanly to one size
+        // while distinct headings and captions keep their hierarchy
+        val clustered = engine.clusterFontSizeTiers(listOf(23.5f, 25.0f, 36.0f, 24.1f, 16.5f))
+        assertEquals(clustered[0], clustered[1], 0.01f)
+        assertEquals(clustered[1], clustered[3], 0.01f)
+        assertTrue("Heading must stay larger than body tier", clustered[2] > clustered[0] + 6f)
+        assertTrue("Caption must stay smaller than body tier", clustered[4] < clustered[0] - 4f)
+
+        // Stylized-font WhatsApp edge cases (punctuation-glued words, low-conf everyday English words, timestamps)
+        assertFalse("general.But must NOT be classified as Arabic noise", engine.isLikelyArabicAsLatinOcrNoiseToken("general.But", 0.50f))
+        assertFalse("Many at low stylized-font confidence must NOT be rejected", engine.isLikelyArabicAsLatinOcrNoiseToken("Many", 0.45f))
+        assertFalse("is at low stylized-font confidence must NOT be rejected", engine.isLikelyArabicAsLatinOcrNoiseToken("is", 0.45f))
+        assertFalse("myself, at low stylized-font confidence must NOT be rejected", engine.isLikelyArabicAsLatinOcrNoiseToken("myself,", 0.45f))
+        assertEquals(
+            "in general. But keep in mind, gymnastics is very, very strong and many things",
+            engine.repairStylizedFontOcrGlyphs("in general.But keep in mind, ggmnastics is very, verg strong and mang things")
+        )
+        assertEquals(
+            "there is no way I mean, gymnastics",
+            engine.repairStylizedFontOcrGlyphs("there is no wagl mean, ggmnastics")
+        )
+        assertFalse("Chat timestamp 8:39 PM must stay protected, never translated", engine.isTranslatableText("8:39 PM"))
+        assertFalse("Chat timestamp 3:00 PM must stay protected, never translated", engine.isTranslatableText("3:00 PM"))
+        assertFalse("Unit 250 MB must stay protected", engine.isTranslatableText("250 MB"))
+
+        // Descenderless / x-height-only lines ("success.", "an international Taekwondo coach and") must normalize
+        // close to full ascender+descender lines so paragraphs never shatter or shrink to micro-text
+        val fullLineNorm = engine.normalizedLineBoxHeightPx(36, "I came here from Iran myself, and I am")
+        val noDescLineNorm = engine.normalizedLineBoxHeightPx(27, "an international Taekwondo coach and")
+        val xHeightLineNorm = engine.normalizedLineBoxHeightPx(22, "success.")
+        assertTrue(
+            "No-descender line should stay within 28% of full line ($noDescLineNorm vs $fullLineNorm)",
+            kotlin.math.abs(noDescLineNorm - fullLineNorm) <= kotlin.math.min(noDescLineNorm, fullLineNorm) * 0.28f
+        )
+        assertTrue(
+            "X-height-only line 'success.' should stay within 28% of full line ($xHeightLineNorm vs $fullLineNorm)",
+            kotlin.math.abs(xHeightLineNorm - fullLineNorm) <= kotlin.math.min(xHeightLineNorm, fullLineNorm) * 0.28f
+        )
+    }
 }

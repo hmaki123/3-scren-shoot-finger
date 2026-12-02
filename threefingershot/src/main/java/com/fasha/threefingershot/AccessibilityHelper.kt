@@ -38,6 +38,7 @@ object AccessibilityHelper {
     private val resetLock = Any()
     private var pendingResetRunnable: Runnable? = null
     private var pendingResetOnComplete: (() -> Unit)? = null
+    private var pendingResetWakeLock: android.os.PowerManager.WakeLock? = null
 
     /**
      * Cross-process file lock serializing read-modify-write mutations to
@@ -105,18 +106,17 @@ object AccessibilityHelper {
 
     private fun isProcessPidAlive(context: Context, pid: Int): Boolean {
         if (pid <= 0) return true
-        // On Android/Linux, /proc/<pid> disappears immediately when lmkd / XOS SIGKILLs `:main`
+        // Query ActivityManager first: on Android 15/16 (/proc mounted hidepid=invisible),
+        // cross-process procfs lookups fail under SELinux even for the same UID,
+        // whereas runningAppProcesses reliably returns every live process in our own UID.
         try {
-            if (File("/proc").isDirectory) {
-                return File("/proc/$pid").exists()
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val procs = am?.runningAppProcesses
+            if (!procs.isNullOrEmpty()) {
+                return procs.any { it.pid == pid && it.processName == context.packageName }
             }
         } catch (_: Throwable) {}
-        return try {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return true
-            am.runningAppProcesses?.any { it.pid == pid && it.processName == context.packageName } ?: true
-        } catch (_: Throwable) {
-            true
-        }
+        return true
     }
 
     fun hasServiceConnectedMarker(context: Context): Boolean {
@@ -256,7 +256,8 @@ object AccessibilityHelper {
             return false
         }
         return try {
-            if (!hasServiceConnectedMarker(context)) return false
+            val markerTime = getServiceConnectedMarkerTime(context)
+            if (markerTime <= 0L) return false
             val markerPid = getServiceConnectedMarkerPid(context)
             if (markerPid > 0 && !isProcessPidAlive(context, markerPid)) {
                 // Main process was SIGKILL'd by lmkd / XOS reclaim_process_avail -> marker is stale!
@@ -267,12 +268,25 @@ object AccessibilityHelper {
                 ?: return isServiceInSecureSettings(context)
             val expectedPkg = context.packageName
             val expectedCls = ThreeFingerAccessibilityService::class.java.name
+            val expectedId = "$expectedPkg/$expectedCls"
+            val shortId = "$expectedPkg/.ThreeFingerAccessibilityService"
             val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-            enabledServices.any { info ->
+            val boundInAm = enabledServices.any { info ->
                 val si = info.resolveInfo?.serviceInfo
-                si != null && si.packageName == expectedPkg &&
-                    (si.name == expectedCls || si.name.endsWith(".ThreeFingerAccessibilityService"))
+                info.id.equals(expectedId, ignoreCase = true) ||
+                    info.id.equals(shortId, ignoreCase = true) ||
+                    (si != null && si.packageName == expectedPkg &&
+                        (si.name == expectedCls || si.name.endsWith(".ThreeFingerAccessibilityService")))
             }
+            if (boundInAm) return true
+            // Android 15/16 AMS updates getEnabledAccessibilityServiceList asynchronously after
+            // onServiceConnected(); avoid misclassifying a freshly connected service as unbound!
+            val ageMs = System.currentTimeMillis() - markerTime
+            if (ageMs in 0L..4_500L && !isWatchdogActive(context) && isServiceInSecureSettings(context)) {
+                return true
+            }
+            Log.w(TAG, "isServiceBound=false (markerPid=$markerPid, ageMs=$ageMs, enabled=${enabledServices.size})")
+            false
         } catch (e: Exception) {
             Log.w(TAG, "Error checking bound accessibility services", e)
             hasServiceConnectedMarker(context) && isServiceInSecureSettings(context)
@@ -399,6 +413,77 @@ object AccessibilityHelper {
         return isInstaPayLabel(trimmed)
     }
 
+    internal data class UsageEventRecord(
+        val packageName: String,
+        val className: String?,
+        val eventType: Int,
+        val timeStamp: Long
+    )
+
+    internal fun isOverlayPackageForUsage(pkg: String, cls: String?, selfPackage: String): Boolean {
+        val l = pkg.lowercase()
+        val c = cls?.lowercase() ?: ""
+        val isSettingsCredential = l == "com.android.settings" && (
+            c.contains("confirm") || c.contains("biometric") || c.contains("credential") ||
+                c.contains("password") || c.contains("fingerprint") || c.contains("lock") ||
+                c.contains("dialog") || c.contains("chooser")
+            )
+        return l == "android" ||
+            l == selfPackage.lowercase() ||
+            l == "com.android.systemui" ||
+            l == "com.google.android.gms" ||
+            l == "com.fasha.keyboard" ||
+            isSettingsCredential ||
+            l.contains("applock") ||
+            l.contains("biometric") ||
+            l.contains("fingerprint") ||
+            l.contains("permissioncontroller") ||
+            l.contains("inputmethod") ||
+            l.contains("keyboard") ||
+            l.contains("gboard")
+    }
+
+    internal fun computeInstaPayForegroundFromEvents(
+        records: Iterable<UsageEventRecord>,
+        selfPackage: String
+    ): Boolean {
+        val activeInstaCounts = HashMap<String, Int>()
+        var lastInstaResumed = 0L
+        var lastInstaStopped = 0L
+        var lastLauncherOrAppResumed = 0L
+        for (rec in records) {
+            val pkg = rec.packageName
+            val cls = rec.className
+            val ts = rec.timeStamp
+            if (isInstaPayPackage(pkg)) {
+                val actKey = cls ?: pkg
+                when (rec.eventType) {
+                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
+                        activeInstaCounts[actKey] = (activeInstaCounts[actKey] ?: 0) + 1
+                        if (ts >= lastInstaResumed) lastInstaResumed = ts
+                    }
+                    android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED -> {
+                        val next = ((activeInstaCounts[actKey] ?: 1) - 1).coerceAtLeast(0)
+                        if (next == 0) activeInstaCounts.remove(actKey) else activeInstaCounts[actKey] = next
+                        if (ts >= lastInstaStopped) lastInstaStopped = ts
+                    }
+                }
+            } else if (rec.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED) {
+                if (!isOverlayPackageForUsage(pkg, cls, selfPackage)) {
+                    // If an InstaPay activity crashed (no ACTIVITY_STOPPED), resuming another real
+                    // app or Launcher must invalidate stale activeInstaCounts immediately.
+                    activeInstaCounts.clear()
+                    if (ts >= lastLauncherOrAppResumed) {
+                        lastLauncherOrAppResumed = ts
+                    }
+                }
+            }
+        }
+        return lastInstaResumed > 0L &&
+            lastInstaResumed >= lastLauncherOrAppResumed &&
+            (activeInstaCounts.isNotEmpty() || lastInstaResumed >= lastInstaStopped)
+    }
+
     /**
      * Checks if InstaPay is currently in the foreground by tracking active InstaPay activity
      * instance counts across [lookbackMs] (handles SplashActivity -> MainActivity transitions cleanly).
@@ -411,56 +496,17 @@ object AccessibilityHelper {
             val now = System.currentTimeMillis()
             val events = usm.queryEvents(now - lookbackMs, now) ?: return false
             val event = android.app.usage.UsageEvents.Event()
-            val activeInstaCounts = HashMap<String, Int>()
-            var lastInstaResumed = 0L
-            var lastInstaStopped = 0L
-            var lastLauncherOrAppResumed = 0L
+            val records = ArrayList<UsageEventRecord>()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val pkg = event.packageName ?: continue
-                val cls = event.className
-                val ts = event.timeStamp
-                if (isInstaPayPackage(pkg)) {
-                    val actKey = cls ?: pkg
-                    when (event.eventType) {
-                        android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
-                            activeInstaCounts[actKey] = (activeInstaCounts[actKey] ?: 0) + 1
-                            if (ts >= lastInstaResumed) lastInstaResumed = ts
-                        }
-                        android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED -> {
-                            val next = ((activeInstaCounts[actKey] ?: 1) - 1).coerceAtLeast(0)
-                            if (next == 0) activeInstaCounts.remove(actKey) else activeInstaCounts[actKey] = next
-                            if (ts >= lastInstaStopped) lastInstaStopped = ts
-                        }
-                    }
-                } else if (event.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED) {
-                    val l = pkg.lowercase()
-                    val c = cls?.lowercase() ?: ""
-                    val isSettingsCredential = l == "com.android.settings" && (
-                        c.contains("confirm") || c.contains("biometric") || c.contains("credential") ||
-                            c.contains("password") || c.contains("fingerprint") || c.contains("lock") ||
-                            c.contains("dialog") || c.contains("chooser")
-                    )
-                    val isOverlayPkg = l == "android" ||
-                        l == context.packageName.lowercase() ||
-                        l == "com.android.systemui" ||
-                        l == "com.google.android.gms" ||
-                        l == "com.fasha.keyboard" ||
-                        isSettingsCredential ||
-                        l.contains("biometric") ||
-                        l.contains("fingerprint") ||
-                        l.contains("permissioncontroller") ||
-                        l.contains("inputmethod") ||
-                        l.contains("keyboard") ||
-                        l.contains("gboard")
-                    if (!isOverlayPkg && ts >= lastLauncherOrAppResumed) {
-                        lastLauncherOrAppResumed = ts
-                    }
+                if (event.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED ||
+                    event.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED
+                ) {
+                    records.add(UsageEventRecord(pkg, event.className, event.eventType, event.timeStamp))
                 }
             }
-            lastInstaResumed > 0L &&
-                lastInstaResumed >= lastLauncherOrAppResumed &&
-                (activeInstaCounts.isNotEmpty() || lastInstaResumed >= lastInstaStopped)
+            computeInstaPayForegroundFromEvents(records, context.packageName)
         } catch (_: Exception) {
             false
         }
@@ -627,15 +673,23 @@ object AccessibilityHelper {
         }
     }
 
+    fun isResetPending(): Boolean = synchronized(resetLock) { pendingResetRunnable != null }
+
     /** Cancels any pending OFF->ON reset edge (e.g. if user disabled the service or InstaPay opened). */
     fun cancelPendingReset() {
         val cancelledCallback: (() -> Unit)?
+        val wlToRelease: android.os.PowerManager.WakeLock?
         synchronized(resetLock) {
             pendingResetRunnable?.let { appHandler.removeCallbacks(it) }
             pendingResetRunnable = null
             cancelledCallback = pendingResetOnComplete
             pendingResetOnComplete = null
+            wlToRelease = pendingResetWakeLock
+            pendingResetWakeLock = null
         }
+        try {
+            if (wlToRelease?.isHeld == true) wlToRelease.release()
+        } catch (_: Throwable) {}
         cancelledCallback?.invoke()
     }
 
@@ -644,6 +698,9 @@ object AccessibilityHelper {
      * Handler so Android 15/16 AccessibilityManagerService completes unbinding cleanly without
      * duplicate ConnectionRecords or Crashed services poisoning, and Activity destruction NEVER
      * orphans the service in the OFF state.
+     *
+     * Holds a short 3.5s PARTIAL_WAKE_LOCK + arms an OS-side backup alarm BEFORE stripping
+     * Settings.Secure so Infinix XOS `Usf_Hiber` cannot freeze the UID at ~650ms mid-reset!
      */
     fun forceResetAndEnable(
         context: Context,
@@ -659,12 +716,29 @@ object AccessibilityHelper {
         cancelPendingReset()
         recordResetAttempt(appCtx)
         setServiceConnectedMarker(appCtx, false)
-        setServiceEnabled(appCtx, false, openSettingsFallback = false)
-        wakeMainProcess(appCtx)
+
+        val wl = try {
+            val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Fasha:A11yResetGuard")?.apply {
+                setReferenceCounted(false)
+                acquire(3_500L)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+
+        // Arm an OS-side safety alarm before dropping out of XOS AccessibilityService whitelist
+        if (!isUserManuallyDisabled(appCtx) && !isWatchdogActive(appCtx)) {
+            ServiceKeepAliveHelper.scheduleImmediateReviveCheck(appCtx, delayMs = 2500L)
+        }
+
         val r = Runnable {
+            val heldWl: android.os.PowerManager.WakeLock?
             synchronized(resetLock) {
                 pendingResetRunnable = null
                 pendingResetOnComplete = null
+                heldWl = pendingResetWakeLock
+                pendingResetWakeLock = null
             }
             try {
                 if (!isUserManuallyDisabled(appCtx) &&
@@ -674,13 +748,20 @@ object AccessibilityHelper {
                     setServiceEnabled(appCtx, true, openSettingsFallback = false)
                 }
             } finally {
+                try {
+                    if (heldWl?.isHeld == true) heldWl.release()
+                } catch (_: Throwable) {}
                 onComplete?.invoke()
             }
         }
         synchronized(resetLock) {
             pendingResetRunnable = r
             pendingResetOnComplete = onComplete
+            pendingResetWakeLock = wl
         }
+        // Set pendingResetRunnable BEFORE disabling so onUnbind() knows a self-heal reset is in progress
+        setServiceEnabled(appCtx, false, openSettingsFallback = false)
+        wakeMainProcess(appCtx)
         appHandler.postDelayed(r, 750L)
     }
 }

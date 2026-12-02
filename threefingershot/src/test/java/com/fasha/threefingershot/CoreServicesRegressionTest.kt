@@ -1,5 +1,6 @@
 package com.fasha.threefingershot
 
+import android.app.usage.UsageEvents
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -28,6 +29,12 @@ class CoreServicesRegressionTest {
         override fun getApplicationContext(): Context = this
 
         override fun getFilesDir(): File = sharedFilesDir
+
+        override fun getExternalFilesDir(type: String?): File {
+            val dir = if (type.isNullOrBlank()) sharedFilesDir else File(sharedFilesDir, "ext_$type")
+            dir.mkdirs()
+            return dir
+        }
 
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
             return processPrefsCache.getOrPut(name) { InMemorySharedPreferences() }
@@ -238,10 +245,16 @@ class CoreServicesRegressionTest {
         val copyBlock = cropSrc.substringAfter("Prune old clipboard cache ONLY").substringBefore("btnSave.setOnClickListener")
         assertFalse("Copy button must never delete original screenshot from Gallery", copyBlock.contains("contentResolver.delete"))
 
-        // Zero-notification 24/7 contract & call recording auto-start guard
+        // Dedicated silent specialUse FGS keep-alive contract (keeps :main at oom_adj=200 on XOS while keeping AccessibilityService decoupled)
         val svcSrc = File("src/main/java/com/fasha/threefingershot/ThreeFingerAccessibilityService.kt").readText()
         val keepAliveFn = svcSrc.substringAfter("private fun startAccessibilityKeepAliveForeground()").substringBefore("private fun stopAccessibilityKeepAliveForeground()")
-        assertFalse("AccessibilityService must NEVER call startForeground() (causes unwanted notification shade card)", keepAliveFn.contains("startForeground("))
+        assertFalse("AccessibilityService must NEVER call startForeground() directly (delegate to ThreeFingerKeepAliveService)", keepAliveFn.contains("startForeground("))
+        assertTrue("startAccessibilityKeepAliveForeground must delegate to ThreeFingerKeepAliveService.start(this)", keepAliveFn.contains("ThreeFingerKeepAliveService.start(this)"))
+        val fgsSrc = File("src/main/java/com/fasha/threefingershot/ThreeFingerKeepAliveService.kt").readText()
+        assertTrue("KeepAlive FGS must use FOREGROUND_SERVICE_TYPE_SPECIAL_USE", fgsSrc.contains("FOREGROUND_SERVICE_TYPE_SPECIAL_USE"))
+        assertTrue("KeepAlive FGS must use silent IMPORTANCE_MIN channel", fgsSrc.contains("IMPORTANCE_MIN"))
+        assertTrue("KeepAlive FGS must stay secret on lockscreen", fgsSrc.contains("VISIBILITY_SECRET"))
+        assertTrue("KeepAlive FGS must abort immediately during InstaPay Bank Mode", fgsSrc.contains("isWatchdogActive") && fgsSrc.contains("isInstaPayRecentlyInForeground"))
         val confirmFn = svcSrc.substringAfter("private fun autoConfirmSmartCallerDialog(").substringBefore("private fun startCallEndWatcher()")
         assertTrue("autoConfirmSmartCallerDialog must hard-guard on userRequestedRecordTime", confirmFn.contains("userRequestedRecordTime == 0L"))
 
@@ -264,5 +277,152 @@ class CoreServicesRegressionTest {
         assertEquals("الإعدادات:", com.fasha.threefingershot.screenlens.ScreenTranslationEngine.restoreTrailingPunctuation("Settings:", "الإعدادات"))
         assertEquals("تم الحفظ.", com.fasha.threefingershot.screenlens.ScreenTranslationEngine.restoreTrailingPunctuation("Saved.", "تم الحفظ"))
         assertEquals("تحميل…", com.fasha.threefingershot.screenlens.ScreenTranslationEngine.restoreTrailingPunctuation("Loading...", "تحميل"))
+    }
+
+    @Test
+    fun instaPayUsageTracking_recoversAfterCrashedSplashAndEnforcesWatchdogContracts() {
+        val selfPkg = "com.fasha.threefingershot"
+        val instaPkg = "com.egyptianbanks.instapay"
+
+        // Case 1: SplashActivity crashes (OOM) with no ACTIVITY_STOPPED, followed by Launcher resume.
+        // activeInstaCounts must clear on real non-overlay app switch so ThreeFingerShot doesn't lock out.
+        val crashedThenHome = listOf(
+            AccessibilityHelper.UsageEventRecord(
+                instaPkg,
+                "$instaPkg.SplashActivity",
+                UsageEvents.Event.ACTIVITY_RESUMED,
+                1000L
+            ),
+            AccessibilityHelper.UsageEventRecord(
+                "com.transsion.XOSLauncher",
+                "com.transsion.XOSLauncher.Launcher",
+                UsageEvents.Event.ACTIVITY_RESUMED,
+                2000L
+            )
+        )
+        assertFalse(AccessibilityHelper.computeInstaPayForegroundFromEvents(crashedThenHome, selfPkg))
+
+        // Case 2: Biometric / system overlay above active InstaPay must keep paused state intact.
+        val biometricOverlay = listOf(
+            AccessibilityHelper.UsageEventRecord(
+                instaPkg,
+                "$instaPkg.MainActivity",
+                UsageEvents.Event.ACTIVITY_RESUMED,
+                1000L
+            ),
+            AccessibilityHelper.UsageEventRecord(
+                "com.android.systemui",
+                "com.android.systemui.biometrics.AuthDialog",
+                UsageEvents.Event.ACTIVITY_RESUMED,
+                1500L
+            )
+        )
+        assertTrue(AccessibilityHelper.computeInstaPayForegroundFromEvents(biometricOverlay, selfPkg))
+
+        // Contract 1: pauseForInstaPay must launch InstaPayWatchdogService FGS BEFORE disableSelf().
+        val svcSrc = File("src/main/java/com/fasha/threefingershot/ThreeFingerAccessibilityService.kt").readText()
+        val pauseFn = svcSrc.substringAfter("private fun pauseForInstaPay(")
+            .substringBefore("fun resumeFromInstaPayDormant()")
+        val fgsIdx = pauseFn.indexOf("startForegroundService(watchIntent)")
+        val disableSelfIdx = pauseFn.indexOf("disableSelf()")
+        assertTrue("pauseForInstaPay must start watchdog FGS before disableSelf()", fgsIdx in 0 until disableSelfIdx)
+
+        // Contract 2: Heartbeat & keep-alive must guard against fresh-bind races & missing Settings updates.
+        val helperSrc = File("src/main/java/com/fasha/threefingershot/AccessibilityHelper.kt").readText()
+        assertTrue(helperSrc.contains("isResetPending()"))
+        assertTrue(helperSrc.contains("ageMs in 0L..4_500L"))
+        assertTrue(helperSrc.contains("runningAppProcesses"))
+        val pidFn = helperSrc.substringAfter("private fun isProcessPidAlive(")
+            .substringBefore("fun hasServiceConnectedMarker(")
+        assertFalse(pidFn.contains("File(\"/proc"))
+
+        val keepAliveSrc = File("src/main/java/com/fasha/threefingershot/ServiceKeepAliveGuard.kt").readText()
+        assertTrue(keepAliveSrc.contains("AccessibilityHelper.isResetPending()"))
+
+        // Contract 3: Shot #1 warmup must schedule offscreen codecs/sound, shader surface, and SurfaceFlinger
+        // without retaining idle views, and defer speculative software readback past Frame 0.
+        val prewarmFn = svcSrc.substringAfter("private fun prewarmScreenshotPipeline()")
+            .substringBefore("private fun warmTakeScreenshotPipelineOnce()")
+        assertTrue(prewarmFn.contains("warmGraphicsAndCodecOffscreen()"))
+        assertTrue(prewarmFn.contains("warmWindowManagerSurfaceOnce()"))
+        assertTrue(prewarmFn.contains("warmTakeScreenshotPipelineOnce()"))
+        assertTrue(svcSrc.contains("claimSoftwareConversion()"))
+
+        // Contract 4: Watchdog checkRunnable, pollRunnable, and WatchdogHeartbeatReceiver must check
+        // InstaPay exit BEFORE pausing on !isInteractive, and recover across >90s freezes.
+        val watchdogSrc = File("src/main/java/com/fasha/threefingershot/InstaPayWatchdogService.kt").readText()
+        val heartbeatCls = watchdogSrc.substringAfter("class WatchdogHeartbeatReceiver")
+            .substringBefore("class InstaPayWatchdogJobService")
+        assertTrue(heartbeatCls.indexOf("isInstaPayRecentlyInForeground") in 0 until heartbeatCls.indexOf("if (!isInteractive)"))
+        val checkBlock = watchdogSrc.substringAfter("private val checkRunnable")
+            .substringBefore("private fun ensurePoller()")
+        assertTrue(checkBlock.indexOf("isInstaPayStillActive()") in 0 until checkBlock.indexOf("if (!isInteractive)"))
+        assertTrue(watchdogSrc.contains("Full-session UsageEvents fallback confirmed InstaPay exited"))
+
+        // Contract 5: SmartCaller disclaimer watcher supports extended Arabic dialer dialog confirm flow
+        val watcherFn = svcSrc.substringAfter("private fun startSmartCallerDialogWatcher(")
+            .substringBefore("private fun scheduleRecordRetry(")
+        assertTrue(watcherFn.contains("maxChecks = 36"))
+        val confirmFn = svcSrc.substringAfter("private fun autoConfirmSmartCallerDialog(")
+            .substringBefore("private fun startCallEndWatcher()")
+        assertTrue(confirmFn.contains("\"حسنا\"") && confirmFn.contains("\"متابعة\""))
+
+        // Contract 6: Sibling BankGuard enter/exit bridge coordinates zero-latency disable & exit wakeup
+        assertTrue(pauseFn.contains("ACTION_SIBLING_INSTAPAY_ENTER"))
+        assertTrue(watchdogSrc.contains("ACTION_SIBLING_INSTAPAY_EXIT"))
+    }
+
+    @Test
+    fun secretCameraStorageAndSavePreferences_persistPrivateVaultAndCustomFolderSafely() {
+        val tempDir = Files.createTempDirectory("fasha_secret_storage_test").toFile()
+        try {
+            val settingsCtx = FakeProcessContext(tempDir)
+            val serviceCtx = FakeProcessContext(tempDir)
+
+            ThreeFingerPreferences.reloadFromDisk(settingsCtx)
+            assertEquals(ThreeFingerPreferences.SAVE_MODE_PRIVATE, ThreeFingerPreferences.secretCameraSaveMode)
+            assertEquals("", ThreeFingerPreferences.secretCameraTreeUri)
+
+            // Cross-process save-mode sync: :settings chooses custom folder, :main reloads from disk
+            val fakeTree = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FMyPrivateClips"
+            ThreeFingerPreferences.setSecretCameraCustomFolder(settingsCtx, fakeTree, "Documents/MyPrivateClips")
+            ThreeFingerPreferences.reloadFromDisk(serviceCtx)
+            assertEquals(ThreeFingerPreferences.SAVE_MODE_CUSTOM, ThreeFingerPreferences.secretCameraSaveMode)
+            assertEquals(fakeTree, ThreeFingerPreferences.secretCameraTreeUri)
+            assertEquals("Documents/MyPrivateClips", ThreeFingerPreferences.secretCameraFolderLabel)
+
+            // Switching to Gallery & back to Private persists cleanly
+            ThreeFingerPreferences.setSecretCameraSaveMode(settingsCtx, ThreeFingerPreferences.SAVE_MODE_GALLERY)
+            ThreeFingerPreferences.reloadFromDisk(serviceCtx)
+            assertEquals(ThreeFingerPreferences.SAVE_MODE_GALLERY, ThreeFingerPreferences.secretCameraSaveMode)
+
+            ThreeFingerPreferences.setSecretCameraSaveMode(settingsCtx, ThreeFingerPreferences.SAVE_MODE_PRIVATE)
+            ThreeFingerPreferences.reloadFromDisk(serviceCtx)
+            assertEquals(ThreeFingerPreferences.SAVE_MODE_PRIVATE, ThreeFingerPreferences.secretCameraSaveMode)
+
+            // Private Vault must create `.nomedia` sentinel and keep moved clips sorted newest-first
+            val vaultDir = SecretVideoStorage.getPrivateVaultDir(serviceCtx)
+            assertTrue("Private vault directory must exist", vaultDir.exists() && vaultDir.isDirectory)
+            assertTrue(".nomedia sentinel must exist inside PrivateVault", File(vaultDir, ".nomedia").exists())
+
+            val tmpClip = File(tempDir, "VID_SECRET_temp.mp4").apply {
+                writeBytes(ByteArray(4096) { 0x42 })
+            }
+            val saved = SecretVideoStorage.moveToPrivateVault(serviceCtx, tmpClip, "VID_Secret_test_clip.mp4")
+            assertTrue("Clip should move cleanly into PrivateVault", saved != null && saved.exists())
+            assertFalse("Temp source file should be removed after move", tmpClip.exists())
+            val listed = SecretVideoStorage.listPrivateVideos(serviceCtx)
+            assertEquals(1, listed.size)
+            assertEquals("VID_Secret_test_clip.mp4", listed.first().name)
+
+            // Contract checks: SecretCameraService delegates saves to SecretVideoStorage and
+            // ThreeFingerAccessibilityService distinguishes silent screen-off interceptors from real music
+            val camSrc = File("src/main/java/com/fasha/threefingershot/SecretCameraService.kt").readText()
+            assertTrue("SecretCameraService must route exports via SecretVideoStorage", camSrc.contains("SecretVideoStorage.saveRecordedFile"))
+            val svcSrc = File("src/main/java/com/fasha/threefingershot/ThreeFingerAccessibilityService.kt").readText()
+            assertTrue("ThreeFingerAccessibilityService must distinguish silent screen-off listeners from real music", svcSrc.contains("isRealExternalMusicBlockingSecretCamera"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

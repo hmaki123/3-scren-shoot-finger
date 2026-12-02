@@ -245,6 +245,7 @@ class SecretCameraService : Service() {
                         stopSelf(startId)
                         return START_NOT_STICKY
                     }
+                    ThreeFingerPreferences.reloadFromDisk(applicationContext)
                     // Reset video-only flag BEFORE startForegroundNotification() so a fresh session tries
                     // CAMERA|MICROPHONE first, and any SecurityException fallback inside startForegroundNotification()
                     // setting forceVideoOnlyNextAttempt = true is preserved!
@@ -314,7 +315,9 @@ class SecretCameraService : Service() {
     private fun cleanupOrphanedTempFiles(dir: File) {
         try {
             val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
-            dir.listFiles { _, name -> name.startsWith("VID_SECRET_") && name.endsWith(".mp4") }?.forEach { file ->
+            dir.listFiles { file ->
+                file.isFile && file.name.startsWith("VID_SECRET_") && file.name.endsWith(".mp4")
+            }?.forEach { file ->
                 if (file.lastModified() < cutoff) {
                     try { file.delete() } catch (_: Exception) {}
                 }
@@ -1068,11 +1071,15 @@ class SecretCameraService : Service() {
             }
             if (exportSynchronously) publishTask.run() else Thread(publishTask, "SecretCameraPublish").start()
         } else if (fileToExport != null) {
-            // Always export in background thread so service stop & camera release complete in <15ms!
+            // Always route save in background thread so service stop & camera release complete in <15ms!
             val appCtx = applicationContext
             val targetFile = fileToExport
             Thread({
-                exportVideoToGalleryStatic(appCtx, targetFile)
+                val result = SecretVideoStorage.saveRecordedFile(appCtx, targetFile)
+                Log.w(
+                    TAG,
+                    "Secret video saved: ok=${result.success} mode=${result.destinationMode} fallbackPrivate=${result.fellBackToPrivate} dest=${result.savedPathOrUri}"
+                )
                 try {
                     val dir = targetFile.parentFile
                     if (dir != null) cleanupOrphanedTempFiles(dir)

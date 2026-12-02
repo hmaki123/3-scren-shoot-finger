@@ -82,6 +82,7 @@ import android.media.AudioTrack
 import android.media.MediaActionSound
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
+import android.hardware.display.DisplayManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import kotlin.math.abs
@@ -258,12 +259,47 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     @Volatile private var lastCameraRunningCheckElapsed = 0L
     private var serviceControlReceiverRegistered = false
     private var screenStateReceiverRegistered = false
+    private var displayListenerRegistered = false
+    @Volatile private var lastKnownDisplayState = Display.STATE_ON
+    private val displayStateListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY || isInstaPayPaused) return
+            val dm = getSystemService(DISPLAY_SERVICE) as? DisplayManager ?: return
+            val state = dm.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: return
+            if (state == lastKnownDisplayState) return
+            val wasOn = lastKnownDisplayState == Display.STATE_ON
+            lastKnownDisplayState = state
+            val isNowDarkOrDoze = state == Display.STATE_OFF ||
+                state == Display.STATE_DOZE ||
+                state == Display.STATE_DOZE_SUSPEND
+            if (isNowDarkOrDoze && wasOn) {
+                ThreeFingerPreferences.ensureLoaded(this@ThreeFingerAccessibilityService)
+                if (ThreeFingerPreferences.secretCameraEnabled || isSecretCameraCurrentlyRecording()) {
+                    // Arm FashaScreenOffSession at 0ms when entering AOD/Dozing — well BEFORE
+                    // ACTION_SCREEN_OFF (which can trail by 5–9s on AOD) and BEFORE Usf_Hiber freezes UID!
+                    val amNow = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
+                    musicWasActiveAtScreenOff = amNow != null && isExternalMusicPlaying(amNow)
+                    Log.w(TAG, "Display entered DOZE/OFF (state=$state) -> pre-arming screen-off volume listener at 0ms")
+                    recomputeInteractiveWindowsState()
+                    enableScreenOffVolumeCapture()
+                }
+            }
+        }
+    }
     private val serviceControlReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 SecretCameraService.ACTION_CAMERA_STATE_CHANGED -> {
                     val active = intent.getBooleanExtra(SecretCameraService.EXTRA_IS_RECORDING, false)
                     isSecretCameraRecording = active
+                    if (active) {
+                        volUpTripleCount = 0
+                        firstVolUpTapTime = 0L
+                        secretTapSequenceStartTime = 0L
+                        handler.removeCallbacks(resetSecretTapRunnable)
+                    }
                     recomputeInteractiveWindowsState()
                     Log.d(TAG, "Received SECRET_CAMERA_STATE_CHANGED: active=$active")
                 }
@@ -311,7 +347,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     }
                 }
                 AccessibilityHelper.ACTION_DISABLE_SERVICE_SELF -> {
-                    try { disableSelf() } catch (_: Exception) {}
+                    val pauseReason = intent.getStringExtra("pause_reason")
+                    if (!pauseReason.isNullOrBlank()) {
+                        pauseForInstaPay(pauseReason)
+                    } else {
+                        try { disableSelf() } catch (_: Exception) {}
+                    }
                 }
                 AccessibilityHelper.ACTION_REFRESH_CALL_CALLBACK -> {
                     ensureCallStateCallbackRegistered()
@@ -408,9 +449,17 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private var lastHandledSecretTapTime = 0L
     private var lastHardwareSecretKeyTime = 0L
     @Volatile private var lastProgrammaticVolumeSetTime = 0L
-    // Fast consecutive presses with generous 750ms interval and 1800ms total window
+    // Fast consecutive presses with generous 900ms interval and 2300ms total window
     private val VOL_UP_MAX_INTERVAL_MS = 900L
     private val VOL_UP_TOTAL_WINDOW_MS = 2300L
+    // Tighter deliberate 3x burst when sharing Vol-Up with a silent screen-off listener (e.g. Tasbeeh)
+    private val VOL_UP_INTERCEPTOR_MAX_INTERVAL_MS = 385L
+    private val VOL_UP_INTERCEPTOR_TOTAL_WINDOW_MS = 950L
+    @Volatile private var musicWasActiveAtScreenOff = false
+    @Volatile private var silentVolumeInterceptorDetected = false
+    @Volatile private var lastRawScreenOffVolUpTime = 0L
+    @Volatile private var lastRawScreenOffVolUpPrev = -1
+    @Volatile private var lastRawScreenOffVolUpNew = -1
     private val resetSecretTapRunnable = Runnable {
         if (volUpTripleCount in 1..2) {
             Log.d(TAG, "Vol-Up sequence expired (too slow) -> resetting count from $volUpTripleCount to 0")
@@ -473,6 +522,25 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * Distinguishes real media playback (Spotify/YouTube/calls) from companion silent screen-off
+     * volume-key listeners (e.g. a silent AudioTrack started *after* LCD off or snapping volume back).
+     */
+    private fun isRealExternalMusicBlockingSecretCamera(
+        am: AudioManager?,
+        isLockscreenInteractive: Boolean
+    ): Boolean {
+        if (am == null) return false
+        if (am.mode != AudioManager.MODE_NORMAL) return true
+        if (!isExternalMusicPlaying(am)) return false
+        if (silentVolumeInterceptorDetected) return false
+        if (!musicWasActiveAtScreenOff && (isLockscreenInteractive || isScreenDarkOrLocked())) {
+            silentVolumeInterceptorDetected = true
+            return false
+        }
+        return true
     }
 
     private var screenOffSavedMusicVol = -1
@@ -571,7 +639,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     expectedOwnCount = if (silentActive) 1 else 0
                 )
                 if ((silentActive || mediaSession != null) && externalPlaying && !isSecretCameraCurrentlyRecording()) {
-                    Log.w(TAG, "External media playback started while screen off -> yielding audio & MediaSession")
+                    if (!musicWasActiveAtScreenOff) {
+                        silentVolumeInterceptorDetected = true
+                        Log.w(TAG, "Screen-off audio track started after LCD off -> yielding MediaSession while keeping passive rapid-3x Vol-Up watch")
+                    } else {
+                        Log.w(TAG, "External media playback started while screen off -> yielding audio & MediaSession")
+                    }
                     handler.removeCallbacks(rearmScreenOffRunnable)
                     stopMediaSessionVolumeControl()
                     stopScreenOffAudioKeepAlive()
@@ -615,9 +688,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         if (!ThreeFingerPreferences.secretCameraEnabled && !isSecretCameraCurrentlyRecording()) return
         val pm = powerManager ?: (getSystemService(POWER_SERVICE) as? PowerManager)?.also { powerManager = it }
         if (pm?.isInteractive == true) return
-        if (isScreenOffVolumeArmed && mediaSession != null) return
+        if (isScreenOffVolumeArmed && (mediaSession != null || silentVolumeInterceptorDetected)) return
         isScreenOffVolumeArmed = true
-        acquireScreenOffWakeLock(1_000L)
+        acquireScreenOffWakeLock(1_500L)
         try {
             registerVolumeObserver()
             registerScreenOffPlaybackCallback()
@@ -628,7 +701,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 if (volUpTripleCount == 0) {
                     releaseScreenOffWakeLock()
                 }
-            }, 250L)
+            }, 350L)
         }
     }
 
@@ -730,16 +803,52 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     if (nowElapsed - lastProgrammaticVolumeSetTime < 80L && newVol <= prevVol) {
                         return
                     }
-                    if (am != null && isExternalMusicPlaying(am) && !isSecretCameraCurrentlyRecording()) {
+                    // Detect silent screen-off volume interceptor snap-back (e.g. +1 followed by -1 within 350ms,
+                    // which real Spotify/YouTube playback NEVER does!). Retroactively promote Tap #1 so the
+                    // very first rapid 3x Vol-Up burst succeeds immediately.
+                    if (newVol < prevVol &&
+                        lastRawScreenOffVolUpTime > 0L &&
+                        (nowElapsed - lastRawScreenOffVolUpTime) in 20L..350L &&
+                        newVol == lastRawScreenOffVolUpPrev
+                    ) {
+                        val wasDetected = silentVolumeInterceptorDetected
+                        silentVolumeInterceptorDetected = true
+                        val firstTapTs = lastRawScreenOffVolUpTime
+                        lastRawScreenOffVolUpTime = 0L
                         lastObservedVolume = newVol
+                        if (!wasDetected &&
+                            volUpTripleCount == 0 &&
+                            ThreeFingerPreferences.secretCameraEnabled &&
+                            am?.mode == AudioManager.MODE_NORMAL
+                        ) {
+                            Log.w(TAG, "Detected silent screen-off volume interceptor snap-back ($prevVol->$newVol) -> promoting Tap #1")
+                            handler.postAtFrontOfQueue {
+                                handleSecretVolumeUpSteps(
+                                    steps = 1,
+                                    fromScreenOffStream = true,
+                                    tapTimestampElapsed = firstTapTs
+                                )
+                            }
+                        }
                         return
                     }
+                    val externalAudioActive = am != null && isExternalMusicPlaying(am)
+                    val blockedByRealMusic = isRealExternalMusicBlockingSecretCamera(
+                        am = am,
+                        isLockscreenInteractive = false
+                    ) && !isSecretCameraCurrentlyRecording()
                     val delta = newVol - prevVol
                     val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: -1
                     if (delta >= 1) {
+                        lastRawScreenOffVolUpTime = nowElapsed
+                        lastRawScreenOffVolUpPrev = prevVol
+                        lastRawScreenOffVolUpNew = newVol
                         lastObservedVolume = newVol
-                        // Keep headroom below maxVol so subsequent screen-off Vol-Up presses never hit ceiling
-                        if (am != null && maxVol > 4 && newVol >= maxVol - 1 && !isExternalMusicPlaying(am)) {
+                        if (blockedByRealMusic) {
+                            return
+                        }
+                        // Keep headroom below maxVol ONLY when no companion audio session is managing volume
+                        if (am != null && maxVol > 4 && newVol >= maxVol - 1 && !externalAudioActive) {
                             lastProgrammaticVolumeSetTime = SystemClock.elapsedRealtime()
                             val resetTarget = if (screenOffSavedMusicVol in 1..(maxVol - 3)) {
                                 screenOffSavedMusicVol
@@ -755,7 +864,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         nowElapsed - lastMaxVolBroadcastUptime > 80L
                     ) {
                         lastMaxVolBroadcastUptime = nowElapsed
-                        if (am != null && maxVol > 4 && !isExternalMusicPlaying(am)) {
+                        if (blockedByRealMusic) {
+                            return
+                        }
+                        if (am != null && maxVol > 4 && !externalAudioActive) {
                             lastProgrammaticVolumeSetTime = SystemClock.elapsedRealtime()
                             try { am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol - 4).coerceAtLeast(1), 0) } catch (_: Exception) {}
                         }
@@ -830,6 +942,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         (isScreenOffVolumeArmed || (nowElapsed - lastScreenOffTime < 3000L))
                     if (duplicateDreamEvent) return
                     lastScreenOffTime = nowElapsed
+                    prewarmSurfaceRunnable?.let { handler.removeCallbacks(it) }
+                    prewarmSurfaceRunnable = null
+                    prewarmCaptureRunnable?.let { handler.removeCallbacks(it) }
+                    prewarmCaptureRunnable = null
                     resetVolumeKeyTracking()
                     GestureBridgeAccessibilityService.releaseNow(this@ThreeFingerAccessibilityService)
                     screenRecordRegionView?.let { try { it.visibility = View.GONE } catch (_: Exception) {} }
@@ -844,13 +960,19 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     if (isScrollCapturing || isScrollActive) {
                         handler.post { cancelScrollCapture() }
                     }
-                    Log.w(TAG, "Screen OFF - enabling passive lockscreen volume listener")
-                    enableScreenOffVolumeCapture()
+                    acquireScreenOffWakeLock(1_500L)
+                    val amAtOff = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
+                    musicWasActiveAtScreenOff = amAtOff != null && isExternalMusicPlaying(amAtOff)
+                    silentVolumeInterceptorDetected = false
+                    lastRawScreenOffVolUpTime = 0L
+                    lastRawScreenOffVolUpPrev = -1
+                    lastRawScreenOffVolUpNew = -1
+                    Log.w(TAG, "Screen OFF - enabling passive lockscreen volume listener (musicAtOff=$musicWasActiveAtScreenOff)")
                     recomputeInteractiveWindowsState()
+                    enableScreenOffVolumeCapture()
                     try {
-                        val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
-                        if (am != null) {
-                            lastObservedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        if (amAtOff != null) {
+                            lastObservedVolume = amAtOff.getStreamVolume(AudioManager.STREAM_MUSIC)
                         }
                     } catch (_: Exception) {}
                 }
@@ -865,10 +987,10 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     }
                     val pmImmediate = powerManager ?: (getSystemService(POWER_SERVICE) as? PowerManager)?.also { powerManager = it }
                     Log.w(TAG, "Screen ON (interactive=${pmImmediate?.isInteractive}, tapCount=$volUpTripleCount, isRecording=${isSecretCameraCurrentlyRecording()})")
+                    recomputeInteractiveWindowsState()
                     if (pmImmediate?.isInteractive != false) {
                         disableScreenOffVolumeCapture()
                     }
-                    recomputeInteractiveWindowsState()
                     handler.postDelayed({
                         val pm = powerManager ?: (getSystemService(POWER_SERVICE) as? PowerManager)?.also { powerManager = it }
                         val km = keyguardManager ?: (getSystemService(KEYGUARD_SERVICE) as? KeyguardManager)?.also { keyguardManager = it }
@@ -888,6 +1010,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     Log.w(TAG, "Device UNLOCKED (USER_PRESENT)")
+                    musicWasActiveAtScreenOff = false
+                    silentVolumeInterceptorDetected = false
+                    lastRawScreenOffVolUpTime = 0L
+                    lastRawScreenOffVolUpPrev = -1
+                    lastRawScreenOffVolUpNew = -1
                     tranRegisterFailureCount = 0
                     lastTranRegisterAttemptElapsed = 0L
                     if (!isInstaPayPaused && !isTranMonitorAlive()) {
@@ -907,6 +1034,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                         releaseScreenOffWakeLock()
                     }
                     recomputeInteractiveWindowsState()
+                    prewarmScreenshotPipeline()
                 }
             }
         }
@@ -1065,6 +1193,15 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             } catch (e: Exception) {
                 Log.e(TAG, "Error registering screen receiver", e)
             }
+        }
+
+        if (!displayListenerRegistered) {
+            try {
+                val dm = getSystemService(DISPLAY_SERVICE) as? DisplayManager
+                lastKnownDisplayState = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: Display.STATE_ON
+                dm?.registerDisplayListener(displayStateListener, handler)
+                displayListenerRegistered = true
+            } catch (_: Exception) {}
         }
 
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
@@ -1254,7 +1391,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        stopAccessibilityKeepAliveForeground()
+        if (!AccessibilityHelper.isResetPending()) {
+            stopAccessibilityKeepAliveForeground()
+        }
         unregisterCallStateCallback()
         unregisterDialerStateObserver()
         unregisterCameraAvailabilityCallback()
@@ -1277,6 +1416,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         if (screenStateReceiverRegistered) {
             try { unregisterReceiver(screenStateReceiver) } catch (_: Exception) {}
             screenStateReceiverRegistered = false
+        }
+        if (displayListenerRegistered) {
+            try {
+                (getSystemService(DISPLAY_SERVICE) as? DisplayManager)?.unregisterDisplayListener(displayStateListener)
+            } catch (_: Exception) {}
+            displayListenerRegistered = false
         }
         handler.removeCallbacksAndMessages(null)
         if (isSecretCameraCurrentlyRecording()) {
@@ -1318,25 +1463,24 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Ensures ZERO persistent notification appears in the notification shade 24/7.
-     * ThreeFingerAccessibilityService is already directly bound by system_server (uid=1000) and
-     * protected by our zero-notification JobScheduler + AlarmManager guardian (`ServiceKeepAliveGuard`),
-     * so calling startForeground() on Android 15 only created an unwanted shade card without preventing Usf_Hiber.
+     * Elevates the main process (`:main`) to `oom_adj=200` (`prcp / FGS`) via our dedicated silent
+     * [ThreeFingerKeepAliveService] (`IMPORTANCE_MIN`, `VISIBILITY_SECRET`, transparent icon) so
+     * Infinix XOS `Usf_Hiber` never freezes the UID and `reclaim_process_avail` never kills it.
+     * The AccessibilityService itself never calls startForeground() directly so lifecycles stay decoupled.
      */
     private fun startAccessibilityKeepAliveForeground() {
-        stopAccessibilityKeepAliveForeground()
-        try {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            nm.cancel(9001)
-            nm.cancel(7701)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                try { nm.deleteNotificationChannel("threefinger_keepalive_silent") } catch (_: Exception) {}
-                try { nm.deleteNotificationChannel("fasha_instapay_watchdog") } catch (_: Exception) {}
-            }
-        } catch (_: Exception) {}
+        if (isInstaPayPaused ||
+            AccessibilityHelper.isUserManuallyDisabled(this) ||
+            AccessibilityHelper.isWatchdogActive(this)
+        ) {
+            stopAccessibilityKeepAliveForeground()
+            return
+        }
+        ThreeFingerKeepAliveService.start(this)
     }
 
     private fun stopAccessibilityKeepAliveForeground() {
+        ThreeFingerKeepAliveService.stop(this)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1519,15 +1663,19 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val km = keyguardManager ?: (getSystemService(KEYGUARD_SERVICE) as? KeyguardManager)?.also { keyguardManager = it }
         val isLocked = km?.isKeyguardLocked == true || !isInteractive
         val passThroughForCamera = isInteractive && shouldPassThroughVolumeForCamera()
+        // On Lockscreen, Face Unlock holds the front camera (device 1) for ~5s — never let that
+        // block Quick Lockscreen Camera (back camera), only yield if an actual Camera app is foreground!
+        val passThroughForSecretCamera = isInteractive && isCameraAppPackage(currentTopPackage)
 
         // 2. Secret Camera: count 3x fast Vol-Up when screen is dark/locked (or to stop active recording).
         // When stopping an active Secret Camera even while unlocked, swallow Vol-Up so the system volume bar NEVER pops up!
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
             val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
-            val isMusic = am != null && isExternalMusicPlaying(am)
+            val isLockscreenInteractive = isInteractive && (km?.isKeyguardLocked == true)
+            val isBlockedByMusic = isRealExternalMusicBlockingSecretCamera(am, isLockscreenInteractive)
             val secretActive = isSecretCameraCurrentlyRecording()
             val secretAllowed = ThreeFingerPreferences.secretCameraEnabled
-            if ((secretAllowed && isLocked && !isMusic && !passThroughForCamera) || secretActive) {
+            if ((secretAllowed && isLocked && !isBlockedByMusic && !passThroughForSecretCamera) || secretActive) {
                 if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     handleSecretVolumeUpPress()
                 }
@@ -1624,11 +1772,16 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         handleSecretVolumeUpSteps(1, fromScreenOffStream = false)
     }
 
-    private fun handleSecretVolumeUpSteps(steps: Int = 1, fromScreenOffStream: Boolean = false) {
+    private fun handleSecretVolumeUpSteps(
+        steps: Int = 1,
+        fromScreenOffStream: Boolean = false,
+        tapTimestampElapsed: Long? = null
+    ) {
         val isRecordingNow = isSecretCameraCurrentlyRecording()
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
         val km = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager
-        val isScreenOffOrLocked = !(pm?.isInteractive ?: true) || (km?.isKeyguardLocked == true)
+        val isInteractiveNow = pm?.isInteractive == true
+        val isScreenOffOrLocked = !isInteractiveNow || (km?.isKeyguardLocked == true)
 
         // NEVER allow starting secret camera if phone is ON and UNLOCKED!
         if (!isScreenOffOrLocked && !isRecordingNow) {
@@ -1641,28 +1794,32 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         }
 
         val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
-        val isMusic = am != null && isExternalMusicPlaying(am)
+        val isLockscreenInteractive = isInteractiveNow && (km?.isKeyguardLocked == true)
+        val externalAudioActive = am != null && isExternalMusicPlaying(am)
+        val isBlockedByRealMusic = isRealExternalMusicBlockingSecretCamera(am, isLockscreenInteractive)
 
-        // If media/music is active and secret camera is NOT currently recording,
+        // If real media/music is active and secret camera is NOT currently recording,
         // NEVER count taps or open secret camera! Vol-Up functions purely as volume button.
-        if (isMusic && !isRecordingNow) {
+        if (isBlockedByRealMusic && !isRecordingNow) {
             volUpTripleCount = 0
             firstVolUpTapTime = 0L
             secretTapSequenceStartTime = 0L
             handler.removeCallbacks(resetSecretTapRunnable)
             releaseScreenOffWakeLock()
-            Log.d(TAG, "Media/music is active -> Secret camera opening disabled. Vol-Up behaves normally.")
+            Log.d(TAG, "Real media/music is active -> Secret camera opening disabled. Vol-Up behaves normally.")
             return
         }
 
-        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowElapsed = tapTimestampElapsed ?: SystemClock.elapsedRealtime()
         // Suppress delayed async MediaSession / VOLUME_CHANGED_ACTION echoes (20-180ms Doze wake lag)
         // when hardware onKeyEvent ALREADY counted the physical press, without dropping genuine rapid taps!
         if (!fromScreenOffStream) {
             if (nowElapsed - lastHandledSecretTapTime < 65L) return
             lastHardwareSecretKeyTime = nowElapsed
         } else {
-            if (nowElapsed - lastHardwareSecretKeyTime < 185L || nowElapsed - lastHandledSecretTapTime < 65L) {
+            if (tapTimestampElapsed == null &&
+                (nowElapsed - lastHardwareSecretKeyTime < 185L || nowElapsed - lastHandledSecretTapTime < 65L)
+            ) {
                 return
             }
         }
@@ -1670,12 +1827,18 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
         handler.removeCallbacks(resetSecretTapRunnable)
 
-        // Consecutive timing: each press within VOL_UP_MAX_INTERVAL_MS
-        // and the entire 3-press sequence within VOL_UP_TOTAL_WINDOW_MS
+        // When sharing Vol-Up on a dark screen with a silent companion volume listener (e.g. Tasbeeh),
+        // require a fast intentional triple-click burst so steady single-tap counting never falsely triggers!
+        val tightBurstRequired = !isRecordingNow && !isInteractiveNow && externalAudioActive && silentVolumeInterceptorDetected
+        val maxIntervalMs = if (tightBurstRequired) VOL_UP_INTERCEPTOR_MAX_INTERVAL_MS else VOL_UP_MAX_INTERVAL_MS
+        val maxTotalWindowMs = if (tightBurstRequired) VOL_UP_INTERCEPTOR_TOTAL_WINDOW_MS else VOL_UP_TOTAL_WINDOW_MS
+
+        // Consecutive timing: each press within maxIntervalMs
+        // and the entire 3-press sequence within maxTotalWindowMs
         if (volUpTripleCount > 0 &&
-            (nowElapsed - lastVolUpTapTime > VOL_UP_MAX_INTERVAL_MS ||
-             nowElapsed - firstVolUpTapTime > VOL_UP_TOTAL_WINDOW_MS)) {
-            Log.d(TAG, "Vol-Up interval exceeded (${nowElapsed - lastVolUpTapTime}ms) -> restarting count")
+            (nowElapsed - lastVolUpTapTime > maxIntervalMs ||
+             nowElapsed - firstVolUpTapTime > maxTotalWindowMs)) {
+            Log.d(TAG, "Vol-Up interval exceeded (${nowElapsed - lastVolUpTapTime}ms > ${maxIntervalMs}ms) -> restarting count")
             volUpTripleCount = 0
             firstVolUpTapTime = 0L
             secretTapSequenceStartTime = 0L
@@ -1688,7 +1851,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         volUpTripleCount += steps.coerceIn(1, 3)
         lastVolUpTapTime = nowElapsed
 
-        Log.w(TAG, "Vol-Up fast tap #$volUpTripleCount (steps=+$steps screenOff=$fromScreenOffStream isRecording=$isRecordingNow)")
+        Log.w(TAG, "Vol-Up fast tap #$volUpTripleCount (steps=+$steps screenOff=$fromScreenOffStream tight=$tightBurstRequired isRecording=$isRecordingNow)")
 
         if (volUpTripleCount >= 3) {
             Log.w(TAG, "Vol-Up fast tap #3 reached — TOGGLING SECRET CAMERA!")
@@ -1697,8 +1860,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             secretTapSequenceStartTime = 0L
             volumeChordDetector.cancelPendingWithoutClearingConsumed()
             toggleSecretCameraRecording()
-            // Restore saved screen-off volume silently if screen is still dark
-            if (screenOffSavedMusicVol >= 0 && am != null && !isExternalMusicPlaying(am)) {
+            // Restore saved screen-off volume silently if screen is still dark and no other audio track is active
+            if (screenOffSavedMusicVol >= 0 && am != null && !externalAudioActive) {
                 val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                 val targetVol = if (maxVol > 4 && screenOffSavedMusicVol >= maxVol - 1) maxVol - 3 else screenOffSavedMusicVol
                 lastProgrammaticVolumeSetTime = SystemClock.elapsedRealtime()
@@ -1712,7 +1875,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         } else {
             acquireScreenOffWakeLock(3000L)
             // Auto-reset if the next press doesn't arrive within interval
-            handler.postDelayed(resetSecretTapRunnable, VOL_UP_MAX_INTERVAL_MS)
+            handler.postDelayed(resetSecretTapRunnable, maxIntervalMs)
         }
     }
 
@@ -1727,7 +1890,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         mediaSession?.let { existing ->
             try {
                 val freshState = android.media.session.PlaybackState.Builder()
-                    .setActions(0L)
+                    .setActions(
+                        android.media.session.PlaybackState.ACTION_PLAY or
+                            android.media.session.PlaybackState.ACTION_PAUSE or
+                            android.media.session.PlaybackState.ACTION_PLAY_PAUSE
+                    )
                     .setState(
                         android.media.session.PlaybackState.STATE_PLAYING,
                         0L,
@@ -1742,7 +1909,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         }
         try {
             val session = android.media.session.MediaSession(this, "FashaScreenOffSession").apply {
-                setFlags(android.media.session.MediaSession.FLAG_HANDLES_MEDIA_BUTTONS)
+                @Suppress("DEPRECATION")
+                setFlags(
+                    android.media.session.MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or
+                        android.media.session.MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+                )
                 setCallback(object : android.media.session.MediaSession.Callback() {
                     override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                         val ke = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1761,7 +1932,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     }
                 }, handler)
                 val state = android.media.session.PlaybackState.Builder()
-                    .setActions(0L)
+                    .setActions(
+                        android.media.session.PlaybackState.ACTION_PLAY or
+                            android.media.session.PlaybackState.ACTION_PAUSE or
+                            android.media.session.PlaybackState.ACTION_PLAY_PAUSE
+                    )
                     .setState(
                         android.media.session.PlaybackState.STATE_PLAYING,
                         0L,
@@ -1822,28 +1997,28 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     private fun toggleSecretCameraRecording() {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastCameraToggleTime < 350L) {
-            Log.w(TAG, "Camera toggle cooldown active — ignoring duplicate signal")
-            return
-        }
-
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
         val km = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager
         val isScreenOffOrLocked = !(pm?.isInteractive ?: true) || (km?.isKeyguardLocked == true)
 
         val am = audioManager ?: (getSystemService(AUDIO_SERVICE) as? AudioManager)
         val willRecord = !isSecretCameraCurrentlyRecording()
-        // Guard against accidental 4th/5th/6th extra taps cancelling startup while Camera2 HAL is still opening!
-        if (!willRecord && (now - lastCameraStartRequestTime < 1300L) && !SecretCameraService.isMediaRecorderActivelyStarted()) {
-            Log.w(TAG, "Ignoring extra Vol-Up taps during camera startup window (${now - lastCameraStartRequestTime}ms)")
+        // Prevent open/close bounce from accidental 4th/5th extra Vol-Up clicks right after Tap #3!
+        if (!willRecord && (now - lastCameraStartRequestTime < 1800L)) {
+            Log.w(TAG, "Ignoring extra Vol-Up taps during camera startup grace (${now - lastCameraStartRequestTime}ms)")
+            return
+        }
+        if (willRecord && (now - lastCameraToggleTime < 1000L)) {
+            Log.w(TAG, "Camera restart cooldown active (${now - lastCameraToggleTime}ms) — ignoring duplicate signal")
             return
         }
         if (willRecord && !isScreenOffOrLocked) {
             Log.w(TAG, "Blocked starting secret recording: device is ON and UNLOCKED!")
             return
         }
-        if (willRecord && am != null && isExternalMusicPlaying(am)) {
-            Log.w(TAG, "Cannot start secret recording: Music/Media is currently active!")
+        val isLockscreenInteractive = (pm?.isInteractive == true) && (km?.isKeyguardLocked == true)
+        if (willRecord && isRealExternalMusicBlockingSecretCamera(am, isLockscreenInteractive)) {
+            Log.w(TAG, "Cannot start secret recording: Real Music/Media is currently active!")
             return
         }
         if (willRecord && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -1892,6 +2067,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     @Volatile private var isInstaPayPaused = false
+    @Volatile private var lastLaunchSurfaceInstaCheckElapsed = 0L
 
     private fun isAppLaunchSurface(pkg: String): Boolean {
         val l = pkg.lowercase()
@@ -1983,6 +2159,15 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             return
         }
 
+        if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && isAppLaunchSurface(pkg)) {
+            val label = event.text?.firstOrNull()?.toString() ?: event.contentDescription?.toString()
+            if (AccessibilityHelper.isLaunchSplashOrTriggerLabel(pkg, event.className?.toString(), label)) {
+                Log.w(TAG, "⚡ InstaPay icon tap detected ($pkg: $label) - disabling BEFORE launch!")
+                pauseForInstaPay("click:$pkg")
+            }
+            return
+        }
+
         if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             return
         }
@@ -2009,6 +2194,17 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 pauseForInstaPay("splash:$pkg")
                 return
             }
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (nowElapsed - lastLaunchSurfaceInstaCheckElapsed >= 180L &&
+                AccessibilityHelper.hasUsageStatsPermission(this)
+            ) {
+                lastLaunchSurfaceInstaCheckElapsed = nowElapsed
+                if (AccessibilityHelper.isInstaPayRecentlyInForeground(this, lookbackMs = 5_000L)) {
+                    Log.w(TAG, "⚡ InstaPay foreground transition detected during $pkg -> Preemptively disabling!")
+                    pauseForInstaPay("launch:$pkg")
+                    return
+                }
+            }
         }
     }
 
@@ -2021,6 +2217,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         try {
             AccessibilityHelper.setServiceConnectedMarker(applicationContext, false)
             AccessibilityHelper.cancelPendingReset()
+            ServiceKeepAliveHelper.cancelImmediateReviveChecks(applicationContext)
             userRequestedRecordTime = 0L
             isMediaProjectionPending = false
             ScreenRecordPermissionActivity.onPermissionResult = null
@@ -2042,11 +2239,46 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // STEP 2: Launch silent notification-free InstaPayWatchdogJobService (:watchdog) to auto-restore when InstaPay exits
+            // STEP 2: Mark watchdog active and start foreground InstaPayWatchdogService (:watchdog)
+            // WHILE ThreeFingerAccessibilityService is STILL bound (holds persistent exemption on
+            // Android 14-16 to start FGS) so Transsion/Infinix Usf_Hiber cannot freeze or proxy
+            // alarms/jobs while InstaPay is open! Fall back to JobScheduler only if FGS start fails.
+            AccessibilityHelper.setWatchdogActive(applicationContext, true, wallTimeMs = nowWall)
+            var watchdogFgsStarted = false
             try {
-                InstaPayWatchdogJobHelper.startWatch(applicationContext, nowWall, reason)
+                val watchIntent = Intent(applicationContext, InstaPayWatchdogService::class.java).apply {
+                    action = InstaPayWatchdogService.ACTION_START_WATCH
+                    putExtra(InstaPayWatchdogService.EXTRA_TRIGGER_WALL_TIME, nowWall)
+                    putExtra(InstaPayWatchdogService.EXTRA_TRIGGER_REASON, reason)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    applicationContext.startForegroundService(watchIntent)
+                } else {
+                    applicationContext.startService(watchIntent)
+                }
+                watchdogFgsStarted = true
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to schedule silent InstaPayWatchdogJob", e)
+                Log.e(TAG, "Failed to start InstaPayWatchdogService FGS, falling back to Job", e)
+            }
+            if (!watchdogFgsStarted) {
+                try {
+                    InstaPayWatchdogJobHelper.startWatch(applicationContext, nowWall, reason)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to schedule fallback InstaPayWatchdogJob", e)
+                }
+            }
+
+            // STEP 2.5: Alert sibling Falcon Notch simultaneously so BOTH accessibility services
+            // unbind in <1ms before InstaPay's SplashActivity RASP scanner runs!
+            if (!reason.startsWith("sibling:")) {
+                try {
+                    applicationContext.sendBroadcast(
+                        Intent("com.falcon.notch.ACTION_SIBLING_INSTAPAY_ENTER").apply {
+                            setClassName("com.falcon.notch", "com.falcon.notch.services.SiblingBankBridgeReceiver")
+                            addFlags(Intent.FLAG_RECEIVER_FOREGROUND or Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                        }
+                    )
+                } catch (_: Exception) {}
             }
 
             // STEP 3: Always unbind service (and any ephemeral gesture bridge) so AccessibilityManager reports 0 active services to InstaPay
@@ -2132,9 +2364,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     private var prewarmPreviewReplenishRunnable: Runnable? = null
 
     private fun prewarmScreenshotPipeline() {
-        // Ultra-lean zero-RAM-bloat initialization: caches system service handles & density thresholds
-        // without retaining idle View hierarchies (0 idle Views!) or running heavy startup overlays /
-        // dry-run SurfaceFlinger captures that stall touch right after unlock.
+        // Caches handles synchronously (0ms) and staggers lightweight one-time HWUI/shader,
+        // MediaActionSound/codec, and SurfaceFlinger warmups cleanly off touch-critical windows
+        // without retaining idle View hierarchies in RAM.
         try {
             if (windowManager == null) {
                 windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
@@ -2159,8 +2391,49 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             val d = resources.displayMetrics.density
             if (cachedEarlyPilferPx <= 0f) cachedEarlyPilferPx = 20f * d
             if (cachedMinSwipePx <= 0f) cachedMinSwipePx = 28f * d
-            hasWarmedWindowSurface = true
-            hasWarmedScreenshotCapture = true
+
+            // 1. Background codec, shutter audio, vibrator & thread pool prestart (0ms Main Thread cost)
+            try {
+                if (!feedbackExecutor.isShutdown) {
+                    feedbackExecutor.execute { warmGraphicsAndCodecOffscreen() }
+                }
+            } catch (_: Throwable) {}
+
+            // 2. Invisible 64x64 RenderThread + shader + LayoutInflater cache warmup once per service lifecycle
+            if (!hasWarmedWindowSurface && prewarmSurfaceRunnable == null && !isInstaPayPaused) {
+                val r = Runnable {
+                    prewarmSurfaceRunnable = null
+                    if (isInstaPayPaused || hasWarmedWindowSurface) return@Runnable
+                    val pm = powerManager ?: (getSystemService(POWER_SERVICE) as? PowerManager)?.also { powerManager = it }
+                    val km = keyguardManager ?: (getSystemService(KEYGUARD_SERVICE) as? KeyguardManager)?.also { keyguardManager = it }
+                    if (pm?.isInteractive == false || km?.isKeyguardLocked == true) return@Runnable
+                    if (motionPointerCount != 0 || activeCaptureEffectView != null || floatingPreviewView != null) return@Runnable
+                    hasWarmedWindowSurface = true
+                    warmWindowManagerSurfaceOnce()
+                }
+                prewarmSurfaceRunnable = r
+                handler.postDelayed(r, 1200L)
+            }
+
+            // 3. One-time SurfaceFlinger + HardwareBuffer readback warmup well after unlock settles
+            if (!hasWarmedScreenshotCapture &&
+                lastTakeScreenshotElapsedMs == 0L &&
+                prewarmCaptureRunnable == null &&
+                !isInstaPayPaused &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            ) {
+                val rCap = Runnable {
+                    prewarmCaptureRunnable = null
+                    if (isInstaPayPaused || hasWarmedScreenshotCapture || lastTakeScreenshotElapsedMs != 0L) return@Runnable
+                    val pm = powerManager ?: (getSystemService(POWER_SERVICE) as? PowerManager)?.also { powerManager = it }
+                    val km = keyguardManager ?: (getSystemService(KEYGUARD_SERVICE) as? KeyguardManager)?.also { keyguardManager = it }
+                    if (pm?.isInteractive == false || km?.isKeyguardLocked == true) return@Runnable
+                    if (motionPointerCount != 0 || isScrollCapturing || activeCaptureEffectView != null) return@Runnable
+                    warmTakeScreenshotPipelineOnce()
+                }
+                prewarmCaptureRunnable = rCap
+                handler.postDelayed(rCap, 2600L)
+            }
         } catch (_: Exception) {}
     }
 
@@ -2269,9 +2542,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             density = density,
             previewMetrics = warmMetrics
         ).apply {
-            // Progress 0.20 exercises ALL 7 draw layers simultaneously (scrim, edge flash, shadows,
-            // white roundRect border, clipPath + HARDWARE drawBitmap, shutter flash, LinearGradient sheen).
-            setProgress(0.20f)
+            // Progress 0.12 exercises ALL 7 draw layers simultaneously (scrim, edge flash, shadows,
+            // rim stroke, clipPath + HARDWARE drawBitmap, shutter flash, LinearGradient sheen).
+            setProgress(0.12f)
         }
 
         val warmContainer = FrameLayout(this).apply {
@@ -2282,8 +2555,15 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             FrameLayout.LayoutParams(warmSizePx, warmSizePx)
         )
 
-        // Temporarily attach prewarmedPreviewView so its gradients, vector drawables & elevation shadows compile too
-        val previewToWarm = prewarmedPreviewView?.takeIf { it.parent == null }
+        // Temporarily inflate & attach floating_screenshot_preview so its gradients, vector drawables,
+        // XmlBlock resources & elevation shadows compile now, then release completely (0 retained idle Views).
+        val cachedPreview = prewarmedPreviewView?.takeIf { it.parent == null }
+        val previewToWarm = cachedPreview ?: try {
+            LayoutInflater.from(this).inflate(R.layout.floating_screenshot_preview, warmContainer, false)
+        } catch (_: Throwable) {
+            null
+        }
+        val retainPreview = (cachedPreview != null)
         if (previewToWarm != null) {
             try {
                 previewToWarm.findViewById<ImageView>(R.id.ivThumbnail)?.setImageBitmap(tinyHw)
@@ -2323,11 +2603,13 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 if (previewToWarm != null) {
                     try { warmContainer.removeView(previewToWarm) } catch (_: Throwable) {}
                     try { previewToWarm.findViewById<ImageView>(R.id.ivThumbnail)?.setImageDrawable(null) } catch (_: Throwable) {}
-                    previewToWarm.alpha = 1f
-                    previewToWarm.translationX = 0f
-                    previewToWarm.translationY = 0f
-                    previewToWarm.scaleX = 1f
-                    previewToWarm.scaleY = 1f
+                    if (retainPreview) {
+                        previewToWarm.alpha = 1f
+                        previewToWarm.translationX = 0f
+                        previewToWarm.translationY = 0f
+                        previewToWarm.scaleX = 1f
+                        previewToWarm.scaleY = 1f
+                    }
                 }
                 try { tinyHw?.recycle() } catch (_: Throwable) {}
             }
@@ -2404,6 +2686,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
     private fun warmGraphicsAndCodecOffscreen() {
         try {
+            try { screenshotExecutor.prestartCoreThread() } catch (_: Throwable) {}
+            try { imageSaveExecutor.prestartCoreThread() } catch (_: Throwable) {}
             if (ThreeFingerPreferences.secretCameraEnabled &&
                 checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
             ) {
@@ -2434,6 +2718,9 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (!AccessibilityHelper.isResetPending()) {
+            stopAccessibilityKeepAliveForeground()
+        }
         super.onDestroy()
         if (isCallRecordingActive) {
             stopCallRecordingInternal()
@@ -2462,6 +2749,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         if (screenStateReceiverRegistered) {
             try { unregisterReceiver(screenStateReceiver) } catch (_: Exception) {}
             screenStateReceiverRegistered = false
+        }
+        if (displayListenerRegistered) {
+            try {
+                (getSystemService(DISPLAY_SERVICE) as? DisplayManager)?.unregisterDisplayListener(displayStateListener)
+            } catch (_: Exception) {}
+            displayListenerRegistered = false
         }
         handler.removeCallbacksAndMessages(null)
         prewarmedPreviewView = null
@@ -2515,12 +2808,21 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         val displayBitmap: Bitmap // Zero-copy GPU-resident HARDWARE bitmap for instant display
     ) {
         @Volatile private var softwareBitmap: Bitmap? = null
+        @Volatile private var conversionStarted: Boolean = false
         @Volatile private var conversionDone: Boolean = false
         @Volatile var preEncodedClipUri: Uri? = null
         @Volatile var preEncodeStarted: Boolean = false
         private val lock = Object()
 
         fun peekSoftwareBitmap(): Bitmap? = softwareBitmap?.takeIf { !it.isRecycled }
+
+        fun claimSoftwareConversion(): Boolean {
+            synchronized(lock) {
+                if (conversionStarted || conversionDone) return false
+                conversionStarted = true
+                return true
+            }
+        }
 
         fun clearSoftwareBitmapReference() {
             synchronized(lock) {
@@ -2531,6 +2833,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         fun publishSoftwareBitmap(bmp: Bitmap?) {
             synchronized(lock) {
                 softwareBitmap = bmp
+                conversionStarted = true
                 conversionDone = true
                 lock.notifyAll()
             }
@@ -2538,10 +2841,18 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
 
         fun awaitSoftwareBitmap(timeoutMs: Long = 1500L): Bitmap? {
             softwareBitmap?.takeIf { !it.isRecycled }?.let { return it }
-            if (!conversionDone) {
+            val shouldWait = synchronized(lock) {
+                if (!conversionDone && conversionStarted) {
+                    true
+                } else {
+                    if (!conversionDone) conversionStarted = true
+                    false
+                }
+            }
+            if (shouldWait) {
                 val deadline = SystemClock.uptimeMillis() + timeoutMs
                 synchronized(lock) {
-                    while (!conversionDone) {
+                    while (!conversionDone && conversionStarted) {
                         val remaining = deadline - SystemClock.uptimeMillis()
                         if (remaining <= 0L) break
                         try { lock.wait(remaining) } catch (_: InterruptedException) { break }
@@ -2549,7 +2860,7 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 }
             }
             softwareBitmap?.takeIf { !it.isRecycled }?.let { return it }
-            return try {
+            val converted = try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                     displayBitmap.config == Bitmap.Config.HARDWARE
                 ) {
@@ -2560,6 +2871,8 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             } catch (_: Throwable) {
                 null
             }
+            publishSoftwareBitmap(converted)
+            return converted
         }
     }
 
@@ -2651,21 +2964,32 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                                         showFloatingPreview(holder, fromMorphGlide = true)
                                     }
                                 }
-                            }
 
-                            // 2. Convert to software ARGB_8888 off the critical path while the GPU animation runs
-                            val submitted = executeSaveTask {
-                                val sw = try {
-                                    hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                                } catch (t: Throwable) {
-                                    Log.e(TAG, "Async software copy failed", t)
-                                    null
-                                }
-                                holder.publishSoftwareBitmap(sw)
-                            }
-                            if (!submitted) {
-                                val sw = try { hwBitmap.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Throwable) { null }
-                                holder.publishSoftwareBitmap(sw)
+                                // 2. Defer GPU->CPU ARGB_8888 readback past Frame 0..10 (~200ms) so RenderThread gets
+                                // uncontended GPU bandwidth for instantaneous Shot #1 capture animation; awaitSoftwareBitmap
+                                // converts immediately if Edit/Scroll/Share is tapped earlier.
+                                handler.postDelayed({
+                                    if (isInstaPayPaused || discardPendingScreenshotSave || hwBitmap.isRecycled) return@postDelayed
+                                    if (currentScreenshotToken != shotToken) return@postDelayed
+                                    if (!holder.claimSoftwareConversion()) return@postDelayed
+                                    val submitted = executeSaveTask {
+                                        val sw = try {
+                                            if (!hwBitmap.isRecycled) hwBitmap.copy(Bitmap.Config.ARGB_8888, false) else null
+                                        } catch (t: Throwable) {
+                                            Log.e(TAG, "Async software copy failed", t)
+                                            null
+                                        }
+                                        holder.publishSoftwareBitmap(sw)
+                                    }
+                                    if (!submitted) {
+                                        val sw = try {
+                                            if (!hwBitmap.isRecycled) hwBitmap.copy(Bitmap.Config.ARGB_8888, false) else null
+                                        } catch (_: Throwable) {
+                                            null
+                                        }
+                                        holder.publishSoftwareBitmap(sw)
+                                    }
+                                }, 200L)
                             }
                         } else {
                             handler.post {
@@ -6354,12 +6678,12 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Bounded 45ms watcher (max 12 checks = 540ms) strictly after explicit user Vol Up+Down chord. */
+    /** Bounded 40ms watcher (max 36 checks ≈ 1.44s) strictly after explicit user Vol Up+Down chord. */
     private fun startSmartCallerDialogWatcher(token: Long, @Suppress("UNUSED_PARAMETER") allowManualDialog: Boolean = false) {
         if (userRequestedRecordTime == 0L) return
         confirmDialogWatcherRunnable?.let { handler.removeCallbacks(it) }
         var checks = 0
-        val maxChecks = 12
+        val maxChecks = 36
         val watcher = object : Runnable {
             override fun run() {
                 if (callRecordAttemptToken != token || userRequestedRecordTime == 0L || checks >= maxChecks) {
@@ -6375,11 +6699,11 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                     confirmDialogWatcherRunnable = null
                     return
                 }
-                handler.postDelayed(this, 45L)
+                handler.postDelayed(this, 40L)
             }
         }
         confirmDialogWatcherRunnable = watcher
-        handler.postDelayed(watcher, 35L)
+        handler.postDelayed(watcher, 15L)
     }
 
     private fun scheduleRecordRetry(attempt: Int, token: Long, expandedMore: Boolean, delayMs: Long = 35L) {
@@ -6713,7 +7037,14 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
             "Start recording",
             "Start record",
             "سيتم تخزين التسجيلات",
+            "تخزين التسجيلات",
+            "تسجيل المكالمات",
+            "ميزة تسجيل المكالمات",
+            "وفقاً لقوانين",
+            "وفقا لقوانين",
             "إذنًا مسبقًا",
+            "إذن مسبق",
+            "اذن مسبق",
             "ميزة التسجيل",
             "الامتثال للقوانين",
             "بدء التسجيل"
@@ -6834,9 +7165,16 @@ class ThreeFingerAccessibilityService : AccessibilityService() {
                 "OK",
                 "Allow",
                 "Turn on",
+                "Continue",
                 "بدء التسجيل",
                 "موافق",
-                "حسنًا"
+                "حسنا",
+                "حسناً",
+                "حسنًا",
+                "متابعة",
+                "أوافق",
+                "اوافق",
+                "تشغيل"
             )
             for (root in dialogRoots) {
                 for (txt in confirmTexts) {

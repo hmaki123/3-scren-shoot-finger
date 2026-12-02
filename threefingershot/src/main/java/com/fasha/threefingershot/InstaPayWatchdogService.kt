@@ -45,7 +45,8 @@ object InstaPayWatchdogJobHelper {
         val nowWall = System.currentTimeMillis()
         val seenInsta = reason.startsWith("pkg:") ||
             reason.startsWith("poller:") ||
-            reason.startsWith("connect:")
+            reason.startsWith("connect:") ||
+            reason.startsWith("launch:")
         AccessibilityHelper.setWatchdogActive(appCtx, true, wallTimeMs = nowWall)
         try {
             appCtx.getSharedPreferences(InstaPayWatchdogService.PREFS_NAME, Context.MODE_PRIVATE)
@@ -76,9 +77,31 @@ object InstaPayWatchdogJobHelper {
                 builder.setMinimumLatency(minLatencyMs)
                 builder.setOverrideDeadline(minLatencyMs + 1500L)
             } else {
-                builder.setOverrideDeadline(200L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try {
+                        builder.setExpedited(true)
+                    } catch (_: Exception) {
+                        builder.setOverrideDeadline(200L)
+                    }
+                } else {
+                    builder.setOverrideDeadline(200L)
+                }
             }
-            js.schedule(builder.build())
+            try {
+                js.schedule(builder.build())
+            } catch (_: Exception) {
+                val fallback = JobInfo.Builder(
+                    JOB_ID_WATCH,
+                    ComponentName(appCtx, InstaPayWatchdogJobService::class.java)
+                )
+                if (minLatencyMs > 0L) {
+                    fallback.setMinimumLatency(minLatencyMs)
+                    fallback.setOverrideDeadline(minLatencyMs + 1500L)
+                } else {
+                    fallback.setOverrideDeadline(200L)
+                }
+                js.schedule(fallback.build())
+            }
         } catch (e: Exception) {
             Log.w(TAG, "scheduleImmediateJob failed: ${e.message}")
         }
@@ -140,14 +163,19 @@ object InstaPayWatchdogJobHelper {
         } catch (_: Exception) {}
     }
 
-    fun cancelWatch(context: Context) {
+    fun cancelWatchJobOnly(context: Context) {
         val appCtx = context.applicationContext
-        AccessibilityHelper.setWatchdogActive(appCtx, false)
-        cancelHeartbeatAlarm(appCtx)
         try {
             val js = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
             js?.cancel(JOB_ID_WATCH)
         } catch (_: Exception) {}
+    }
+
+    fun cancelWatch(context: Context) {
+        val appCtx = context.applicationContext
+        AccessibilityHelper.setWatchdogActive(appCtx, false)
+        cancelHeartbeatAlarm(appCtx)
+        cancelWatchJobOnly(appCtx)
     }
 }
 
@@ -166,25 +194,44 @@ class WatchdogHeartbeatReceiver : BroadcastReceiver() {
             return
         }
         val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        if (pm != null && !pm.isInteractive) {
-            return
-        }
+        val isInteractive = pm?.isInteractive != false
 
-        // Fast-path: if InstaPay already closed while :watchdog was killed by XOS, restore immediately!
+        // Fast-path: if InstaPay already closed while :watchdog was killed or frozen by XOS,
+        // ALWAYS restore immediately even if the screen is currently OFF!
+        val isSiblingExit = intent?.action == InstaPayWatchdogService.ACTION_SIBLING_INSTAPAY_EXIT
         val watchStart = AccessibilityHelper.getWatchdogStartWallTime(appCtx)
         val elapsed = if (watchStart > 0L) (System.currentTimeMillis() - watchStart).coerceAtLeast(0L) else 60_000L
-        val instaStillOpen = AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx)
-        if (!instaStillOpen && elapsed >= 6_000L && AccessibilityHelper.hasSecureSettingsPermission(appCtx)) {
+        val lookbackMs = (elapsed + 60_000L).coerceIn(10 * 60_000L, 35 * 60_000L)
+        val minElapsedMs = if (isSiblingExit) 1_200L else 6_000L
+        val instaStillOpen = AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx, lookbackMs = lookbackMs)
+        if (!instaStillOpen && elapsed >= minElapsedMs && AccessibilityHelper.hasSecureSettingsPermission(appCtx)) {
             val pending = goAsync()
-            Log.w("InstaPayWatchdog", "Heartbeat detected InstaPay already closed -> restoring silently NOW")
+            val wl = try {
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Fasha:HeartbeatRestore")?.apply {
+                    setReferenceCounted(false)
+                    acquire(6_000L)
+                }
+            } catch (_: Exception) { null }
+            Log.w("InstaPayWatchdog", "Watchdog receiver detected InstaPay exited (sibling=$isSiblingExit) -> restoring NOW")
             InstaPayWatchdogJobHelper.cancelWatch(appCtx)
+            try { appCtx.stopService(Intent(appCtx, InstaPayWatchdogService::class.java)) } catch (_: Exception) {}
+            try {
+                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(7701)
+            } catch (_: Exception) {}
+            ServiceKeepAliveHelper.scheduleImmediateReviveCheck(appCtx, delayMs = 3500L)
             try {
                 AccessibilityHelper.forceResetAndEnable(appCtx, ignoreInstaPayCheck = true) {
+                    try { if (wl?.isHeld == true) wl.release() } catch (_: Exception) {}
                     try { pending.finish() } catch (_: Exception) {}
                 }
             } catch (_: Exception) {
+                try { if (wl?.isHeld == true) wl.release() } catch (_: Exception) {}
                 try { pending.finish() } catch (_: Exception) {}
             }
+            return
+        }
+        if (!isInteractive) {
             return
         }
 
@@ -249,17 +296,19 @@ class InstaPayWatchdogJobService : JobService() {
                 return
             }
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (pm != null && !pm.isInteractive) {
-                return
-            }
+            val isInteractive = pm?.isInteractive != false
             if (!AccessibilityHelper.hasUsageStatsPermission(appCtx)) {
-                pollerHandler?.postDelayed(this, 10_000L)
+                if (isInteractive) pollerHandler?.postDelayed(this, 10_000L)
                 return
             }
-            val instaActive = AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx)
+            val lookbackMs = (elapsed + 60_000L).coerceIn(10 * 60_000L, 35 * 60_000L)
+            val instaActive = AccessibilityHelper.isInstaPayRecentlyInForeground(appCtx, lookbackMs = lookbackMs)
             if (!instaActive && elapsed >= 1500L) {
                 Log.w(TAG, "InstaPay exited -> restoring ThreeFingerAccessibilityService silently!")
                 mainHandler.post { performSilentRestore() }
+                return
+            }
+            if (!isInteractive) {
                 return
             }
             pollerHandler?.postDelayed(this, POLL_INTERVAL_MS)
@@ -327,6 +376,7 @@ class InstaPayWatchdogJobService : JobService() {
         }
 
         val restoreStartWall = System.currentTimeMillis()
+        AccessibilityHelper.recordResetAttempt(appCtx, restoreStartWall)
         AccessibilityHelper.wakeMainProcess(appCtx)
         if (AccessibilityHelper.isServiceInSecureSettings(appCtx) &&
             !AccessibilityHelper.isServiceBound(appCtx)
@@ -348,13 +398,24 @@ class InstaPayWatchdogJobService : JobService() {
         val verifier = object : Runnable {
             override fun run() {
                 tick++
-                if (AccessibilityHelper.getServiceConnectedMarkerTime(appCtx) >= restoreStartWall) {
+                val markerConfirmed = AccessibilityHelper.getServiceConnectedMarkerTime(appCtx) >= restoreStartWall
+                if (markerConfirmed && AccessibilityHelper.isServiceInSecureSettings(appCtx)) {
                     Log.w(TAG, "Silent restore confirmed LIVE!")
                     finishCleanly(reschedule = false)
                     return
                 }
-                if (tick >= 40) {
+                if (tick >= 4 &&
+                    !AccessibilityHelper.isResetPending() &&
+                    !AccessibilityHelper.isServiceInSecureSettings(appCtx)
+                ) {
+                    Log.w(TAG, "Silent restore: sibling overwrite detected at tick=$tick -> re-enabling Settings.Secure")
+                    AccessibilityHelper.wakeMainProcess(appCtx)
                     AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
+                }
+                if (tick >= 40) {
+                    AccessibilityHelper.wakeMainProcess(appCtx)
+                    AccessibilityHelper.setServiceEnabled(appCtx, true, openSettingsFallback = false)
+                    ServiceKeepAliveHelper.scheduleImmediateReviveCheck(appCtx, delayMs = 3000L)
                     finishCleanly(reschedule = false)
                     return
                 }
@@ -436,6 +497,7 @@ class InstaPayWatchdogService : Service() {
         const val ACTION_FORCE_RESTORE = "com.fasha.threefingershot.ACTION_FORCE_RESTORE"
         const val ACTION_CANCEL_WATCH = "com.fasha.threefingershot.ACTION_CANCEL_WATCH"
         const val ACTION_HEARTBEAT_TICK = "com.fasha.threefingershot.WATCHDOG_HEARTBEAT_TICK"
+        const val ACTION_SIBLING_INSTAPAY_EXIT = "com.fasha.threefingershot.ACTION_SIBLING_INSTAPAY_EXIT"
         const val EXTRA_TRIGGER_WALL_TIME = "extra_trigger_wall_time"
         const val EXTRA_TRIGGER_REASON = "extra_trigger_reason"
 
@@ -474,22 +536,28 @@ class InstaPayWatchdogService : Service() {
                 return
             }
 
-            // Pause polling completely while screen is OFF to save CPU & battery;
-            // watchdogReceiver wakes checkRunnable immediately on ACTION_SCREEN_ON / ACTION_USER_PRESENT.
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (pm != null && !pm.isInteractive) {
-                return
-            }
+            val isInteractive = pm?.isInteractive != false
 
             if (!AccessibilityHelper.hasUsageStatsPermission(this@InstaPayWatchdogService)) {
                 // Without Usage Access we cannot poll exit events; wait for manual notification tap or safety cap
-                pollerHandler?.postDelayed(this, 10_000L)
+                if (isInteractive) {
+                    pollerHandler?.postDelayed(this, 10_000L)
+                }
                 return
             }
 
+            // Always check whether InstaPay already exited/crashed BEFORE pausing for screen-off
+            // so a sticky/OEM-kill restart while screen is sleeping restores immediately.
             if (!isInstaPayStillActive()) {
                 Log.w(TAG, "InstaPay exited! Restoring 3-Finger Shot NOW...")
                 mainHandler.post { restoreAccessibilityService() }
+                return
+            }
+
+            // Pause polling completely while screen is OFF to save CPU & battery when InstaPay is genuinely active;
+            // watchdogReceiver wakes checkRunnable immediately on ACTION_SCREEN_ON / ACTION_USER_PRESENT.
+            if (!isInteractive) {
                 return
             }
 
@@ -572,26 +640,47 @@ class InstaPayWatchdogService : Service() {
             // Fresh watch session initiated right as InstaPay opened
             mainHandler.removeCallbacksAndMessages(null)
             ensurePoller().removeCallbacksAndMessages(null)
+            InstaPayWatchdogJobHelper.cancelWatchJobOnly(this)
             isRestoring = false
             isCleaningUp = false
 
             serviceStartElapsedMs = nowElapsed
             triggerWallTime = intent.getLongExtra(EXTRA_TRIGGER_WALL_TIME, nowWall)
             val reason = intent.getStringExtra(EXTRA_TRIGGER_REASON) ?: "start"
-            // Include "connect:" so services paused from onServiceConnected never hit the 5s false-alarm restore loop!
+            // Include "connect:" and "launch:" so services paused cleanly never hit the 5s false-alarm restore loop!
             hasSeenInstaPayActive = reason.startsWith("pkg:") ||
                 reason.startsWith("poller:") ||
-                reason.startsWith("connect:")
+                reason.startsWith("connect:") ||
+                reason.startsWith("launch:")
             persistedSeenInstaActive = hasSeenInstaPayActive
 
-            AccessibilityHelper.setWatchdogActive(this, true)
+            AccessibilityHelper.setWatchdogActive(this, true, wallTimeMs = nowWall)
             prefs.edit()
                 .putLong(KEY_TRIGGER_WALL_TIME, triggerWallTime)
                 .putLong(KEY_START_WALL_TIME, nowWall)
                 .putBoolean(KEY_SEEN_INSTA_ACTIVE, hasSeenInstaPayActive)
                 .apply()
 
-            // Schedule lightweight AlarmManager heartbeat without waking the Audio HAL
+            // Re-verify Settings.Secure twice so concurrent sibling BankGuard writes can never re-add us!
+            val enforceStripped = Runnable {
+                if (!isRestoring && !isCleaningUp &&
+                    AccessibilityHelper.isWatchdogActive(this) &&
+                    AccessibilityHelper.isServiceInSecureSettings(this)
+                ) {
+                    Log.w(TAG, "Sibling Settings.Secure race detected while InstaPay active -> re-stripping!")
+                    AccessibilityHelper.setServiceEnabled(this, false, openSettingsFallback = false)
+                    try {
+                        sendBroadcast(
+                            Intent(AccessibilityHelper.ACTION_DISABLE_SERVICE_SELF).apply { setPackage(packageName) },
+                            AccessibilityHelper.PERMISSION_INTERNAL_CONTROL
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
+            mainHandler.postDelayed(enforceStripped, 80L)
+            mainHandler.postDelayed(enforceStripped, 260L)
+
+            // Schedule lightweight AlarmManager heartbeat as safety net
             if (hasUsage) {
                 scheduleNextHeartbeat()
             }
@@ -715,13 +804,17 @@ class InstaPayWatchdogService : Service() {
                 getString(R.string.notif_watchdog_active_manual)
             }
 
-            val notification = notifBuilder
+            notifBuilder
                 .setSmallIcon(R.drawable.ic_tile_screenshot)
                 .setContentTitle(getString(R.string.app_name))
                 .setContentText(text)
                 .setContentIntent(restorePi)
                 .setOngoing(true)
-                .build()
+                .setOnlyAlertOnce(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                notifBuilder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
+            val notification = notifBuilder.build()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
@@ -842,8 +935,12 @@ class InstaPayWatchdogService : Service() {
             if (isRestoring || isCleaningUp) return
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    pollerHandler?.removeCallbacks(checkRunnable)
                     cancelHeartbeat()
+                    val poller = ensurePoller()
+                    poller.removeCallbacks(checkRunnable)
+                    // Run one final check on screen-off in case InstaPay crashed right as the screen locked;
+                    // if InstaPay is still open, checkRunnable stops without re-posting while !isInteractive.
+                    poller.post(checkRunnable)
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     scheduleNextHeartbeat()
@@ -1016,6 +1113,9 @@ class InstaPayWatchdogService : Service() {
                         }
                     } else if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
                         activeOverlayActivities.clear()
+                        // If InstaPay crashed (e.g. SplashActivity OOM without ACTIVITY_STOPPED), switching
+                        // to another real app or Launcher invalidates stale activeInstaCounts!
+                        activeInstaCounts.clear()
                         if (ts > triggerWallTime && ts >= latestOtherAppResumedTime) {
                             latestOtherAppPkg = pkg
                             latestOtherAppResumedTime = ts
@@ -1036,7 +1136,7 @@ class InstaPayWatchdogService : Service() {
                 latestOtherAppPkg != null &&
                 latestOtherAppResumedTime > latestInstaResumedTime &&
                 latestOtherAppResumedTime >= latestOverlayResumedTime &&
-                (activeInstaCounts.isEmpty() || latestInstaStoppedTime >= latestOtherAppResumedTime - 1500L) &&
+                (activeInstaCounts.isEmpty() || latestInstaStoppedTime >= latestOtherAppResumedTime - 1500L || (now - latestOtherAppResumedTime) >= 750L) &&
                 (now - latestOtherAppResumedTime) >= 350L &&
                 elapsedSinceStart >= 900L
             ) {
@@ -1054,6 +1154,20 @@ class InstaPayWatchdogService : Service() {
                 (now - latestOverlayResumedTime) < 45_000L
             if (isOverlayCurrentlyUp) {
                 return true
+            }
+
+            // If the bounded 90s scan missed earlier launch/exit events (for example after an OEM freezer + kill > 90s),
+            // verify against the full session lookback before assuming InstaPay is still in the foreground.
+            if (hasSeenInstaPayActive &&
+                latestInstaResumedTime == 0L &&
+                latestOtherAppPkg == null &&
+                elapsedSinceStart >= 1500L
+            ) {
+                val fullLookbackMs = (now - triggerWallTime + 60_000L).coerceIn(10 * 60_000L, 35 * 60_000L)
+                if (!AccessibilityHelper.isInstaPayRecentlyInForeground(this, lookbackMs = fullLookbackMs)) {
+                    Log.w(TAG, "Full-session UsageEvents fallback confirmed InstaPay exited -> restoring!")
+                    return false
+                }
             }
 
             if (!isScreenUnlocked) {
@@ -1123,6 +1237,7 @@ class InstaPayWatchdogService : Service() {
 
         Log.w(TAG, "Restoring ThreeFingerAccessibilityService now...")
         val restoreStartWall = System.currentTimeMillis()
+        AccessibilityHelper.recordResetAttempt(applicationContext, restoreStartWall)
         AccessibilityHelper.wakeMainProcess(applicationContext)
 
         if (AccessibilityHelper.isServiceInSecureSettings(applicationContext) &&
@@ -1145,16 +1260,29 @@ class InstaPayWatchdogService : Service() {
         val verifyBindRunnable = object : Runnable {
             override fun run() {
                 pollTick++
-                val confirmedLive = AccessibilityHelper.getServiceConnectedMarkerTime(applicationContext) >= restoreStartWall
+                val confirmedLive =
+                    AccessibilityHelper.getServiceConnectedMarkerTime(applicationContext) >= restoreStartWall &&
+                        AccessibilityHelper.isServiceInSecureSettings(applicationContext)
                 if (confirmedLive) {
                     Log.w(TAG, "ThreeFingerAccessibilityService confirmed LIVE in :main!")
                     cleanupAndStop()
                     return
                 }
 
-                if (pollTick >= 40) {
-                    Log.e(TAG, "Restore bind verification timed out after 10s; leaving enabled in Settings.Secure")
+                if (pollTick >= 4 &&
+                    !AccessibilityHelper.isResetPending() &&
+                    !AccessibilityHelper.isServiceInSecureSettings(applicationContext)
+                ) {
+                    Log.w(TAG, "Restore Settings.Secure overwrite detected at tick=$pollTick -> re-enabling!")
+                    AccessibilityHelper.wakeMainProcess(applicationContext)
                     AccessibilityHelper.setServiceEnabled(applicationContext, true, openSettingsFallback = false)
+                }
+
+                if (pollTick >= 40) {
+                    Log.e(TAG, "Restore bind verification timed out after 10s; scheduling follow-up check")
+                    AccessibilityHelper.wakeMainProcess(applicationContext)
+                    AccessibilityHelper.setServiceEnabled(applicationContext, true, openSettingsFallback = false)
+                    ServiceKeepAliveHelper.scheduleImmediateReviveCheck(applicationContext, delayMs = 3000L)
                     cleanupAndStop()
                     return
                 }
@@ -1210,6 +1338,7 @@ class InstaPayWatchdogService : Service() {
             !AccessibilityHelper.isUserManuallyDisabled(this)
         releaseLocalResources()
         if (stillWatching) {
+            InstaPayWatchdogJobHelper.scheduleImmediateJob(this, minLatencyMs = 1500L)
             scheduleNextHeartbeat()
         } else {
             cancelHeartbeat()

@@ -141,7 +141,7 @@ class ScreenTranslationEngine(private val context: Context) {
         for (b in blocks) {
             val core = b.translatableCore
             val cached = cache[core]
-            if (cached != null) {
+            if (cached != null && isValidTranslation(core, cached)) {
                 resolved[b.id] = attachAffixes(b.leadingPrefix, restoreTrailingPunctuation(core, cached), b.trailingSuffix)
             } else {
                 pending.add(b)
@@ -165,7 +165,18 @@ class ScreenTranslationEngine(private val context: Context) {
                         resolved[b.id] = attachAffixes(b.leadingPrefix, restoreTrailingPunctuation(b.translatableCore, tr), b.trailingSuffix)
                     }
                 }
-                val stillMissing = pending.filter { !resolved.containsKey(it.id) }
+                var stillMissing = pending.filter { !resolved.containsKey(it.id) }
+                if (stillMissing.isNotEmpty()) {
+                    // Explicitly retry any blocks dropped by batch delimiter splitting via direct single POSTs ("en" + "auto")
+                    val directRetry = retryMissingBlocksIndividuallyOnline(stillMissing)
+                    for (b in stillMissing) {
+                        val tr = directRetry[b.id]
+                        if (!tr.isNullOrBlank()) {
+                            resolved[b.id] = attachAffixes(b.leadingPrefix, restoreTrailingPunctuation(b.translatableCore, tr), b.trailingSuffix)
+                        }
+                    }
+                    stillMissing = pending.filter { !resolved.containsKey(it.id) }
+                }
                 if (stillMissing.isEmpty()) {
                     return BatchTranslationResult(resolved, TranslationEngineMode.ONLINE)
                 }
@@ -177,7 +188,7 @@ class ScreenTranslationEngine(private val context: Context) {
                     }
                 }
                 return BatchTranslationResult(resolved, TranslationEngineMode.ONLINE)
-            } else {
+            } else if (!isNetworkConnected()) {
                 lastNetworkFailureMs = System.currentTimeMillis()
             }
         }
@@ -251,6 +262,45 @@ class ScreenTranslationEngine(private val context: Context) {
 
     internal fun normalizeBeforeTranslate(raw: String): String = Companion.normalizeBeforeTranslate(raw)
 
+    private suspend fun retryMissingBlocksIndividuallyOnline(missing: List<OcrTextBlock>): Map<Int, String> =
+        withContext(Dispatchers.IO) {
+            val out = LinkedHashMap<Int, String>(missing.size)
+            val sem = Semaphore(6)
+            coroutineScope {
+                missing.map { b ->
+                    async {
+                        sem.withPermit {
+                            val lang = detectOptimalSourceLang(listOf(b))
+                            val tr = translateSingleBlockOnline(b, lang)
+                            if (!tr.isNullOrBlank() && isValidTranslation(b.translatableCore, tr)) b to tr else null
+                        }
+                    }
+                }.awaitAll().forEach { pair ->
+                    if (pair != null) {
+                        cache[pair.first.translatableCore] = pair.second
+                        out[pair.first.id] = pair.second
+                    }
+                }
+            }
+            out
+        }
+
+    private suspend fun requestValidatedOnline(raw: String, normalized: String, sourceLang: String): String? {
+        val gtx = requestGoogleTranslatePost(normalized, sourceLang)
+        if (!gtx.isNullOrBlank() && isValidTranslation(raw, gtx) && !hasPartialUntranslatedEnglish(raw, gtx)) {
+            return gtx
+        }
+        val c5 = requestClients5Post(normalized, sourceLang)
+        if (!c5.isNullOrBlank() && isValidTranslation(raw, c5) && !hasPartialUntranslatedEnglish(raw, c5)) {
+            return c5
+        }
+        return when {
+            !gtx.isNullOrBlank() && isValidTranslation(raw, gtx) -> gtx
+            !c5.isNullOrBlank() && isValidTranslation(raw, c5) -> c5
+            else -> null
+        }
+    }
+
     private suspend fun translateSingleBlockOnline(b: OcrTextBlock, sourceLang: String): String? {
         val raw = b.translatableCore
         // If mixed Arabic + Latin appeared in the same block (e.g. repaired via Accessibility hint),
@@ -259,23 +309,27 @@ class ScreenTranslationEngine(private val context: Context) {
             return translateMixedArabicLatinOnline(raw, sourceLang)
         }
         val normalized = normalizeBeforeTranslate(raw)
-        val first = requestGoogleTranslateOnline(normalized, sourceLang)
-        if (!first.isNullOrBlank() && isValidTranslation(raw, first)) {
+        val first = requestValidatedOnline(raw, normalized, sourceLang)
+        if (!first.isNullOrBlank() && !hasPartialUntranslatedEnglish(raw, first)) {
             return first
         }
-        // If explicit sl=en returned an untranslated foreign sentence (e.g. Spanish/French without accents), retry with sl=auto
-        if (sourceLang != "auto") {
-            val autoRetry = requestGoogleTranslateOnline(normalized, "auto")
-            if (!autoRetry.isNullOrBlank() && isValidTranslation(raw, autoRetry)) {
-                return autoRetry
+        val altLang = if (sourceLang == "en") "auto" else "en"
+        val altRetry = requestValidatedOnline(raw, normalized, altLang)
+        if (!altRetry.isNullOrBlank()) {
+            if (!hasPartialUntranslatedEnglish(raw, altRetry)) return altRetry
+            if (first.isNullOrBlank() ||
+                countUntranslatedEnglishWords(raw, altRetry) < countUntranslatedEnglishWords(raw, first)
+            ) {
+                return altRetry
             }
         }
-        return first?.takeIf { isValidTranslation(raw, it) }
+        return first
     }
 
     private suspend fun translateMixedArabicLatinOnline(raw: String, sourceLang: String): String? {
         val segments = splitMixedArabicAndLatinRuns(raw)
         if (segments.none { !it.second && it.first.any { c -> c.isLetter() } }) return raw
+        val altLang = if (sourceLang == "en") "auto" else "en"
         val out = StringBuilder(raw.length + 16)
         for ((part, isArabicRun) in segments) {
             if (isArabicRun || part.none { it in 'A'..'Z' || it in 'a'..'z' }) {
@@ -287,8 +341,9 @@ class ScreenTranslationEngine(private val context: Context) {
                 if (core.isEmpty()) {
                     out.append(part)
                 } else {
-                    val tr = requestGoogleTranslateOnline(normalizeBeforeTranslate(core), sourceLang)
-                        ?.takeIf { isValidTranslation(core, it) }
+                    val norm = normalizeBeforeTranslate(core)
+                    val tr = requestValidatedOnline(core, norm, sourceLang)
+                        ?: requestValidatedOnline(core, norm, altLang)
                         ?: core
                     out.append(leadWs).append(restoreTrailingPunctuation(core, tr)).append(trailWs)
                 }
@@ -328,10 +383,10 @@ class ScreenTranslationEngine(private val context: Context) {
                     for (i in chunk.indices) {
                         val b = chunk[i]
                         val tr = parts[i]
-                        if (isValidTranslation(b.translatableCore, tr)) {
+                        if (isValidTranslation(b.translatableCore, tr) && !hasPartialUntranslatedEnglish(b.translatableCore, tr)) {
                             cache[b.translatableCore] = tr
                             map[b.id] = tr
-                        } else if (sourceLang != "auto") {
+                        } else {
                             retryNeeded.add(b)
                         }
                     }
@@ -339,8 +394,9 @@ class ScreenTranslationEngine(private val context: Context) {
                         coroutineScope {
                             retryNeeded.map { b ->
                                 async {
-                                    val tr = translateSingleBlockOnline(b, "auto")
-                                    if (!tr.isNullOrBlank()) b to tr else null
+                                    val alt = if (sourceLang == "en") "auto" else "en"
+                                    val tr = translateSingleBlockOnline(b, alt)
+                                    if (!tr.isNullOrBlank() && isValidTranslation(b.translatableCore, tr)) b to tr else null
                                 }
                             }.awaitAll().forEach { pair ->
                                 if (pair != null) {
@@ -754,17 +810,79 @@ class ScreenTranslationEngine(private val context: Context) {
                     }
                 }
             }
-            return if (asciiLatin >= 8 && accentedOrOther == 0) "en" else "auto"
+            return if (asciiLatin >= 2 && accentedOrOther == 0) "en" else "auto"
+        }
+
+        private val PRESERVED_LATIN_BRANDS = setOf(
+            "whatsapp", "youtube", "facebook", "instagram", "tiktok", "snapchat", "telegram",
+            "iphone", "ipad", "ipod", "ios", "macos", "android", "google", "chrome", "gmail",
+            "wi-fi", "wifi", "bluetooth", "instapay", "vodafone", "etisalat", "orange", "uber",
+            "indriver", "amazon", "noon", "netflix", "spotify", "visa", "mastercard", "paypal",
+            "samsung", "infinix", "xiaomi", "apple", "oppo", "realme", "paymob", "fawry",
+            "valu", "fasha", "github", "gitlab", "chatgpt", "openai", "gemini", "claude",
+            "smartcaller", "esim", "volte", "adguard", "linkedin", "onedrive"
+        )
+        private val LATIN_WORD_TOKEN_REGEX = Regex("""\b[A-Za-z][A-Za-z0-9\-']{2,}\b""")
+
+        private val PRESERVED_ACRONYMS = setOf(
+            "USB", "PDF", "SMS", "MMS", "OTP", "VPN", "GPS", "NFC", "SIM", "PUK",
+            "CPU", "GPU", "RAM", "ROM", "APK", "URL", "URI", "API", "SDK", "HTML",
+            "HTTP", "HTTPS", "SSL", "TLS", "DNS", "IP", "MAC", "SOS", "ATM", "QR",
+            "LED", "LCD", "OLED", "AMOLED", "HD", "FHD", "UHD", "4K", "8K",
+            "3G", "4G", "5G", "LTE", "KB", "MB", "GB", "TB", "MS", "FPS",
+            "HZ", "MHZ", "GHZ", "MAH", "VOLTE", "WIFI", "ESIM", "FAQ", "ID",
+            "AI", "UI", "UX", "VIP", "CV", "CEO", "PIN"
+        )
+
+        private fun isAllowedPreservedLatinToken(token: String): Boolean {
+            val core = token.trim('.', ',', '!', '?', ':', ';', '\'', '"', '(', ')', '[', ']', '{', '}', '/', '&', '%', '+', '-', ' ')
+            if (core.isEmpty()) return true
+            val lower = core.lowercase()
+            if (lower in PRESERVED_LATIN_BRANDS) return true
+            val upper = core.uppercase()
+            if (upper in PRESERVED_ACRONYMS) return true
+            val letters = core.filter { it in 'A'..'Z' || it in 'a'..'z' }
+            // Mixed uppercase+digit technical codes like X6840B, HDR10, USB3 (must include >=1 digit so all-caps English words like "OK"/"SAVE" always translate!)
+            if (letters.length in 1..5 && core.any { it.isDigit() } && core.all { it in 'A'..'Z' || it in '0'..'9' }) return true
+            // Internal camelCase proper nouns/brands (e.g. "WhatsApp", "iPhone", "eSIM", "YouTube", "PayPal")
+            if (!core.contains(' ') && letters.length >= 4) {
+                val hasInternalCap = core.drop(1).any { it in 'A'..'Z' } && core.any { it in 'a'..'z' }
+                if (hasInternalCap) return true
+            }
+            return false
+        }
+
+        internal fun hasPartialUntranslatedEnglish(original: String, translated: String): Boolean =
+            countUntranslatedEnglishWords(original, translated) > 0
+
+        internal fun countUntranslatedEnglishWords(original: String, translated: String): Int {
+            val trMatches = LATIN_WORD_TOKEN_REGEX.findAll(translated).map { it.value }.toList()
+            if (trMatches.isEmpty()) return 0
+            val origLowerSet = LATIN_WORD_TOKEN_REGEX.findAll(original).map { it.value.lowercase() }.toHashSet()
+            var untranslatedCount = 0
+            for (tok in trMatches) {
+                if (tok.length >= 4 && !isAllowedPreservedLatinToken(tok) && tok.lowercase() in origLowerSet) {
+                    untranslatedCount++
+                }
+            }
+            return untranslatedCount
         }
 
         internal fun isValidTranslation(original: String, translated: String): Boolean {
             val tr = translated.trim()
             if (tr.isEmpty()) return false
             val hasArabic = tr.any { it in '\u0600'..'\u06FF' || it in '\u0750'..'\u077F' }
-            if (!hasArabic && original.trim().length >= 12 && tr.equals(original.trim(), ignoreCase = true)) {
-                return false
-            }
-            return true
+            if (hasArabic) return true
+
+            val orig = original.trim()
+            if (orig.none { it.isLetter() }) return true
+            if (isAllowedPreservedLatinToken(orig)) return true
+
+            // No Arabic script at all in target=ar translation of translatable non-brand text
+            // (e.g. "Settings" -> "Settings", "Home" -> "Home", "Save" -> "Save") is invalid!
+            val trHasLatin = tr.any { it in 'A'..'Z' || it in 'a'..'z' || it.isLetter() }
+            if (trHasLatin) return false
+            return !tr.equals(orig, ignoreCase = true)
         }
 
         internal fun normalizeBeforeTranslate(raw: String): String {

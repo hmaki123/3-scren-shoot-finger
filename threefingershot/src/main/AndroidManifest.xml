@@ -43,6 +43,10 @@
             <data android:mimeType="image/*" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="video/*" />
+        </intent>
+        <intent>
             <action android:name="com.cyin.himgr.applicationmanager.view.activities.AUTO_START_ACTIVITY" />
         </intent>
         <package android:name="com.gallery20" />
@@ -51,6 +55,8 @@
         <package android:name="com.transsion.phonemaster" />
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
+        <package android:name="com.falcon.notch" />
+        <package android:name="com.egyptianbanks.instapay" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -148,6 +154,18 @@
                 android:value="Continuous 3-finger screenshot, scrolling capture, and volume-key gesture accessibility service" />
         </service>
 
+        <!-- Silent specialUse FGS in :main to keep oom_adj=200 (prcp) and prevent XOS Usf_Hiber freeze & RAM kills -->
+        <service
+            android:name=".ThreeFingerKeepAliveService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Persistent 3-finger screenshot and gesture accessibility keep-alive guardian" />
+        </service>
+
         <!-- Ephemeral on-demand gesture bridge (enabled ONLY during Scroll Screenshot / Smart Lens scroll for 0-lag idle touch) -->
         <service
             android:name=".GestureBridgeAccessibilityService"
@@ -191,14 +209,15 @@
                 android:value="Safe accessibility guardian for banking applications" />
         </service>
 
-        <!-- Manifest-registered Watchdog Heartbeat Receiver so AlarmManager can revive :watchdog even if killed by OOM -->
+        <!-- Manifest-registered Watchdog Heartbeat Receiver so AlarmManager & sibling BankGuard wake :watchdog -->
         <receiver
             android:name=".WatchdogHeartbeatReceiver"
             android:process=":watchdog"
             android:enabled="true"
-            android:exported="false">
+            android:exported="true">
             <intent-filter>
                 <action android:name="com.fasha.threefingershot.WATCHDOG_HEARTBEAT_TICK" />
+                <action android:name="com.fasha.threefingershot.ACTION_SIBLING_INSTAPAY_EXIT" />
             </intent-filter>
         </receiver>
 
@@ -207,9 +226,10 @@
             android:name=".ServiceKeepAliveReceiver"
             android:process=":watchdog"
             android:enabled="true"
-            android:exported="false">
+            android:exported="true">
             <intent-filter>
                 <action android:name="com.fasha.threefingershot.ACTION_SERVICE_REVIVE_CHECK" />
+                <action android:name="com.fasha.threefingershot.ACTION_SIBLING_INSTAPAY_ENTER" />
             </intent-filter>
         </receiver>
 

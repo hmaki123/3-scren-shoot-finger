@@ -40,14 +40,19 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /**
@@ -145,6 +150,28 @@ class MainActivity : AppCompatActivity() {
     private var promptedUsageThisSession = false
     private var usageDialog: AlertDialog? = null
     private var adbDialog: AlertDialog? = null
+    private var privateVideosDialog: AlertDialog? = null
+
+    private val pickSecretFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                contentResolver.takePersistableUriPermission(uri, flags)
+                val label = SecretVideoStorage.extractFriendlyFolderLabel(uri)
+                ThreeFingerPreferences.setSecretCameraCustomFolder(this, uri.toString(), label)
+                Toast.makeText(
+                    this,
+                    uiCtx.getString(R.string.toast_secret_folder_set, label),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } catch (_: Throwable) {
+                Toast.makeText(this, tr(R.string.toast_secret_folder_failed), Toast.LENGTH_SHORT).show()
+            }
+        }
+        updateControlsUi()
+    }
 
     // Cached system-bar + cutout insets so in-place language/theme rebuilds NEVER jump under the status bar!
     private var lastInsetLeft: Int = 0
@@ -162,6 +189,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var volumeSwitch: PremiumSwitchView
     private lateinit var secretCamSwitch: PremiumSwitchView
     private lateinit var secretVibBar: SegmentedLevelBar
+    private lateinit var secretSaveModeBar: SegmentedLevelBar
+    private lateinit var secretSaveStatusTv: TextView
+    private lateinit var btnChooseSecretFolder: TextView
+    private lateinit var btnViewPrivateVideos: TextView
     private lateinit var shutterSoundSwitch: PremiumSwitchView
     private lateinit var previewDurationBar: SegmentedLevelBar
 
@@ -291,6 +322,8 @@ class MainActivity : AppCompatActivity() {
         usageDialog = null
         adbDialog?.dismiss()
         adbDialog = null
+        privateVideosDialog?.dismiss()
+        privateVideosDialog = null
         uiHandler.removeCallbacksAndMessages(null)
     }
 
@@ -646,6 +679,9 @@ class MainActivity : AppCompatActivity() {
             ) { checked ->
                 buzzLight()
                 ThreeFingerPreferences.setSecretCameraEnabled(this, checked)
+                if (checked && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    requestRuntimePermissions()
+                }
             }
         )
 
@@ -666,6 +702,101 @@ class MainActivity : AppCompatActivity() {
             }
         }
         wrapper.addView(secretVibBar)
+
+        wrapper.addView(makeRowDivider())
+
+        wrapper.addView(makeSubLabel(tr(R.string.ctrl_secret_save_title)))
+        wrapper.addView(makeSubHint(tr(R.string.ctrl_secret_save_desc)))
+        secretSaveModeBar = SegmentedLevelBar(
+            this,
+            listOf(
+                tr(R.string.badge_save_private),
+                tr(R.string.badge_save_custom),
+                tr(R.string.badge_save_gallery)
+            )
+        ) { idx ->
+            buzzLight()
+            when (idx) {
+                0 -> {
+                    ThreeFingerPreferences.setSecretCameraSaveMode(this, ThreeFingerPreferences.SAVE_MODE_PRIVATE)
+                    updateSecretSaveLocationUi()
+                }
+                1 -> {
+                    val savedUri = ThreeFingerPreferences.secretCameraTreeUri
+                    if (savedUri.isNotBlank() && SecretVideoStorage.hasPersistedTreePermission(this, savedUri)) {
+                        ThreeFingerPreferences.setSecretCameraSaveMode(this, ThreeFingerPreferences.SAVE_MODE_CUSTOM)
+                        updateSecretSaveLocationUi()
+                    } else {
+                        launchSecretFolderPicker()
+                    }
+                }
+                else -> {
+                    ThreeFingerPreferences.setSecretCameraSaveMode(this, ThreeFingerPreferences.SAVE_MODE_GALLERY)
+                    updateSecretSaveLocationUi()
+                }
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply {
+                topMargin = dp(10)
+            }
+        }
+        wrapper.addView(secretSaveModeBar)
+
+        secretSaveStatusTv = TextView(this).apply {
+            textSize = 12f
+            typeface = tfMedium
+            setTextColor(pal.textSecondary)
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            setPadding(0, dp(8), 0, 0)
+            includeFontPadding = false
+        }
+        wrapper.addView(secretSaveStatusTv)
+
+        val saveActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        btnChooseSecretFolder = TextView(this).apply {
+            textSize = 12.2f
+            typeface = tfBold
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(pal.textPrimary)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = makeOutlinedRipple(pal.borderSubtle, dp(10).toFloat(), dp(1.1f))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener {
+                buzzLight()
+                launchSecretFolderPicker()
+            }
+        }
+        btnViewPrivateVideos = TextView(this).apply {
+            textSize = 12.2f
+            typeface = tfBold
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(pal.textPrimary)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = makeOutlinedRipple(pal.border, dp(10).toFloat(), dp(1.1f))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                buzzLight()
+                showPrivateVideosDialog()
+            }
+        }
+        saveActionsRow.addView(btnChooseSecretFolder)
+        saveActionsRow.addView(btnViewPrivateVideos)
+        wrapper.addView(saveActionsRow)
 
         wrapper.addView(makeRowDivider())
 
@@ -1028,11 +1159,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateControlsUi() {
-        ThreeFingerPreferences.ensureLoaded(this)
+        ThreeFingerPreferences.reloadFromDisk(this)
         lensSwitch.setChecked(ThreeFingerPreferences.smartLensSwipeUpEnabled, animate = false)
         volumeSwitch.setChecked(ThreeFingerPreferences.volumeShortcutEnabled, animate = false)
         secretCamSwitch.setChecked(ThreeFingerPreferences.secretCameraEnabled, animate = false)
         secretVibBar.setSelectedIndex(if (ThreeFingerPreferences.secretVibrationQuiet) 1 else 0)
+        updateSecretSaveLocationUi()
         shutterSoundSwitch.setChecked(ThreeFingerPreferences.shutterSoundEnabled, animate = false)
 
         val durIdx = when (ThreeFingerPreferences.previewDurationMs) {
@@ -1041,6 +1173,143 @@ class MainActivity : AppCompatActivity() {
             else -> 1
         }
         previewDurationBar.setSelectedIndex(durIdx)
+    }
+
+    private fun updateSecretSaveLocationUi() {
+        val mode = ThreeFingerPreferences.secretCameraSaveMode
+        val treeUri = ThreeFingerPreferences.secretCameraTreeUri
+        val hasValidTree = treeUri.isNotBlank() && SecretVideoStorage.hasPersistedTreePermission(this, treeUri)
+        val label = ThreeFingerPreferences.secretCameraFolderLabel.ifBlank {
+            if (hasValidTree) SecretVideoStorage.extractFriendlyFolderLabel(Uri.parse(treeUri)) else ""
+        }
+        val modeIdx = when (mode) {
+            ThreeFingerPreferences.SAVE_MODE_CUSTOM -> 1
+            ThreeFingerPreferences.SAVE_MODE_GALLERY -> 2
+            else -> 0
+        }
+        secretSaveModeBar.setSelectedIndex(modeIdx)
+        secretSaveStatusTv.text = when (mode) {
+            ThreeFingerPreferences.SAVE_MODE_CUSTOM -> {
+                if (hasValidTree && label.isNotBlank()) {
+                    uiCtx.getString(R.string.secret_save_status_custom, label)
+                } else {
+                    tr(R.string.secret_save_status_custom_unset)
+                }
+            }
+            ThreeFingerPreferences.SAVE_MODE_GALLERY -> tr(R.string.secret_save_status_gallery)
+            else -> tr(R.string.secret_save_status_private)
+        }
+        btnChooseSecretFolder.text = tr(
+            if (hasValidTree) R.string.btn_change_secret_folder else R.string.btn_choose_secret_folder
+        )
+        val privateCount = SecretVideoStorage.listPrivateVideos(this).size
+        btnViewPrivateVideos.text = uiCtx.getString(R.string.btn_view_private_videos, privateCount)
+    }
+
+    private fun launchSecretFolderPicker() {
+        try {
+            val initialUri = ThreeFingerPreferences.secretCameraTreeUri
+                .takeIf { it.isNotBlank() }
+                ?.let { try { Uri.parse(it) } catch (_: Throwable) { null } }
+            pickSecretFolderLauncher.launch(initialUri)
+        } catch (_: Throwable) {
+            Toast.makeText(this, tr(R.string.toast_secret_folder_failed), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showPrivateVideosDialog() {
+        val videos = SecretVideoStorage.listPrivateVideos(this)
+        privateVideosDialog?.dismiss()
+        if (videos.isEmpty()) {
+            privateVideosDialog = AlertDialog.Builder(this)
+                .setTitle(tr(R.string.dialog_private_videos_title))
+                .setMessage(tr(R.string.dialog_private_videos_empty))
+                .setPositiveButton(tr(R.string.editor_done), null)
+                .show()
+            return
+        }
+        val fmt = SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault())
+        val items = videos.map { f ->
+            val mb = String.format(Locale.US, "%.1f MB", f.length() / (1024.0 * 1024.0))
+            "${fmt.format(Date(f.lastModified()))}  •  $mb"
+        }.toTypedArray()
+
+        privateVideosDialog = AlertDialog.Builder(this)
+            .setTitle("${tr(R.string.dialog_private_videos_title)} (${videos.size})")
+            .setItems(items) { _, which ->
+                val selected = videos.getOrNull(which) ?: return@setItems
+                showPrivateVideoActionsDialog(selected)
+            }
+            .setNegativeButton(tr(R.string.editor_close), null)
+            .show()
+    }
+
+    private fun showPrivateVideoActionsDialog(file: File) {
+        val actions = arrayOf(
+            tr(R.string.action_play_video),
+            tr(R.string.editor_share),
+            tr(R.string.action_export_gallery),
+            tr(R.string.action_delete_video)
+        )
+        privateVideosDialog?.dismiss()
+        privateVideosDialog = AlertDialog.Builder(this)
+            .setTitle(file.name)
+            .setItems(actions) { _, idx ->
+                buzzLight()
+                when (idx) {
+                    0 -> playPrivateVideo(file)
+                    1 -> sharePrivateVideo(file)
+                    2 -> {
+                        val exported = SecretVideoStorage.exportPrivateVideoToGallery(this, file)
+                        Toast.makeText(
+                            this,
+                            tr(if (exported != null) R.string.toast_video_exported_gallery else R.string.editor_save_failed),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    3 -> {
+                        AlertDialog.Builder(this)
+                            .setMessage(tr(R.string.dialog_delete_video_confirm))
+                            .setPositiveButton(tr(R.string.action_delete_video)) { _, _ ->
+                                try { file.delete() } catch (_: Throwable) {}
+                                Toast.makeText(this, tr(R.string.toast_video_deleted), Toast.LENGTH_SHORT).show()
+                                updateSecretSaveLocationUi()
+                                showPrivateVideosDialog()
+                            }
+                            .setNegativeButton(tr(R.string.record_cancel), null)
+                            .show()
+                    }
+                }
+            }
+            .setNegativeButton(tr(R.string.editor_close), null)
+            .show()
+    }
+
+    private fun playPrivateVideo(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "video/mp4")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, tr(R.string.chooser_open_with)))
+        } catch (_: Throwable) {
+            Toast.makeText(this, tr(R.string.toast_video_open_failed), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun sharePrivateVideo(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "video/mp4"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, tr(R.string.editor_share)))
+        } catch (_: Throwable) {
+            Toast.makeText(this, tr(R.string.editor_share_failed), Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun showAdbSecureGuideDialog() {
